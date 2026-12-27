@@ -1,10 +1,14 @@
 using System.Buffers.Binary;
+using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.Ripemd160;
 
 /// <summary>RIPEMD-160 for BIP32 HASH160 fingerprints.</summary>
 internal static class Ripemd160Core
 {
+    /// <summary>The size of a RIPEMD-160 digest in bytes.</summary>
+    public const int DigestSize = 20;
+
     // RIPEMD-160 specification: https://homes.esat.kuleuven.be/~bosselae/ripemd160.html
     private static readonly byte[] LeftWord =
     [
@@ -44,59 +48,105 @@ internal static class Ripemd160Core
     /// <summary>Computes the 20-byte RIPEMD-160 digest of a message.</summary>
     public static byte[] Hash(ReadOnlySpan<byte> message)
     {
-        Span<uint> state = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-        var fullBlocks = message.Length / 64;
-        for (var block = 0; block < fullBlocks; block++)
-        {
-            Compress(message.Slice(block * 64, 64), state);
-        }
-
-        Span<byte> tail = stackalloc byte[128];
-        tail.Clear();
-        var remaining = message.Slice(fullBlocks * 64);
-        remaining.CopyTo(tail);
-        tail[remaining.Length] = 0x80;
-        var paddedLength = remaining.Length < 56 ? 64 : 128;
-        BinaryPrimitives.WriteUInt64LittleEndian(tail.Slice(paddedLength - 8, 8), (ulong)message.Length * 8);
-        Compress(tail.Slice(0, 64), state);
-        if (paddedLength == 128) Compress(tail.Slice(64, 64), state);
-
-        var digest = new byte[20];
-        for (var i = 0; i < state.Length; i++)
-        {
-            BinaryPrimitives.WriteUInt32LittleEndian(digest.AsSpan(i * 4, 4), state[i]);
-        }
-        tail.Clear();
-        state.Clear();
+        var digest = new byte[DigestSize];
+        TryHash(message, digest, out _);
         return digest;
+    }
+
+    /// <summary>
+    /// Attempts to compute the 20-byte RIPEMD-160 digest of <paramref name="data"/> into <paramref name="destination"/>
+    /// with zero heap allocations.
+    /// </summary>
+    /// <param name="data">The input data to hash.</param>
+    /// <param name="destination">The buffer to receive the 20-byte digest.</param>
+    /// <param name="bytesWritten">When this method returns <see langword="true"/>, receives <see cref="DigestSize"/> (20); otherwise, 0.</param>
+    /// <returns><see langword="true"/> if <paramref name="destination"/> was large enough; otherwise, <see langword="false"/>.</returns>
+    public static bool TryHash(ReadOnlySpan<byte> data, Span<byte> destination, out int bytesWritten)
+    {
+        if (destination.Length < DigestSize)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        Span<uint> state = stackalloc uint[5];
+        Span<byte> tail = stackalloc byte[128];
+        try
+        {
+            state[0] = 0x67452301u;
+            state[1] = 0xEFCDAB89u;
+            state[2] = 0x98BADCFEu;
+            state[3] = 0x10325476u;
+            state[4] = 0xC3D2E1F0u;
+
+            var fullBlocks = data.Length / 64;
+            for (var block = 0; block < fullBlocks; block++)
+            {
+                Compress(data.Slice(block * 64, 64), state);
+            }
+
+            tail.Clear();
+            var remaining = data.Slice(fullBlocks * 64);
+            remaining.CopyTo(tail);
+            tail[remaining.Length] = 0x80;
+            var paddedLength = remaining.Length < 56 ? 64 : 128;
+            BinaryPrimitives.WriteUInt64LittleEndian(tail.Slice(paddedLength - 8, 8), (ulong)data.Length * 8);
+            Compress(tail.Slice(0, 64), state);
+            if (paddedLength == 128)
+            {
+                Compress(tail.Slice(64, 64), state);
+            }
+
+            for (var i = 0; i < state.Length; i++)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(i * 4, 4), state[i]);
+            }
+
+            bytesWritten = DigestSize;
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(tail);
+            SecureMemoryOperations.SecureClear(state);
+        }
     }
 
     private static void Compress(ReadOnlySpan<byte> block, Span<uint> state)
     {
         Span<uint> words = stackalloc uint[16];
-        for (var i = 0; i < words.Length; i++)
-            words[i] = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(i * 4, 4));
-
-        var a = state[0]; var b = state[1]; var c = state[2]; var d = state[3]; var e = state[4];
-        var aa = a; var bb = b; var cc = c; var dd = d; var ee = e;
-        unchecked
+        try
         {
-            for (var i = 0; i < 80; i++)
+            for (var i = 0; i < words.Length; i++)
             {
-                var round = i / 16;
-                var next = Rotate(a + Function(round, b, c, d) + words[LeftWord[i]] + LeftConstant[round], LeftRotation[i]) + e;
-                a = e; e = d; d = Rotate(c, 10); c = b; b = next;
-                next = Rotate(aa + Function(4 - round, bb, cc, dd) + words[RightWord[i]] + RightConstant[round], RightRotation[i]) + ee;
-                aa = ee; ee = dd; dd = Rotate(cc, 10); cc = bb; bb = next;
+                words[i] = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(i * 4, 4));
             }
-            var combined = state[1] + c + dd;
-            state[1] = state[2] + d + ee;
-            state[2] = state[3] + e + aa;
-            state[3] = state[4] + a + bb;
-            state[4] = state[0] + b + cc;
-            state[0] = combined;
+
+            var a = state[0]; var b = state[1]; var c = state[2]; var d = state[3]; var e = state[4];
+            var aa = a; var bb = b; var cc = c; var dd = d; var ee = e;
+            unchecked
+            {
+                for (var i = 0; i < 80; i++)
+                {
+                    var round = i / 16;
+                    var next = Rotate(a + Function(round, b, c, d) + words[LeftWord[i]] + LeftConstant[round], LeftRotation[i]) + e;
+                    a = e; e = d; d = Rotate(c, 10); c = b; b = next;
+                    next = Rotate(aa + Function(4 - round, bb, cc, dd) + words[RightWord[i]] + RightConstant[round], RightRotation[i]) + ee;
+                    aa = ee; ee = dd; dd = Rotate(cc, 10); cc = bb; bb = next;
+                }
+
+                var combined = state[1] + c + dd;
+                state[1] = state[2] + d + ee;
+                state[2] = state[3] + e + aa;
+                state[3] = state[4] + a + bb;
+                state[4] = state[0] + b + cc;
+                state[0] = combined;
+            }
         }
-        words.Clear();
+        finally
+        {
+            SecureMemoryOperations.SecureClear(words);
+        }
     }
 
     private static uint Function(int round, uint x, uint y, uint z) => round switch

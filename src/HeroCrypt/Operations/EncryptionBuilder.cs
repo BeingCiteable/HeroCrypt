@@ -128,7 +128,7 @@ public readonly struct EncryptionResult
 /// </remarks>
 public sealed class EncryptionBuilder : IDisposable
 {
-    private readonly SyncLock syncLock = new();
+    private readonly SyncLock syncLock = SyncLock.Create();
     private EncryptionAlgorithm algorithm = EncryptionAlgorithm.AesGcm;
     private byte[]? key;
     private byte[]? nonce;

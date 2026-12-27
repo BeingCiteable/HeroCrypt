@@ -76,6 +76,24 @@ internal static class JwkJsonCodec
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+#if NET8_0_OR_GREATER
+    private static readonly SearchValues<char> Base64UrlChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
+
+    private static readonly SearchValues<byte> Base64UrlBytes =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"u8);
+
+    private static readonly SearchValues<byte> JsonWhitespaceBytes =
+        SearchValues.Create(" \t\r\n"u8);
+
+    private static readonly SearchValues<byte> JsonStringSpecialBytes =
+        SearchValues.Create([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+            0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+            0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
+            (byte)'"', (byte)'\\']);
+#endif
+
     private static ReadOnlySpan<byte> Base64UrlAlphabet =>
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"u8;
 
@@ -166,6 +184,50 @@ internal static class JwkJsonCodec
         }
 
         var utf8Length = value.Length;
+#if NET8_0_OR_GREATER
+        if ((utf8Length & 3) == 1)
+        {
+            // Preserve invalid-char error if non-ASCII, otherwise invalid-length error
+            if (value.AsSpan().IndexOfAnyExcept(Base64UrlChars) >= 0)
+            {
+                foreach (var c in value)
+                {
+                    if (c > 0x7F)
+                    {
+                        throw new CryptographicException($"JWK parameter '{fieldName}' contains invalid Base64Url characters.");
+                    }
+                }
+            }
+
+            throw new CryptographicException($"JWK parameter '{fieldName}' has an invalid Base64Url length.");
+        }
+
+        if (value.AsSpan().IndexOfAnyExcept(Base64UrlChars) >= 0)
+        {
+            throw new CryptographicException($"JWK parameter '{fieldName}' contains invalid Base64Url characters.");
+        }
+
+        byte[]? rented = null;
+        Span<byte> ascii = utf8Length <= 512
+            ? stackalloc byte[utf8Length]
+            : (rented = ArrayPool<byte>.Shared.Rent(utf8Length)).AsSpan(0, utf8Length);
+        try
+        {
+            for (var i = 0; i < value.Length; i++)
+            {
+                ascii[i] = (byte)value[i];
+            }
+
+            return DecodeBase64UrlValidated(ascii, fieldName);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+#else
         byte[]? rented = null;
         Span<byte> ascii = utf8Length <= 512
             ? stackalloc byte[utf8Length]
@@ -192,6 +254,7 @@ internal static class JwkJsonCodec
                 ArrayPool<byte>.Shared.Return(rented);
             }
         }
+#endif
     }
 
     internal static byte[] DecodeBase64UrlStrict(ReadOnlySpan<byte> base64UrlUtf8, string fieldName)
@@ -208,6 +271,78 @@ internal static class JwkJsonCodec
             throw new CryptographicException($"JWK parameter '{fieldName}' has an invalid Base64Url length.");
         }
 
+#if NET8_0_OR_GREATER
+        if (base64UrlUtf8.IndexOfAnyExcept(Base64UrlBytes) >= 0)
+        {
+            throw new CryptographicException($"JWK parameter '{fieldName}' contains invalid Base64Url characters.");
+        }
+
+        return DecodeBase64UrlValidated(base64UrlUtf8, fieldName);
+    }
+
+    private static byte[] DecodeBase64UrlValidated(ReadOnlySpan<byte> base64UrlUtf8, string fieldName)
+    {
+        var len = base64UrlUtf8.Length;
+        var rem = len & 3;
+        var map = Base64UrlDecodeMap;
+        var outputLength = ((len >> 2) * 3) + (rem == 0 ? 0 : rem - 1);
+        var output = new byte[outputLength];
+
+        var src = 0;
+        var dst = 0;
+        var fullLimit = len - rem;
+
+        try
+        {
+            while (src < fullLimit)
+            {
+                var c0 = (int)map[base64UrlUtf8[src++]];
+                var c1 = (int)map[base64UrlUtf8[src++]];
+                var c2 = (int)map[base64UrlUtf8[src++]];
+                var c3 = (int)map[base64UrlUtf8[src++]];
+
+                var triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+                output[dst++] = (byte)(triple >> 16);
+                output[dst++] = (byte)(triple >> 8);
+                output[dst++] = (byte)triple;
+            }
+
+            if (rem == 2)
+            {
+                var c0 = (int)map[base64UrlUtf8[src++]];
+                var c1 = (int)map[base64UrlUtf8[src]];
+                if ((c1 & 0x0F) != 0)
+                {
+                    throw new CryptographicException(
+                        $"JWK parameter '{fieldName}' contains non-canonical Base64Url trailing bits.");
+                }
+
+                output[dst] = (byte)((c0 << 2) | (c1 >> 4));
+            }
+            else if (rem == 3)
+            {
+                var c0 = (int)map[base64UrlUtf8[src++]];
+                var c1 = (int)map[base64UrlUtf8[src++]];
+                var c2 = (int)map[base64UrlUtf8[src]];
+                if ((c2 & 0x03) != 0)
+                {
+                    throw new CryptographicException(
+                        $"JWK parameter '{fieldName}' contains non-canonical Base64Url trailing bits.");
+                }
+
+                output[dst++] = (byte)((c0 << 2) | (c1 >> 4));
+                output[dst] = (byte)(((c1 & 0x0F) << 4) | (c2 >> 2));
+            }
+
+            return output;
+        }
+        catch
+        {
+            SecureMemoryOperations.SecureClear(output);
+            throw;
+        }
+    }
+#else
         var map = Base64UrlDecodeMap;
         var outputLength = ((len >> 2) * 3) + (rem == 0 ? 0 : rem - 1);
         var output = new byte[outputLength];
@@ -266,6 +401,7 @@ internal static class JwkJsonCodec
             throw;
         }
     }
+#endif
 
     internal static ParsedJwk ParseJwk(string jwkJson)
     {
@@ -355,6 +491,7 @@ internal static class JwkJsonCodec
 #endif
     }
 
+#if !NET8_0_OR_GREATER
     private static int DecodeBase64UrlChar(byte b, ReadOnlySpan<sbyte> map, string fieldName)
     {
         if (b >= 128)
@@ -370,6 +507,7 @@ internal static class JwkJsonCodec
 
         return value;
     }
+#endif
 
     private static bool IsSensitiveField(string propertyName) =>
         propertyName is "d" or "p" or "q" or "dp" or "dq" or "qi" or "priv";
@@ -804,10 +942,15 @@ internal static class JwkJsonCodec
 
         private void SkipWhitespace()
         {
+#if NET8_0_OR_GREATER
+            var nonWs = data.Slice(pos).IndexOfAnyExcept(JsonWhitespaceBytes);
+            pos = nonWs < 0 ? data.Length : pos + nonWs;
+#else
             while (pos < data.Length && data[pos] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
             {
                 pos++;
             }
+#endif
         }
 
         private void SkipAndValidateValue(int depth)
@@ -1037,6 +1180,24 @@ internal static class JwkJsonCodec
             var start = pos;
             var hasEscapes = false;
 
+#if NET8_0_OR_GREATER
+            var specialOffset = data.Slice(pos).IndexOfAny(JsonStringSpecialBytes);
+            if (specialOffset < 0)
+            {
+                throw new CryptographicException("Unterminated JSON string in JWK.");
+            }
+
+            pos += specialOffset;
+            var specialByte = data[pos];
+            if (specialByte == (byte)'"')
+            {
+                var slice = data.Slice(start, pos - start);
+                pos++;
+                return slice.ToArray();
+            }
+
+            hasEscapes = specialByte == (byte)'\\' ? true : throw new CryptographicException("Unescaped control character in JWK JSON string.");
+#else
             while (pos < data.Length)
             {
                 var b = data[pos];
@@ -1060,6 +1221,7 @@ internal static class JwkJsonCodec
 
                 pos++;
             }
+#endif
 
             if (!hasEscapes)
             {

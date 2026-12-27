@@ -168,6 +168,31 @@ internal static class KeccakCore
     }
 
     /// <summary>
+    /// Computes SHA3-256 (32 bytes) into <paramref name="destination"/> with zero heap allocations.
+    /// </summary>
+    public static void ComputeSha3_256(ReadOnlySpan<byte> data, Span<byte> destination) => Sha3_256(data, destination);
+
+    /// <summary>
+    /// Computes SHA3-384 (48 bytes) into <paramref name="destination"/> with zero heap allocations.
+    /// </summary>
+    public static void ComputeSha3_384(ReadOnlySpan<byte> data, Span<byte> destination) => Sha3_384(data, destination);
+
+    /// <summary>
+    /// Computes SHA3-512 (64 bytes) into <paramref name="destination"/> with zero heap allocations.
+    /// </summary>
+    public static void ComputeSha3_512(ReadOnlySpan<byte> data, Span<byte> destination) => Sha3_512(data, destination);
+
+    /// <summary>
+    /// Computes SHAKE128 into <paramref name="destination"/> with zero heap allocations.
+    /// </summary>
+    public static void ComputeShake128(ReadOnlySpan<byte> data, Span<byte> destination) => Shake128(data, destination);
+
+    /// <summary>
+    /// Computes SHAKE256 into <paramref name="destination"/> with zero heap allocations.
+    /// </summary>
+    public static void ComputeShake256(ReadOnlySpan<byte> data, Span<byte> destination) => Shake256(data, destination);
+
+    /// <summary>
     /// Creates an incremental SHAKE128 sponge. Caller must dispose or call <see cref="KeccakSponge.Clear"/> in a <c>finally</c> block.
     /// </summary>
     public static KeccakSponge CreateShake128() => new(Shake128Rate, ShakeDomainSuffix);
@@ -393,6 +418,185 @@ internal static class KeccakCore
             this.rate = rate;
             this.domainSuffix = domainSuffix;
         }
+
+        /// <summary>
+        /// Resets the sponge to its initial all-zero absorbing state.
+        /// </summary>
+        public void Reset()
+        {
+            SecureMemoryOperations.SecureClear(state);
+            position = 0;
+            squeezing = false;
+        }
+
+        /// <summary>
+        /// Absorbs a single byte into the sponge.
+        /// </summary>
+        public void AbsorbByte(byte value)
+        {
+            if (squeezing)
+            {
+                throw new InvalidOperationException("Cannot absorb after squeezing has begun.");
+            }
+
+            XorByte(state, position, value);
+            position++;
+            if (position == rate)
+            {
+                Permute(state);
+                position = 0;
+            }
+        }
+
+        /// <summary>
+        /// Absorbs a span of bytes into the sponge.
+        /// </summary>
+        public void Absorb(ReadOnlySpan<byte> data)
+        {
+            if (squeezing)
+            {
+                throw new InvalidOperationException("Cannot absorb after squeezing has begun.");
+            }
+
+            var offset = 0;
+            if (position > 0)
+            {
+                var space = rate - position;
+                var toCopy = Math.Min(space, data.Length);
+                XorPartialBlock(state, data[..toCopy], position);
+                position += toCopy;
+                offset += toCopy;
+
+                if (position == rate)
+                {
+                    Permute(state);
+                    position = 0;
+                }
+            }
+
+            while (data.Length - offset >= rate)
+            {
+                XorFullBlock(state, data.Slice(offset, rate));
+                Permute(state);
+                offset += rate;
+            }
+
+            var remaining = data.Length - offset;
+            if (remaining > 0)
+            {
+                XorPartialBlock(state, data.Slice(offset, remaining), 0);
+                position = remaining;
+            }
+        }
+
+        /// <summary>
+        /// Squeezes bytes from the sponge into <paramref name="destination"/>.
+        /// Finalizes absorption on the first squeeze call.
+        /// </summary>
+        public void Squeeze(Span<byte> destination)
+        {
+            if (!squeezing)
+            {
+                XorByte(state, position, domainSuffix);
+                XorByte(state, rate - 1, 0x80);
+                Permute(state);
+                position = 0;
+                squeezing = true;
+            }
+
+            var offset = 0;
+            while (offset < destination.Length)
+            {
+                if (position == rate)
+                {
+                    Permute(state);
+                    position = 0;
+                }
+
+                var available = rate - position;
+                var toCopy = Math.Min(available, destination.Length - offset);
+                ExtractBytes(state, position, destination.Slice(offset, toCopy));
+                position += toCopy;
+                offset += toCopy;
+            }
+        }
+
+        /// <summary>
+        /// Securely clears the internal sponge state.
+        /// </summary>
+        public void Clear()
+        {
+            SecureMemoryOperations.SecureClear(state);
+            position = 0;
+            squeezing = false;
+        }
+
+        /// <summary>
+        /// Disposes the sponge and securely clears its internal state.
+        /// </summary>
+        public void Dispose()
+        {
+            Clear();
+        }
+    }
+
+    /// <summary>
+    /// Stack-only incremental FIPS 202 Keccak sponge backed by a caller-supplied 25-lane state span
+    /// (typically <c>stackalloc ulong[KeccakCore.StateLanes]</c>) for strictly zero-allocation incremental hashing.
+    /// Always use with <c>using</c> or call <see cref="Clear"/> inside a <c>finally</c> block.
+    /// </summary>
+    internal ref struct KeccakStackSponge
+    {
+        private readonly Span<ulong> state;
+        private readonly int rate;
+        private readonly byte domainSuffix;
+        private int position;
+        private bool squeezing;
+
+        private KeccakStackSponge(Span<ulong> stateBuffer, int rate, byte domainSuffix)
+        {
+            if (stateBuffer.Length < StateLanes)
+            {
+                throw new ArgumentException($"State buffer must have at least {StateLanes} lanes.", nameof(stateBuffer));
+            }
+
+            state = stateBuffer[..StateLanes];
+            state.Clear();
+            this.rate = rate;
+            this.domainSuffix = domainSuffix;
+            position = 0;
+            squeezing = false;
+        }
+
+        /// <summary>
+        /// Creates a stack-only incremental SHA3-256 sponge over <paramref name="stateBuffer"/>.
+        /// </summary>
+        public static KeccakStackSponge CreateSha3_256(Span<ulong> stateBuffer) =>
+            new(stateBuffer, Sha3_256Rate, Sha3DomainSuffix);
+
+        /// <summary>
+        /// Creates a stack-only incremental SHA3-384 sponge over <paramref name="stateBuffer"/>.
+        /// </summary>
+        public static KeccakStackSponge CreateSha3_384(Span<ulong> stateBuffer) =>
+            new(stateBuffer, Sha3_384Rate, Sha3DomainSuffix);
+
+        /// <summary>
+        /// Creates a stack-only incremental SHA3-512 sponge over <paramref name="stateBuffer"/>.
+        /// </summary>
+        public static KeccakStackSponge CreateSha3_512(Span<ulong> stateBuffer) =>
+            new(stateBuffer, Sha3_512Rate, Sha3DomainSuffix);
+
+        /// <summary>
+        /// Creates a stack-only incremental SHAKE128 sponge over <paramref name="stateBuffer"/>.
+        /// </summary>
+        public static KeccakStackSponge CreateShake128(Span<ulong> stateBuffer) =>
+            new(stateBuffer, Shake128Rate, ShakeDomainSuffix);
+
+        /// <summary>
+        /// Creates a stack-only incremental SHAKE256 sponge over <paramref name="stateBuffer"/>.
+        /// </summary>
+        public static KeccakStackSponge CreateShake256(Span<ulong> stateBuffer) =>
+            new(stateBuffer, Shake256Rate, ShakeDomainSuffix);
 
         /// <summary>
         /// Resets the sponge to its initial all-zero absorbing state.

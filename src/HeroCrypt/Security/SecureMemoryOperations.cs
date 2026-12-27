@@ -260,6 +260,25 @@ public static class SecureMemoryOperations
     }
 
     /// <summary>
+    /// Rents a pooled buffer from <see cref="System.Buffers.ArrayPool{T}.Shared"/> wrapped in a
+    /// <see cref="SecureMemoryOwner"/> (<see cref="System.Buffers.IMemoryOwner{T}"/>) that exposes
+    /// an exact slice of <paramref name="length"/> bytes and securely clears the entire rented array on disposal.
+    /// </summary>
+    /// <param name="length">The requested logical buffer length in bytes.</param>
+    /// <returns>A <see cref="SecureMemoryOwner"/> managing the rented buffer.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="length"/> is negative.</exception>
+    public static SecureMemoryOwner Rent(int length) => new(length);
+
+    /// <summary>
+    /// Rents a pooled buffer from <see cref="System.Buffers.ArrayPool{T}.Shared"/> wrapped in a
+    /// stack-only <see cref="SecureSpanScope"/> with zero heap allocations after pool warm-up.
+    /// </summary>
+    /// <param name="length">The requested logical buffer length in bytes.</param>
+    /// <returns>A <see cref="SecureSpanScope"/> managing the rented buffer.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="length"/> is negative.</exception>
+    public static SecureSpanScope RentSpan(int length) => new(length);
+
+    /// <summary>
     /// Validates that sensitive data has been properly cleared
     /// </summary>
     /// <param name="data">Data to validate</param>

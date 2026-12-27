@@ -46,7 +46,7 @@ namespace HeroCrypt.Operations;
 /// </remarks>
 public sealed class HashBuilder : IDisposable
 {
-    private readonly SyncLock syncLock = new();
+    private readonly SyncLock syncLock = SyncLock.Create();
     private readonly SecurityPolicyOptions? securityPolicy;
     private HashingAlgorithm algorithm = HashingAlgorithm.Sha256;
     private byte[]? key;

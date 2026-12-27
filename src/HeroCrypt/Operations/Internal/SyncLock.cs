@@ -1,12 +1,13 @@
 namespace HeroCrypt.Operations.Internal;
 
 /// <summary>
-/// Thread synchronization lock wrapper that uses System.Threading.Lock on .NET 10+
-/// and falls back to object-based Monitor locking on .NET 9 and earlier frameworks.
+/// Zero-wrapper thread synchronization lock value type that uses <c>System.Threading.Lock</c> on .NET 10+
+/// and falls back to object-based <see cref="Monitor"/> locking on .NET 9 and earlier frameworks.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This class provides a unified locking API across different .NET versions:
+/// Implemented as a <see langword="readonly struct"/> to avoid allocating an extra wrapper object
+/// around the underlying synchronization primitive on every builder or session instance.
 /// </para>
 /// <list type="bullet">
 ///   <item>
@@ -22,34 +23,74 @@ namespace HeroCrypt.Operations.Internal;
 /// <b>Usage pattern:</b>
 /// </para>
 /// <code>
-/// private readonly SyncLock _lock = new();
+/// private readonly SyncLock syncLock = SyncLock.Create();
 ///
 /// public void ThreadSafeMethod()
 /// {
-///     using var scope = _lock.EnterScope();
+///     using var scope = syncLock.EnterScope();
 ///     // Protected code here
 /// }
 /// </code>
 /// <para>
-/// The returned scope implements <c>IDisposable</c>, so it can be used with
-/// <c>using</c> statements or declarations for automatic lock release.
+/// Always initialize via <see cref="Create"/> (or <c>new SyncLock()</c>); a <c>default(SyncLock)</c>
+/// value does not own an underlying synchronization object.
 /// </para>
 /// </remarks>
-internal sealed class SyncLock
+internal readonly struct SyncLock
 {
 #if NET10_0_OR_GREATER
-    private readonly Lock @lock = new();
+    private readonly Lock @lock;
+
+    /// <summary>
+    /// Initializes a new <see cref="SyncLock"/> wrapping a new <see cref="Lock"/>.
+    /// </summary>
+    public SyncLock()
+    {
+        @lock = new Lock();
+    }
+
+    private SyncLock(Lock lockObj)
+    {
+        @lock = lockObj;
+    }
+
+    /// <summary>
+    /// Creates a new initialized <see cref="SyncLock"/>.
+    /// </summary>
+    /// <returns>A new <see cref="SyncLock"/> instance.</returns>
+    public static SyncLock Create() => new(new Lock());
 
     /// <summary>
     /// Enters the lock and returns a scope that releases the lock when disposed.
     /// </summary>
+    /// <returns>A disposable scope that exits the lock upon disposal.</returns>
     public Lock.Scope EnterScope() => @lock.EnterScope();
 #else
-    private readonly object @lock = new();
+    private readonly object @lock;
+
+    /// <summary>
+    /// Initializes a new <see cref="SyncLock"/> wrapping a new monitor object.
+    /// </summary>
+    public SyncLock()
+    {
+        @lock = new object();
+    }
+
+    private SyncLock(object lockObj)
+    {
+        @lock = lockObj;
+    }
+
+    /// <summary>
+    /// Creates a new initialized <see cref="SyncLock"/>.
+    /// </summary>
+    /// <returns>A new <see cref="SyncLock"/> instance.</returns>
+    public static SyncLock Create() => new(new object());
 
     /// <summary>
     /// Enters the lock and returns a scope that releases the lock when disposed.
     /// </summary>
+    /// <returns>A disposable scope that exits the lock upon disposal.</returns>
     public LockScope EnterScope()
     {
         Monitor.Enter(@lock);
@@ -59,7 +100,7 @@ internal sealed class SyncLock
     /// <summary>
     /// Disposable scope that releases the lock when disposed.
     /// </summary>
-    internal readonly struct LockScope(object lockObj) : IDisposable
+    public readonly struct LockScope(object lockObj) : IDisposable
     {
         /// <summary>
         /// Releases the lock.

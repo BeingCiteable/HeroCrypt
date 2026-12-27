@@ -61,7 +61,7 @@ namespace HeroCrypt.Operations;
 /// </remarks>
 public sealed class DecryptionBuilder : IDisposable
 {
-    private readonly SyncLock syncLock = new();
+    private readonly SyncLock syncLock = SyncLock.Create();
     private EncryptionAlgorithm algorithm = EncryptionAlgorithm.AesGcm;
     private byte[]? key;
     private byte[]? nonce;
