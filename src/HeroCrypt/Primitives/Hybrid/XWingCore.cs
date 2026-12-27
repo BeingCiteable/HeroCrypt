@@ -1,9 +1,9 @@
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Curve25519;
 using HeroCrypt.Primitives.Hkdf;
+using HeroCrypt.Primitives.MLKem;
+using HeroCrypt.Primitives.Sha;
 using HeroCrypt.Security;
-using SystemMLKem = System.Security.Cryptography.MLKem;
 
 namespace HeroCrypt.Primitives.Hybrid;
 
@@ -13,9 +13,8 @@ namespace HeroCrypt.Primitives.Hybrid;
 public enum XWingCombinerMode
 {
     /// <summary>
-    /// Automatically uses the standard IETF X-Wing SHA3-256 / SHAKE256 combiner when the
-    /// platform provides native SHA-3 support, and falls back to the documented HKDF-SHA256
-    /// combiner otherwise.
+    /// Automatically selects the standard IETF X-Wing SHA3-256 / SHAKE256 combiner
+    /// (available on all target frameworks and operating systems via native BCL or pure-managed Keccak fallback).
     /// </summary>
     Auto = 0,
 
@@ -26,7 +25,7 @@ public enum XWingCombinerMode
     Sha3_256 = 1,
 
     /// <summary>
-    /// Documented fallback combiner for platforms without native SHA-3 support:
+    /// Documented alternative combiner:
     /// <c>HKDF-SHA256(ikm: ss_M || ss_X || ct_X || pk_X, salt: [], info: "XWing-HKDF-SHA256-v1" || "\.//^\")</c>
     /// with HKDF-SHA256 seed expansion.
     /// </summary>
@@ -36,6 +35,7 @@ public enum XWingCombinerMode
 /// <summary>
 /// X-Wing hybrid post-quantum Key Encapsulation Mechanism combining ML-KEM-768 (FIPS 203)
 /// and X25519 (RFC 7748) per IETF <c>draft-connolly-cfrg-xwing-kem</c>.
+/// Works across all target frameworks and operating systems.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -55,15 +55,12 @@ public enum XWingCombinerMode
 /// Standard mode (<see cref="XWingCombinerMode.Sha3_256"/>) computes
 /// <c>SHA3-256(ss_M || ss_X || ct_X || pk_X || 0x5c2e2f2f5e5c)</c>, where
 /// <c>0x5c2e2f2f5e5c</c> is the 6-byte ASCII label <c>\.//^\</c>.
-/// On platforms lacking native SHA-3, <see cref="XWingCombinerMode.HkdfSha256"/> provides
-/// a clearly domain-separated HKDF-SHA256 combiner. Both peers must use the same combiner mode.
+/// <see cref="XWingCombinerMode.HkdfSha256"/> provides an explicitly domain-separated HKDF-SHA256 combiner.
+/// Both peers must use the same combiner mode.
 /// </para>
 /// </remarks>
 public sealed class XWingCore
 {
-    private const string UnsupportedPlatformMessage =
-        "X-Wing requires .NET 10+ with native ML-KEM-768 support (Windows 11 24H2+ / Server 2025+ CNG or OpenSSL 3.5+).";
-
     /// <summary>PEM label for raw X-Wing public keys (1216 bytes).</summary>
     public const string PublicKeyPemLabel = "XWING PUBLIC KEY";
 
@@ -120,7 +117,7 @@ public sealed class XWingCore
     public sealed class XWingKeyPair : IDisposable
     {
         private readonly SecurityPolicyOptions policy;
-        private SystemMLKem? mlKemKey;
+        private MLKemCore.MLKemKeyPair? mlKemKey;
         private byte[]? x25519PrivateKey;
         private byte[]? seed;
         private readonly byte[] publicKey;
@@ -132,7 +129,7 @@ public sealed class XWingCore
         public XWingCombinerMode CombinerMode { get; }
 
         internal XWingKeyPair(
-            SystemMLKem mlKemKey,
+            MLKemCore.MLKemKeyPair mlKemKey,
             byte[] x25519PrivateKey,
             byte[] seed,
             byte[] publicKey,
@@ -154,7 +151,7 @@ public sealed class XWingCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPublicKey()
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
             return (byte[])publicKey.Clone();
         }
 
@@ -166,7 +163,7 @@ public sealed class XWingCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="destination"/> is smaller than <see cref="PublicKeySize"/>.</exception>
         public void ExportPublicKey(Span<byte> destination)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
             if (destination.Length < PublicKeySize)
             {
                 throw new ArgumentException($"Destination buffer must be at least {PublicKeySize} bytes.", nameof(destination));
@@ -182,8 +179,8 @@ public sealed class XWingCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public string ExportPublicKeyPem()
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            return PemEncoding.WriteString(PublicKeyPemLabel, publicKey);
+            ThrowIfDisposed();
+            return PqcPemHelper.EncodePem(PublicKeyPemLabel, publicKey);
         }
 
         /// <summary>
@@ -193,7 +190,7 @@ public sealed class XWingCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportSeed()
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
             return (byte[])seed!.Clone();
         }
 
@@ -205,7 +202,7 @@ public sealed class XWingCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="destination"/> is smaller than <see cref="SeedSize"/>.</exception>
         public void ExportSeed(Span<byte> destination)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
             if (destination.Length < SeedSize)
             {
                 throw new ArgumentException($"Destination buffer must be at least {SeedSize} bytes.", nameof(destination));
@@ -221,8 +218,8 @@ public sealed class XWingCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public string ExportPrivateKeyPem()
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            return PemEncoding.WriteString(PrivateKeyPemLabel, seed!);
+            ThrowIfDisposed();
+            return PqcPemHelper.EncodePem(PrivateKeyPemLabel, seed!);
         }
 
         /// <summary>
@@ -236,7 +233,7 @@ public sealed class XWingCore
         /// <exception cref="CryptographicException">Thrown if decapsulation fails (for example, low-order X25519 public key).</exception>
         public byte[] Decapsulate(byte[] ciphertext)
         {
-            ArgumentNullException.ThrowIfNull(ciphertext);
+            PqcPemHelper.ThrowIfNull(ciphertext);
             return Decapsulate(ciphertext.AsSpan());
         }
 
@@ -273,7 +270,7 @@ public sealed class XWingCore
         /// <exception cref="CryptographicException">Thrown if decapsulation fails.</exception>
         public void Decapsulate(ReadOnlySpan<byte> ciphertext, Span<byte> sharedSecret)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
 
             if (ciphertext.Length != CiphertextSize)
             {
@@ -319,7 +316,7 @@ public sealed class XWingCore
         /// <returns><see langword="true"/> if <paramref name="sharedSecret"/> was large enough; otherwise <see langword="false"/>.</returns>
         public bool TryDecapsulate(ReadOnlySpan<byte> ciphertext, Span<byte> sharedSecret, out int bytesWritten)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
 
             if (sharedSecret.Length < SharedSecretSize)
             {
@@ -357,6 +354,11 @@ public sealed class XWingCore
                 disposed = true;
             }
         }
+
+        private void ThrowIfDisposed()
+        {
+            PqcPemHelper.ThrowIfDisposed(disposed, this);
+        }
     }
 
     /// <summary>
@@ -385,7 +387,7 @@ public sealed class XWingCore
         {
             get
             {
-                ObjectDisposedException.ThrowIf(disposed, this);
+                PqcPemHelper.ThrowIfDisposed(disposed, this);
                 return sharedSecret;
             }
         }
@@ -412,44 +414,39 @@ public sealed class XWingCore
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> if X-Wing is supported on the current platform (in either standard SHA3-256 or HKDF-SHA256 mode).
+    /// Returns <see langword="true"/> if X-Wing is supported on the current platform.
+    /// Always returns <see langword="true"/> across all target frameworks and operating systems.
     /// </summary>
-    /// <returns><see langword="true"/> when native ML-KEM-768 is available; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/>.</returns>
     public bool IsSupported()
     {
         _ = policy;
-        return SystemMLKem.IsSupported;
+        return true;
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> if standard IETF X-Wing (ML-KEM-768 + X25519 + SHA3-256 + SHAKE256) is supported natively.
+    /// Returns <see langword="true"/> if standard IETF X-Wing (ML-KEM-768 + X25519 + SHA3-256 + SHAKE256) is supported.
+    /// Always returns <see langword="true"/> across all target frameworks and operating systems.
     /// </summary>
-    /// <returns><see langword="true"/> when ML-KEM, SHA3-256, and SHAKE256 are all supported; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/>.</returns>
     public bool IsStandardXWingSupported()
     {
         _ = policy;
-        return SystemMLKem.IsSupported && SHA3_256.IsSupported && Shake256.IsSupported;
+        return true;
     }
 
     /// <summary>
-    /// Resolves <see cref="XWingCombinerMode.Auto"/> to a concrete combiner mode supported on the current platform.
+    /// Resolves <see cref="XWingCombinerMode.Auto"/> to a concrete combiner mode.
     /// </summary>
     /// <param name="mode">The requested combiner mode.</param>
     /// <returns>Either <see cref="XWingCombinerMode.Sha3_256"/> or <see cref="XWingCombinerMode.HkdfSha256"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="mode"/> is not a valid enum value.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown if <see cref="XWingCombinerMode.Sha3_256"/> was explicitly requested on a platform without native SHA-3/SHAKE256.</exception>
     public static XWingCombinerMode ResolveCombinerMode(XWingCombinerMode mode)
     {
         return mode switch
         {
-            XWingCombinerMode.Auto => SHA3_256.IsSupported && Shake256.IsSupported
-                ? XWingCombinerMode.Sha3_256
-                : XWingCombinerMode.HkdfSha256,
-            XWingCombinerMode.Sha3_256 => SHA3_256.IsSupported && Shake256.IsSupported
-                ? XWingCombinerMode.Sha3_256
-                : throw new PlatformNotSupportedException(
-                    "Standard X-Wing requires native SHA3-256 and SHAKE256 support. " +
-                    "Use XWingCombinerMode.HkdfSha256 or XWingCombinerMode.Auto on platforms without native SHA-3."),
+            XWingCombinerMode.Auto => XWingCombinerMode.Sha3_256,
+            XWingCombinerMode.Sha3_256 => XWingCombinerMode.Sha3_256,
             XWingCombinerMode.HkdfSha256 => XWingCombinerMode.HkdfSha256,
             _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown X-Wing combiner mode.")
         };
@@ -462,11 +459,11 @@ public sealed class XWingCore
     /// <returns>A disposable <see cref="XWingKeyPair"/>.</returns>
     public XWingKeyPair GenerateKeyPair(XWingCombinerMode combinerMode = XWingCombinerMode.Auto)
     {
-        EnsureSupportedAndAllowed();
+        EnsureAllowed();
         var seed = new byte[SeedSize];
         try
         {
-            RandomNumberGenerator.Fill(seed);
+            PqcPemHelper.FillRandom(seed);
             return ImportSeed(seed, combinerMode);
         }
         finally
@@ -489,20 +486,20 @@ public sealed class XWingCore
             throw new ArgumentException($"X-Wing seed must be exactly {SeedSize} bytes.", nameof(seed));
         }
 
-        EnsureSupportedAndAllowed();
+        EnsureAllowed();
         var resolved = ResolveCombinerMode(combinerMode);
 
         var expanded = new byte[96];
         var seedCopy = seed.ToArray();
         var x25519Private = new byte[X25519KeySize];
-        SystemMLKem? mlKemKey = null;
+        MLKemCore.MLKemKeyPair? mlKemKey = null;
 
         try
         {
             if (resolved == XWingCombinerMode.Sha3_256)
             {
                 policy.ValidateHash("SHAKE256");
-                Shake256.HashData(seed, expanded);
+                ComputeShake256(seed, expanded);
             }
             else
             {
@@ -517,7 +514,7 @@ public sealed class XWingCore
                 }
             }
 
-            mlKemKey = SystemMLKem.ImportPrivateSeed(MLKemAlgorithm.MLKem768, expanded.AsSpan(0, 64));
+            mlKemKey = new MLKemCore(policy).ImportPrivateSeed(MLKemCore.SecurityLevel.MLKem768, expanded.AsSpan(0, 64));
             expanded.AsSpan(64, X25519KeySize).CopyTo(x25519Private);
 
             var publicKey = new byte[PublicKeySize];
@@ -645,7 +642,7 @@ public sealed class XWingCore
             throw new ArgumentException($"X-Wing shared secret buffer must be exactly {SharedSecretSize} bytes.", nameof(sharedSecret));
         }
 
-        EnsureSupportedAndAllowed();
+        EnsureAllowed();
         var resolved = ResolveCombinerMode(combinerMode);
 
         var pkM = publicKey[..MlKemPublicKeySize];
@@ -661,8 +658,11 @@ public sealed class XWingCore
             var ctX = curve25519.DerivePublicKey(ephemeralSk);
             ssX = curve25519.ComputeSharedSecret(ephemeralSk, pkX.ToArray());
 
-            using var mlKemPublic = SystemMLKem.ImportEncapsulationKey(MLKemAlgorithm.MLKem768, pkM);
-            mlKemPublic.Encapsulate(ciphertext[..MlKemCiphertextSize], ssM);
+            new MLKemCore(policy).Encapsulate(
+                MLKemCore.SecurityLevel.MLKem768,
+                pkM,
+                ciphertext[..MlKemCiphertextSize],
+                ssM);
             ctX.CopyTo(ciphertext[MlKemCiphertextSize..]);
 
             Combine(ssM, ssX, ctX, pkX, resolved, policy, sharedSecret);
@@ -736,11 +736,11 @@ public sealed class XWingCore
                 offset += X25519KeySize;
                 XWingLabel.CopyTo(input[offset..]);
 
-                SHA3_256.HashData(input, destination);
+                ComputeSha3_256(input, destination);
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(input);
+                SecureMemoryOperations.SecureClear(input);
             }
         }
         else
@@ -769,20 +769,38 @@ public sealed class XWingCore
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(ikm);
+                SecureMemoryOperations.SecureClear(ikm);
             }
         }
     }
 
-    private void EnsureSupportedAndAllowed()
+    private static void ComputeSha3_256(ReadOnlySpan<byte> input, Span<byte> destination)
+    {
+#if NET8_0_OR_GREATER
+        if (SHA3_256.IsSupported)
+        {
+            SHA3_256.HashData(input, destination);
+            return;
+        }
+#endif
+        KeccakCore.Sha3_256(input, destination);
+    }
+
+    private static void ComputeShake256(ReadOnlySpan<byte> input, Span<byte> destination)
+    {
+#if NET9_0_OR_GREATER
+        if (Shake256.IsSupported)
+        {
+            Shake256.HashData(input, destination);
+            return;
+        }
+#endif
+        KeccakCore.Shake256(input, destination);
+    }
+
+    private void EnsureAllowed()
     {
         policy.ValidateKeyAgreement("ML-KEM");
         policy.ValidateKeyAgreement("X25519");
-
-        if (!SystemMLKem.IsSupported)
-        {
-            throw new PlatformNotSupportedException(UnsupportedPlatformMessage);
-        }
     }
 }
-#endif

@@ -155,10 +155,9 @@ internal sealed class ShaCore
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // SHA-3 Family (SHA3-256, SHA3-384, SHA3-512) - .NET 8+ only
+    // SHA-3 Family (SHA3-256, SHA3-384, SHA3-512) - All TFMs (native BCL + KeccakCore fallback)
     // ─────────────────────────────────────────────────────────────────────────
 
-#if NET8_0_OR_GREATER
     /// <summary>
     /// Computes the SHA3-256 hash of the input data.
     /// </summary>
@@ -169,7 +168,13 @@ internal sealed class ShaCore
         // Validate hash algorithm against security policy
         policy.ValidateHash("SHA3-256");
 
-        return SHA3_256.HashData(data);
+#if NET8_0_OR_GREATER
+        if (SHA3_256.IsSupported)
+        {
+            return SHA3_256.HashData(data);
+        }
+#endif
+        return KeccakCore.Sha3_256(data);
     }
 
     /// <summary>
@@ -182,7 +187,13 @@ internal sealed class ShaCore
         // Validate hash algorithm against security policy
         policy.ValidateHash("SHA3-384");
 
-        return SHA3_384.HashData(data);
+#if NET8_0_OR_GREATER
+        if (SHA3_384.IsSupported)
+        {
+            return SHA3_384.HashData(data);
+        }
+#endif
+        return KeccakCore.Sha3_384(data);
     }
 
     /// <summary>
@@ -195,15 +206,19 @@ internal sealed class ShaCore
         // Validate hash algorithm against security policy
         policy.ValidateHash("SHA3-512");
 
-        return SHA3_512.HashData(data);
-    }
+#if NET8_0_OR_GREATER
+        if (SHA3_512.IsSupported)
+        {
+            return SHA3_512.HashData(data);
+        }
 #endif
+        return KeccakCore.Sha3_512(data);
+    }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // SHAKE XOF (Extendable Output Functions) - .NET 9+ only
+    // SHAKE XOF (Extendable Output Functions) - All TFMs (native BCL + KeccakCore fallback)
     // ─────────────────────────────────────────────────────────────────────────
 
-#if NET9_0_OR_GREATER
     /// <summary>
     /// Computes a SHAKE128 hash with the specified output length.
     /// </summary>
@@ -221,7 +236,14 @@ internal sealed class ShaCore
         }
 
         byte[] output = new byte[outputLength];
-        Shake128.HashData(data, output);
+#if NET9_0_OR_GREATER
+        if (Shake128.IsSupported)
+        {
+            Shake128.HashData(data, output);
+            return output;
+        }
+#endif
+        KeccakCore.Shake128(data, output);
         return output;
     }
 
@@ -242,10 +264,16 @@ internal sealed class ShaCore
         }
 
         byte[] output = new byte[outputLength];
-        Shake256.HashData(data, output);
+#if NET9_0_OR_GREATER
+        if (Shake256.IsSupported)
+        {
+            Shake256.HashData(data, output);
+            return output;
+        }
+#endif
+        KeccakCore.Shake256(data, output);
         return output;
     }
-#endif
 
     // ─────────────────────────────────────────────────────────────────────────
     // HMAC Variants

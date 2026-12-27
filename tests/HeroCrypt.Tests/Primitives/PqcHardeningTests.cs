@@ -1,9 +1,10 @@
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
 using System.Text;
 using HeroCrypt.Primitives.MLDsa;
 using HeroCrypt.Primitives.MLKem;
+#if NET10_0_OR_GREATER
 using HeroCrypt.Primitives.SlhDsa;
+#endif
 
 namespace HeroCrypt.Tests.Primitives;
 
@@ -329,6 +330,7 @@ public class PqcHardeningTests
         }
     }
 
+#if NET10_0_OR_GREATER
     public class SlhDsaShakeAndHardeningTests
     {
         [Theory]
@@ -392,5 +394,5 @@ public class PqcHardeningTests
                 core.Verify(keyPair.PublicKeyPem, message, signature, SlhDsaCore.SecurityLevel.SlhDsa128s, context));
         }
     }
-}
 #endif
+}

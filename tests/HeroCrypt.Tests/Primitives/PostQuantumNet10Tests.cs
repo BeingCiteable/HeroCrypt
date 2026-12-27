@@ -1,8 +1,9 @@
-#if NET10_0_OR_GREATER
 using System.Text;
 using HeroCrypt.Primitives.MLDsa;
 using HeroCrypt.Primitives.MLKem;
+#if NET10_0_OR_GREATER
 using HeroCrypt.Primitives.SlhDsa;
+#endif
 
 namespace HeroCrypt.Tests.Primitives;
 
@@ -63,11 +64,7 @@ public class PostQuantumNet10Tests
         [Fact]
         public void IsSupported_ReturnsExpectedValue()
         {
-            // This test documents platform support - result depends on platform
-            // Just verify the call doesn't throw; actual support varies by OS/runtime
-            var isSupported = new MLKemCore().IsSupported();
-            // Don't assert true/false - just verify it returns a valid boolean
-            Assert.True(isSupported || !isSupported);
+            Assert.True(new MLKemCore().IsSupported());
         }
 
         [Fact]
@@ -162,9 +159,7 @@ public class PostQuantumNet10Tests
         [Fact]
         public void IsSupported_ReturnsExpectedValue()
         {
-            // Result depends on platform - just verify the call doesn't throw
-            var isSupported = new MLDsaCore().IsSupported();
-            Assert.True(isSupported || !isSupported);
+            Assert.True(new MLDsaCore().IsSupported());
         }
 
         [Fact]
@@ -283,6 +278,7 @@ public class PostQuantumNet10Tests
         }
     }
 
+#if NET10_0_OR_GREATER
     /// <summary>
     /// Tests for SLH-DSA (Stateless Hash-Based Digital Signature Algorithm).
     /// </summary>
@@ -381,6 +377,7 @@ public class PostQuantumNet10Tests
             Assert.Contains("small", desc);
         }
     }
+#endif
 
     /// <summary>
     /// Integration tests combining multiple PQC algorithms.
@@ -409,6 +406,7 @@ public class PostQuantumNet10Tests
             // In real usage, you would use this shared secret with AES-GCM or similar
         }
 
+#if NET10_0_OR_GREATER
         [Fact]
         public void MultipleSignatureSchemes_DifferentSecurityLevels()
         {
@@ -431,6 +429,7 @@ public class PostQuantumNet10Tests
             // Different algorithms produce different signatures
             Assert.NotEqual(mlDsaSignature.Length, slhDsaSignature.Length);
         }
+#endif
     }
 
     /// <summary>
@@ -497,6 +496,7 @@ public class PostQuantumNet10Tests
             Assert.True(isValid);
         }
 
+#if NET10_0_OR_GREATER
         [Fact]
         public void SlhDsa_Success()
         {
@@ -524,6 +524,7 @@ public class PostQuantumNet10Tests
 
             Assert.True(isValid);
         }
+#endif
 
         [Fact]
         public void QuickAccess_MLKem_Success()
@@ -652,6 +653,7 @@ public class PostQuantumNet10Tests
             Assert.False(isValid);
         }
 
+#if NET10_0_OR_GREATER
         [Fact]
         public void SlhDsaBuilder_FluentAPI_SmallVariant_Success()
         {
@@ -706,6 +708,7 @@ public class PostQuantumNet10Tests
 
             Assert.False(isValid);
         }
+#endif
 
         [Fact]
         public void MLKem_ShorthandAPI_Success()
@@ -737,4 +740,3 @@ public class PostQuantumNet10Tests
         }
     }
 }
-#endif

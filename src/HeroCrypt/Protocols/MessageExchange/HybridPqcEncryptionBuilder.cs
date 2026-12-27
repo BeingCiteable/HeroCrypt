@@ -1,4 +1,3 @@
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
 using System.Text;
 using HeroCrypt.Operations;
@@ -8,14 +7,13 @@ using HeroCrypt.Primitives.Hkdf;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Primitives.XChaCha20Poly1305;
 using HeroCrypt.Security;
-#endif
 
 namespace HeroCrypt.Protocols.MessageExchange;
 
-#if NET10_0_OR_GREATER
 /// <summary>
 /// Fluent builder for hybrid classical + post-quantum authenticated encryption
-/// combining X-Wing (X25519 + ML-KEM-768) with an AEAD cipher (AES-256-GCM, ChaCha20-Poly1305, or XChaCha20-Poly1305).
+/// combining X-Wing (X25519 + ML-KEM-768) with an AEAD cipher (AES-256-GCM, ChaCha20-Poly1305, or XChaCha20-Poly1305)
+/// across all target frameworks and operating systems.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -29,7 +27,7 @@ namespace HeroCrypt.Protocols.MessageExchange;
 /// domain separation, preventing algorithm or combiner downgrade attacks.
 /// </para>
 /// <para>
-/// Like <see cref="HybridEncryptionBuilder"/>, this envelope provides confidentiality and integrity
+/// Like <c>HybridEncryptionBuilder</c>, this envelope provides confidentiality and integrity
 /// for the payload and associated data, but does not authenticate the sender or prevent replay.
 /// </para>
 /// </remarks>
@@ -75,7 +73,8 @@ public sealed class HybridPqcEncryptionBuilder
     /// <returns>The builder instance for method chaining.</returns>
     public HybridPqcEncryptionBuilder WithSecurityPolicy(SecurityPolicyOptions policy)
     {
-        ArgumentNullException.ThrowIfNull(policy);
+        PqcPemHelper.ThrowIfNull(policy);
+
         securityPolicy = policy;
         return this;
     }
@@ -98,7 +97,7 @@ public sealed class HybridPqcEncryptionBuilder
     /// <returns>A portable <see cref="HybridPqcEncryptionEnvelope"/>.</returns>
     public HybridPqcEncryptionEnvelope Encrypt(string plaintext, ReadOnlySpan<byte> recipientPublicKey, byte[]? associatedData = null)
     {
-        ArgumentNullException.ThrowIfNull(plaintext);
+        PqcPemHelper.ThrowIfNull(plaintext);
 
         var bytes = Encoding.UTF8.GetBytes(plaintext);
         try
@@ -109,7 +108,7 @@ public sealed class HybridPqcEncryptionBuilder
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(bytes);
+            SecureMemoryOperations.SecureClear(bytes);
         }
     }
 
@@ -135,7 +134,8 @@ public sealed class HybridPqcEncryptionBuilder
     /// <returns>A portable <see cref="HybridPqcEncryptionEnvelope"/>.</returns>
     public HybridPqcEncryptionEnvelope Encrypt(byte[] data, ReadOnlySpan<byte> recipientPublicKey, byte[]? associatedData = null)
     {
-        ArgumentNullException.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(data);
+
         return Encrypt(data.AsSpan(), recipientPublicKey, associatedData is null ? ReadOnlySpan<byte>.Empty : associatedData.AsSpan());
     }
 
@@ -187,7 +187,7 @@ public sealed class HybridPqcEncryptionBuilder
                 EncapsulatedKey = Convert.ToBase64String(encapsulation.Ciphertext),
                 Nonce = Convert.ToBase64String(nonce),
                 Ciphertext = Convert.ToBase64String(ciphertext),
-                AssociatedData = associatedData.IsEmpty ? null : Convert.ToBase64String(associatedData),
+                AssociatedData = associatedData.IsEmpty ? null : ToBase64(associatedData),
                 IsText = false
             };
         }
@@ -200,6 +200,10 @@ public sealed class HybridPqcEncryptionBuilder
     /// <summary>
     /// Decrypts a hybrid PQC envelope to UTF-8 text using an <see cref="XWingCore.XWingKeyPair"/>.
     /// </summary>
+    /// <param name="envelope">The envelope to decrypt.</param>
+    /// <param name="keyPair">The recipient's X-Wing key pair.</param>
+    /// <param name="policy">Optional security policy.</param>
+    /// <returns>The decrypted UTF-8 string.</returns>
     public static string DecryptToString(
         HybridPqcEncryptionEnvelope envelope,
         XWingCore.XWingKeyPair keyPair,
@@ -212,13 +216,17 @@ public sealed class HybridPqcEncryptionBuilder
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(data);
+            SecureMemoryOperations.SecureClear(data);
         }
     }
 
     /// <summary>
     /// Decrypts a hybrid PQC envelope to UTF-8 text using the recipient's 32-byte X-Wing private seed.
     /// </summary>
+    /// <param name="envelope">The envelope to decrypt.</param>
+    /// <param name="recipientSeed">The recipient's 32-byte X-Wing private seed.</param>
+    /// <param name="policy">Optional security policy.</param>
+    /// <returns>The decrypted UTF-8 string.</returns>
     public static string DecryptToString(
         HybridPqcEncryptionEnvelope envelope,
         ReadOnlySpan<byte> recipientSeed,
@@ -231,13 +239,17 @@ public sealed class HybridPqcEncryptionBuilder
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(data);
+            SecureMemoryOperations.SecureClear(data);
         }
     }
 
     /// <summary>
     /// Decrypts a hybrid PQC envelope to UTF-8 text using the recipient's <c>XWING PRIVATE KEY</c> PEM string.
     /// </summary>
+    /// <param name="envelope">The envelope to decrypt.</param>
+    /// <param name="recipientPrivateKeyPem">The recipient's PEM-encoded X-Wing private seed.</param>
+    /// <param name="policy">Optional security policy.</param>
+    /// <returns>The decrypted UTF-8 string.</returns>
     public static string DecryptToString(
         HybridPqcEncryptionEnvelope envelope,
         string recipientPrivateKeyPem,
@@ -250,19 +262,24 @@ public sealed class HybridPqcEncryptionBuilder
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(data);
+            SecureMemoryOperations.SecureClear(data);
         }
     }
 
     /// <summary>
     /// Decrypts a hybrid PQC envelope to raw bytes using the recipient's 32-byte X-Wing private seed.
     /// </summary>
+    /// <param name="envelope">The envelope to decrypt.</param>
+    /// <param name="recipientSeed">The recipient's 32-byte X-Wing private seed.</param>
+    /// <param name="policy">Optional security policy.</param>
+    /// <returns>The decrypted plaintext bytes.</returns>
     public static byte[] DecryptToBytes(
         HybridPqcEncryptionEnvelope envelope,
         ReadOnlySpan<byte> recipientSeed,
         SecurityPolicyOptions? policy = null)
     {
-        ArgumentNullException.ThrowIfNull(envelope);
+        PqcPemHelper.ThrowIfNull(envelope);
+
         var activePolicy = policy ?? SecurityPolicy.CurrentPolicy;
         var combiner = ParseCombinerName(envelope.Combiner);
         using var keyPair = new XWingCore(activePolicy).ImportSeed(recipientSeed, combiner);
@@ -272,12 +289,17 @@ public sealed class HybridPqcEncryptionBuilder
     /// <summary>
     /// Decrypts a hybrid PQC envelope to raw bytes using the recipient's <c>XWING PRIVATE KEY</c> PEM string.
     /// </summary>
+    /// <param name="envelope">The envelope to decrypt.</param>
+    /// <param name="recipientPrivateKeyPem">The recipient's PEM-encoded X-Wing private seed.</param>
+    /// <param name="policy">Optional security policy.</param>
+    /// <returns>The decrypted plaintext bytes.</returns>
     public static byte[] DecryptToBytes(
         HybridPqcEncryptionEnvelope envelope,
         string recipientPrivateKeyPem,
         SecurityPolicyOptions? policy = null)
     {
-        ArgumentNullException.ThrowIfNull(envelope);
+        PqcPemHelper.ThrowIfNull(envelope);
+
         var activePolicy = policy ?? SecurityPolicy.CurrentPolicy;
         var combiner = ParseCombinerName(envelope.Combiner);
         using var keyPair = new XWingCore(activePolicy).ImportPrivateKeyPem(recipientPrivateKeyPem, combiner);
@@ -287,13 +309,17 @@ public sealed class HybridPqcEncryptionBuilder
     /// <summary>
     /// Decrypts a hybrid PQC envelope to raw bytes using an <see cref="XWingCore.XWingKeyPair"/>.
     /// </summary>
+    /// <param name="envelope">The envelope to decrypt.</param>
+    /// <param name="keyPair">The recipient's X-Wing key pair.</param>
+    /// <param name="policy">Optional security policy.</param>
+    /// <returns>The decrypted plaintext bytes.</returns>
     public static byte[] DecryptToBytes(
         HybridPqcEncryptionEnvelope envelope,
         XWingCore.XWingKeyPair keyPair,
         SecurityPolicyOptions? policy = null)
     {
-        ArgumentNullException.ThrowIfNull(envelope);
-        ArgumentNullException.ThrowIfNull(keyPair);
+        PqcPemHelper.ThrowIfNull(envelope);
+        PqcPemHelper.ThrowIfNull(keyPair);
 
         if (envelope.Version != CurrentVersion)
         {
@@ -338,6 +364,15 @@ public sealed class HybridPqcEncryptionBuilder
                 SecureMemoryOperations.SecureClear(payloadKey);
             }
         }
+    }
+
+    private static string ToBase64(ReadOnlySpan<byte> data)
+    {
+#if NETSTANDARD2_0
+        return Convert.ToBase64String(data.ToArray());
+#else
+        return Convert.ToBase64String(data);
+#endif
     }
 
     private static byte[] DerivePayloadKey(
@@ -467,7 +502,6 @@ public sealed class HybridPqcEncryptionBuilder
         }
     }
 }
-#endif
 
 /// <summary>
 /// Represents a portable hybrid classical + post-quantum encryption envelope

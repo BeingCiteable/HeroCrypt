@@ -1,10 +1,8 @@
-using HeroCrypt.Operations;
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
 using System.Text;
+using HeroCrypt.Operations;
 using HeroCrypt.Primitives.MLDsa;
 using HeroCrypt.Primitives.MLKem;
-#endif
 
 namespace HeroCrypt.Tests.Operations;
 
@@ -17,23 +15,17 @@ namespace HeroCrypt.Tests.Operations;
 [Trait("Category", TestCategories.FAST)]
 public class MLDsaBinaryJoseTests
 {
-#if !NET10_0_OR_GREATER
     [Fact]
-    public void UnsupportedTfm_IsSupportedReturnsFalse_AndOperationsThrowPlatformNotSupported()
+    public void IsSupported_ReturnsTrueAcrossAllTargetFrameworks()
     {
-        Assert.False(MLDsaOperations.IsSupported());
-
-        Assert.Throws<PlatformNotSupportedException>(() => MLDsaOperations.GenerateKeyPair(MLDsaSecurityLevel.MLDsa65));
-        Assert.Throws<PlatformNotSupportedException>(() => MLDsaOperations.Sign([1, 2, 3], "msg"u8));
-        Assert.Throws<PlatformNotSupportedException>(() => MLDsaOperations.TrySign([1, 2, 3], "msg"u8, new byte[3309], out _));
-        Assert.Throws<PlatformNotSupportedException>(() => MLDsaOperations.Verify([1, 2, 3], "msg"u8, [4, 5, 6]));
+        Assert.True(MLDsaOperations.IsSupported());
 
         // Validation still runs for invalid enum/empty arguments
         Assert.Throws<ArgumentOutOfRangeException>(() => MLDsaOperations.GenerateKeyPair((MLDsaSecurityLevel)99));
         Assert.Throws<ArgumentException>(() => MLDsaOperations.Sign([], "msg"u8));
         Assert.Throws<ArgumentException>(() => MLDsaOperations.Verify([], "msg"u8, [1]));
     }
-#else
+
     [Theory]
     [InlineData(MLDsaSecurityLevel.MLDsa44, 2420, 1312)]
     [InlineData(MLDsaSecurityLevel.MLDsa65, 3309, 1952)]
@@ -43,7 +35,7 @@ public class MLDsaBinaryJoseTests
         int expectedSignatureLength,
         int expectedRawPublicKeyLength)
     {
-        Assert.SkipUnless(MLDsaOperations.IsSupported(), "Native ML-DSA is unavailable on this platform.");
+        Assert.True(MLDsaOperations.IsSupported());
 
         using var keyPair = MLDsaOperations.GenerateKeyPair(level);
         Assert.Equal(level, keyPair.Level);
@@ -96,7 +88,7 @@ public class MLDsaBinaryJoseTests
     [InlineData(MLDsaSecurityLevel.MLDsa87)]
     public void DerKeys_WithTrailingOrMalformedBytes_AreRejected(MLDsaSecurityLevel level)
     {
-        Assert.SkipUnless(MLDsaOperations.IsSupported(), "Native ML-DSA is unavailable on this platform.");
+        Assert.True(MLDsaOperations.IsSupported());
 
         using var keyPair = MLDsaOperations.GenerateKeyPair(level);
         var data = "trailing-der-check"u8.ToArray();
@@ -149,7 +141,7 @@ public class MLDsaBinaryJoseTests
     [Fact]
     public void StrictExceptionContract_InvalidKeyThrows_InvalidSignatureReturnsFalse()
     {
-        Assert.SkipUnless(MLDsaOperations.IsSupported(), "Native ML-DSA is unavailable on this platform.");
+        Assert.True(MLDsaOperations.IsSupported());
 
         using var key65 = MLDsaOperations.GenerateKeyPair(MLDsaSecurityLevel.MLDsa65);
         using var key87 = MLDsaOperations.GenerateKeyPair(MLDsaSecurityLevel.MLDsa87);
@@ -187,7 +179,7 @@ public class MLDsaBinaryJoseTests
     [Fact]
     public void BinaryKeyPair_Dispose_ClearsPrivateBuffersAndBlocksFurtherUse()
     {
-        Assert.SkipUnless(MLDsaOperations.IsSupported(), "Native ML-DSA is unavailable on this platform.");
+        Assert.True(MLDsaOperations.IsSupported());
 
         byte[] pkcs8Ref;
         byte[] seedRef;
@@ -213,5 +205,4 @@ public class MLDsaBinaryJoseTests
         Assert.Throws<ObjectDisposedException>(() => disposedKeyPair.Sign("data"u8));
         Assert.Throws<ObjectDisposedException>(() => disposedKeyPair.TrySign("data"u8, new byte[3309], out _));
     }
-#endif
 }
