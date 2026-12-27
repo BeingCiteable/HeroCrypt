@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.AesGcm;
@@ -72,10 +71,81 @@ internal sealed class AesGcmCore
     {
         throw new PlatformNotSupportedException("AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative.");
     }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-GCM into caller-provided buffers.
+    /// </summary>
+    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
+    public bool TryEncrypt(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+        => TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData);
+
+    /// <summary>
+    /// Decrypts ciphertext using AES-GCM into a caller-provided buffer.
+    /// </summary>
+    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
+    public bool TryDecrypt(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+        => TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
+
+    /// <summary>
+    /// Stateless AES-GCM encryption into caller-provided buffers.
+    /// </summary>
+    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
+    internal static bool TryEncryptStatic(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        _ = ciphertext;
+        _ = tag;
+        _ = plaintext;
+        _ = key;
+        _ = nonce;
+        _ = associatedData;
+        _ = policy;
+        throw new PlatformNotSupportedException("AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative.");
+    }
+
+    /// <summary>
+    /// Stateless AES-GCM decryption into a caller-provided buffer.
+    /// </summary>
+    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
+    internal static bool TryDecryptStatic(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        _ = plaintext;
+        _ = ciphertext;
+        _ = tag;
+        _ = key;
+        _ = nonce;
+        _ = associatedData;
+        _ = policy;
+        throw new PlatformNotSupportedException("AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative.");
+    }
 #else
     private const int NONCE_SIZE = 12;
     private const int TAG_SIZE = 16;
-    private static readonly int[] SupportedKeySizes = AesConstants.StandardKeySizes;
 
     private SecurityPolicyOptions? Policy { get; }
 
@@ -88,6 +158,123 @@ internal sealed class AesGcmCore
     public AesGcmCore(SecurityPolicyOptions? policy = null)
     {
         Policy = policy;
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-GCM directly into caller-provided spans without intermediate payload allocations.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte authentication tag.</param>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Nonce (12 bytes).</param>
+    /// <param name="associatedData">Optional additional authenticated data.</param>
+    /// <returns><c>true</c> if encryption succeeded; <c>false</c> if destination buffers are too small.</returns>
+    public bool TryEncrypt(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-GCM directly into a caller-provided span without intermediate payload allocations.
+    /// On authentication failure, <paramref name="plaintext"/> is cleared and <c>false</c> is returned.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">Input ciphertext (excluding tag).</param>
+    /// <param name="tag">16-byte authentication tag.</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Nonce (12 bytes).</param>
+    /// <param name="associatedData">Optional additional authenticated data.</param>
+    /// <returns><c>true</c> if authentication and decryption succeeded; <c>false</c> if destination is too small or authentication failed.</returns>
+    public bool TryDecrypt(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Stateless span-based AES-GCM encryption without intermediate payload copies.
+    /// </summary>
+    internal static bool TryEncryptStatic(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-GCM");
+        ValidateParameters(key, nonce);
+        effectivePolicy.ValidateKeySize("AES-GCM", key.Length * 8);
+
+        if (ciphertext.Length < plaintext.Length || tag.Length < TAG_SIZE)
+        {
+            return false;
+        }
+
+        using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
+        aesGcm.Encrypt(nonce, plaintext, ciphertext[..plaintext.Length], tag[..TAG_SIZE], associatedData);
+        return true;
+    }
+
+    /// <summary>
+    /// Stateless span-based AES-GCM decryption without intermediate payload copies.
+    /// </summary>
+    internal static bool TryDecryptStatic(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-GCM");
+        ValidateParameters(key, nonce);
+        effectivePolicy.ValidateKeySize("AES-GCM", key.Length * 8);
+
+        if (plaintext.Length < ciphertext.Length)
+        {
+            return false;
+        }
+
+        var plaintextOut = plaintext[..ciphertext.Length];
+        if (tag.Length != TAG_SIZE)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
+
+        try
+        {
+            using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
+            aesGcm.Decrypt(nonce, ciphertext, tag, plaintextOut, associatedData);
+            return true;
+        }
+        catch (AuthenticationTagMismatchException)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
+        catch (CryptographicException)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
     }
     /// <summary>
     /// Encrypts plaintext using AES-GCM.
@@ -210,7 +397,7 @@ internal sealed class AesGcmCore
     /// </summary>
     private static void ValidateParameters(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce)
     {
-        if (!SupportedKeySizes.Contains(key.Length))
+        if (key.Length is not (16 or 24 or 32))
         {
             throw new ArgumentException(
                 $"Key must be 16, 24, or 32 bytes (AES-128/192/256), but was {key.Length} bytes",

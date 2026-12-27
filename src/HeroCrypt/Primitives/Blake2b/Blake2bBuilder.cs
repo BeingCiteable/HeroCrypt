@@ -251,13 +251,41 @@ public sealed class Blake2bBuilder : IDisposable
     {
         ArgumentHelper.ThrowIfDisposed(disposed, this);
 
-        var blake2bCore = new Blake2bCore(securityPolicy);
-        return blake2bCore.ComputeHash(
+        return Blake2bCore.ComputeHashStatic(
             input,
             outputLength,
             key,
             salt,
-            personalization);
+            personalization,
+            securityPolicy);
+    }
+
+    /// <summary>
+    /// Attempts to compute the Blake2b hash directly into a caller-provided destination span with zero heap allocations.
+    /// </summary>
+    /// <param name="data">The data to hash.</param>
+    /// <param name="destination">The buffer to receive the hash output.</param>
+    /// <param name="bytesWritten">
+    /// When this method returns, contains the number of bytes written to <paramref name="destination"/>,
+    /// or <c>0</c> if <paramref name="destination"/> is shorter than the configured output length.
+    /// </param>
+    /// <returns>
+    /// <c>true</c> if <paramref name="destination"/> was large enough to receive the hash; otherwise, <c>false</c>.
+    /// </returns>
+    /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
+    public bool TryComputeHash(ReadOnlySpan<byte> data, Span<byte> destination, out int bytesWritten)
+    {
+        ArgumentHelper.ThrowIfDisposed(disposed, this);
+
+        return Blake2bCore.TryComputeHashStatic(
+            data,
+            destination,
+            out bytesWritten,
+            outputLength,
+            key,
+            salt,
+            personalization,
+            securityPolicy);
     }
 
     /// <summary>

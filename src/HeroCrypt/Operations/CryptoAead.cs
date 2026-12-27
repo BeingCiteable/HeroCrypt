@@ -1,0 +1,237 @@
+using HeroCrypt.Primitives.AesGcm;
+using HeroCrypt.Primitives.Blake2b;
+using HeroCrypt.Primitives.ChaCha20Poly1305;
+using HeroCrypt.Primitives.XChaCha20Poly1305;
+using HeroCrypt.Security;
+
+namespace HeroCrypt.Operations;
+
+/// <summary>
+/// Stateless, lock-free, zero-allocation authenticated encryption (AEAD) and BLAKE2b hashing operations
+/// using <see cref="Span{T}"/> and <see cref="ReadOnlySpan{T}"/>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Designed for high-throughput hot paths where allocating builders, result wrappers, or intermediate
+/// byte arrays is undesirable. Every operation enforces <see cref="SecurityPolicy.CurrentPolicy"/>.
+/// </para>
+/// <para>
+/// <b>Return Value &amp; Exception Semantics:</b>
+/// <list type="bullet">
+///   <item>Policy violations throw <see cref="SecurityPolicyException"/>.</item>
+///   <item>Invalid key, nonce, salt, personalization, or output length parameters throw <see cref="ArgumentException"/>.</item>
+///   <item>Insufficient destination buffer length or authentication tag mismatch returns <c>false</c>. On decryption authentication failure, the plaintext destination slice is securely zeroed.</item>
+/// </list>
+/// </para>
+/// </remarks>
+public static class CryptoAead
+{
+    /// <summary>
+    /// Authentication tag size in bytes for ChaCha20-Poly1305, XChaCha20-Poly1305, and AES-GCM (16 bytes).
+    /// </summary>
+    public const int TagSize = 16;
+
+    /// <summary>
+    /// Key size in bytes for ChaCha20-Poly1305 and XChaCha20-Poly1305 (32 bytes).
+    /// </summary>
+    public const int ChaChaKeySize = 32;
+
+    /// <summary>
+    /// Nonce size in bytes for ChaCha20-Poly1305 and AES-GCM (12 bytes).
+    /// </summary>
+    public const int NonceSize = 12;
+
+    /// <summary>
+    /// Extended nonce size in bytes for XChaCha20-Poly1305 (24 bytes).
+    /// </summary>
+    public const int XChaChaNonceSize = 24;
+
+    /// <summary>
+    /// Default BLAKE2b digest size in bytes (64 bytes).
+    /// </summary>
+    public const int Blake2bDefaultHashSize = 64;
+
+    /// <summary>
+    /// Encrypts plaintext using ChaCha20-Poly1305 (RFC 8439) into caller-provided buffers with zero heap allocations.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte authentication tag.</param>
+    /// <param name="plaintext">The plaintext bytes to encrypt.</param>
+    /// <param name="key">The 32-byte encryption key.</param>
+    /// <param name="nonce">The 12-byte unique nonce (must never be reused with the same key).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns><c>true</c> if encryption succeeded; <c>false</c> if <paramref name="ciphertext"/> or <paramref name="tag"/> is too small.</returns>
+    /// <exception cref="SecurityPolicyException">Thrown when ChaCha20-Poly1305 is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 32 bytes or <paramref name="nonce"/> is not 12 bytes.</exception>
+    public static bool TryEncryptChaCha20Poly1305(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return ChaCha20Poly1305Core.TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using ChaCha20-Poly1305 (RFC 8439) into a caller-provided buffer with zero heap allocations.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for decrypted plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">The ciphertext bytes (excluding the authentication tag).</param>
+    /// <param name="tag">The 16-byte authentication tag.</param>
+    /// <param name="key">The 32-byte encryption key.</param>
+    /// <param name="nonce">The 12-byte nonce used during encryption.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD) used during encryption.</param>
+    /// <returns>
+    /// <c>true</c> if authentication succeeded and plaintext was written; <c>false</c> if <paramref name="plaintext"/> is too small
+    /// or authentication failed (in which case <paramref name="plaintext"/> is cleared).
+    /// </returns>
+    /// <exception cref="SecurityPolicyException">Thrown when ChaCha20-Poly1305 is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 32 bytes or <paramref name="nonce"/> is not 12 bytes.</exception>
+    public static bool TryDecryptChaCha20Poly1305(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return ChaCha20Poly1305Core.TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using XChaCha20-Poly1305 into caller-provided buffers with zero heap allocations.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte authentication tag.</param>
+    /// <param name="plaintext">The plaintext bytes to encrypt.</param>
+    /// <param name="key">The 32-byte encryption key.</param>
+    /// <param name="nonce">The 24-byte unique extended nonce.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns><c>true</c> if encryption succeeded; <c>false</c> if <paramref name="ciphertext"/> or <paramref name="tag"/> is too small.</returns>
+    /// <exception cref="SecurityPolicyException">Thrown when XChaCha20-Poly1305 is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 32 bytes or <paramref name="nonce"/> is not 24 bytes.</exception>
+    public static bool TryEncryptXChaCha20Poly1305(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return XChaCha20Poly1305Core.TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using XChaCha20-Poly1305 into a caller-provided buffer with zero heap allocations.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for decrypted plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">The ciphertext bytes (excluding the authentication tag).</param>
+    /// <param name="tag">The 16-byte authentication tag.</param>
+    /// <param name="key">The 32-byte encryption key.</param>
+    /// <param name="nonce">The 24-byte extended nonce used during encryption.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD) used during encryption.</param>
+    /// <returns>
+    /// <c>true</c> if authentication succeeded and plaintext was written; <c>false</c> if <paramref name="plaintext"/> is too small
+    /// or authentication failed (in which case <paramref name="plaintext"/> is cleared).
+    /// </returns>
+    /// <exception cref="SecurityPolicyException">Thrown when XChaCha20-Poly1305 is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 32 bytes or <paramref name="nonce"/> is not 24 bytes.</exception>
+    public static bool TryDecryptXChaCha20Poly1305(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return XChaCha20Poly1305Core.TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-GCM (NIST SP 800-38D) directly into caller-provided buffers without intermediate payload copies.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte authentication tag.</param>
+    /// <param name="plaintext">The plaintext bytes to encrypt.</param>
+    /// <param name="key">The AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">The 12-byte unique nonce (must never be reused with the same key).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns><c>true</c> if encryption succeeded; <c>false</c> if <paramref name="ciphertext"/> or <paramref name="tag"/> is too small.</returns>
+    /// <exception cref="PlatformNotSupportedException">Thrown on .NET Standard 2.0/2.1 where BCL AES-GCM is unavailable.</exception>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-GCM or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 16, 24, or 32 bytes or <paramref name="nonce"/> is not 12 bytes.</exception>
+    public static bool TryEncryptAesGcm(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return AesGcmCore.TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-GCM (NIST SP 800-38D) directly into a caller-provided buffer without intermediate payload copies.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for decrypted plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">The ciphertext bytes (excluding the authentication tag).</param>
+    /// <param name="tag">The 16-byte authentication tag.</param>
+    /// <param name="key">The AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">The 12-byte nonce used during encryption.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD) used during encryption.</param>
+    /// <returns>
+    /// <c>true</c> if authentication succeeded and plaintext was written; <c>false</c> if <paramref name="plaintext"/> is too small
+    /// or authentication failed (in which case <paramref name="plaintext"/> is cleared).
+    /// </returns>
+    /// <exception cref="PlatformNotSupportedException">Thrown on .NET Standard 2.0/2.1 where BCL AES-GCM is unavailable.</exception>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-GCM or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 16, 24, or 32 bytes or <paramref name="nonce"/> is not 12 bytes.</exception>
+    public static bool TryDecryptAesGcm(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return AesGcmCore.TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Computes a BLAKE2b hash (RFC 7693) directly into a caller-provided buffer with zero heap allocations.
+    /// </summary>
+    /// <param name="data">The input data to hash.</param>
+    /// <param name="destination">The destination buffer to receive the hash digest.</param>
+    /// <param name="bytesWritten">
+    /// When this method returns, contains the number of bytes written to <paramref name="destination"/>,
+    /// or <c>0</c> if <paramref name="destination"/> is smaller than <paramref name="outputLength"/>.
+    /// </param>
+    /// <param name="outputLength">The desired digest length in bytes (1-64, default: 64).</param>
+    /// <param name="key">Optional key for keyed hashing / MAC mode (0-64 bytes).</param>
+    /// <param name="salt">Optional salt value (must be empty or exactly 16 bytes).</param>
+    /// <param name="personalization">Optional personalization value (must be empty or exactly 16 bytes).</param>
+    /// <returns><c>true</c> if the digest was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="SecurityPolicyException">Thrown when BLAKE2b is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="outputLength"/>, <paramref name="key"/>, <paramref name="salt"/>, or <paramref name="personalization"/> is invalid.</exception>
+    public static bool TryComputeBlake2b(
+        ReadOnlySpan<byte> data,
+        Span<byte> destination,
+        out int bytesWritten,
+        int outputLength = Blake2bDefaultHashSize,
+        ReadOnlySpan<byte> key = default,
+        ReadOnlySpan<byte> salt = default,
+        ReadOnlySpan<byte> personalization = default)
+    {
+        return Blake2bCore.TryComputeHashStatic(
+            data,
+            destination,
+            out bytesWritten,
+            outputLength,
+            key,
+            salt,
+            personalization);
+    }
+}
