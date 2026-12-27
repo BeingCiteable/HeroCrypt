@@ -752,7 +752,31 @@ public sealed class EncryptionBuilder : IDisposable
             if (key == null)
                 throw new InvalidOperationException("Encryption key must be set using WithKey()");
 
+            if (algorithm is EncryptionAlgorithm.X25519ChaCha20Poly1305
+                or EncryptionAlgorithm.X25519XChaCha20Poly1305
+                or EncryptionAlgorithm.X25519AesGcm
+#if NET10_0_OR_GREATER
+                or EncryptionAlgorithm.MLKem768AesGcm
+                or EncryptionAlgorithm.MLKem1024AesGcm
+                or EncryptionAlgorithm.MLKem768ChaCha20Poly1305
+                or EncryptionAlgorithm.MLKem1024ChaCha20Poly1305
+#endif
+                )
+            {
+                throw new NotSupportedException(
+                    $"TryEncrypt does not support hybrid algorithm '{algorithm}' because it produces an encapsulated key. Use Encrypt(...) instead.");
+            }
+
             var result = EncryptSpanCore(plaintext);
+            if (result.EncapsulatedKey != null)
+            {
+                SecureMemoryOperations.SecureClear(result.Ciphertext);
+                SecureMemoryOperations.SecureClear(result.Nonce);
+                SecureMemoryOperations.SecureClear(result.EncapsulatedKey);
+                throw new NotSupportedException(
+                    $"TryEncrypt does not support algorithm '{algorithm}' because it produces an encapsulated key. Use Encrypt(...) instead.");
+            }
+
             if (ciphertextDestination.Length < result.Ciphertext.Length ||
                 nonceDestination.Length < result.Nonce.Length)
             {

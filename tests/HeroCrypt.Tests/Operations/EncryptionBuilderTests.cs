@@ -2027,5 +2027,21 @@ public class EncryptionBuilderTests
             Assert.Equal(0, failCt);
             Assert.Equal(0, failNonce);
         }
+
+        [Fact]
+        public void TryEncrypt_HybridAlgorithm_ThrowsNotSupportedException()
+        {
+            var recipientPublicKey = TestHelpers.RandomBytes(32);
+            using var encryptor = HeroCryptBuilder.Encrypt()
+                .WithAlgorithm(EncryptionAlgorithm.X25519AesGcm)
+                .WithKey(recipientPublicKey.AsSpan());
+
+            Assert.Throws<NotSupportedException>(() =>
+            {
+                Span<byte> ciphertext = stackalloc byte[64];
+                Span<byte> nonce = stackalloc byte[12];
+                encryptor.TryEncrypt("hello"u8, ciphertext, nonce, out _, out _);
+            });
+        }
     }
 }

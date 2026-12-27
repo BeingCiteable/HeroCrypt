@@ -533,6 +533,7 @@ public sealed class HashBuilder : IDisposable
                     }
                     finally
                     {
+                        SecureMemoryOperations.SecureClear(buffer);
                         ArrayPool<byte>.Shared.Return(buffer);
                     }
                 }
@@ -550,6 +551,7 @@ public sealed class HashBuilder : IDisposable
             }
             finally
             {
+                SecureMemoryOperations.SecureClear(copyBuffer);
                 ArrayPool<byte>.Shared.Return(copyBuffer);
             }
 
@@ -616,6 +618,7 @@ public sealed class HashBuilder : IDisposable
                     }
                     finally
                     {
+                        SecureMemoryOperations.SecureClear(buffer);
                         ArrayPool<byte>.Shared.Return(buffer);
                     }
                 }
@@ -637,6 +640,7 @@ public sealed class HashBuilder : IDisposable
             }
             finally
             {
+                SecureMemoryOperations.SecureClear(copyBuffer);
                 ArrayPool<byte>.Shared.Return(copyBuffer);
             }
 
@@ -903,11 +907,13 @@ public sealed class HashBuilder : IDisposable
             HashingAlgorithm.Sha1 => ComputeSha1Span(data, effectivePolicy),
             HashingAlgorithm.Md5 => ComputeMd5Span(data, effectivePolicy),
 #pragma warning restore CS0618, CA5350, CA5351
-            HashingAlgorithm.Sha3_256 => ComputeSha3_256Span(data, effectivePolicy),
-            HashingAlgorithm.Sha3_384 => ComputeSha3_384Span(data, effectivePolicy),
-            HashingAlgorithm.Sha3_512 => ComputeSha3_512Span(data, effectivePolicy),
-            HashingAlgorithm.Shake128 => ComputeShake128Span(data, targetOutputLength ?? 32, effectivePolicy),
-            HashingAlgorithm.Shake256 => ComputeShake256Span(data, targetOutputLength ?? 64, effectivePolicy),
+            HashingAlgorithm.Sha3_256 when SHA3_256.IsSupported => ComputeSha3_256Span(data, effectivePolicy),
+            HashingAlgorithm.Sha3_384 when SHA3_384.IsSupported => ComputeSha3_384Span(data, effectivePolicy),
+            HashingAlgorithm.Sha3_512 when SHA3_512.IsSupported => ComputeSha3_512Span(data, effectivePolicy),
+#if NET9_0_OR_GREATER
+            HashingAlgorithm.Shake128 when Shake128.IsSupported => ComputeShake128Span(data, targetOutputLength ?? 32, effectivePolicy),
+            HashingAlgorithm.Shake256 when Shake256.IsSupported => ComputeShake256Span(data, targetOutputLength ?? 64, effectivePolicy),
+#endif
             _ => Compute(data.ToArray(), targetAlgorithm, targetOutputLength)
 #else
             _ => Compute(data.ToArray(), targetAlgorithm, targetOutputLength)
@@ -964,17 +970,17 @@ public sealed class HashBuilder : IDisposable
                 effectivePolicy.ValidateHash("MD5");
                 return MD5.TryHashData(data, destination, out bytesWritten);
 #pragma warning restore CS0618, CA5351
-            case HashingAlgorithm.Sha3_256:
+            case HashingAlgorithm.Sha3_256 when SHA3_256.IsSupported:
                 effectivePolicy.ValidateHash("SHA3-256");
                 return SHA3_256.TryHashData(data, destination, out bytesWritten);
-            case HashingAlgorithm.Sha3_384:
+            case HashingAlgorithm.Sha3_384 when SHA3_384.IsSupported:
                 effectivePolicy.ValidateHash("SHA3-384");
                 return SHA3_384.TryHashData(data, destination, out bytesWritten);
-            case HashingAlgorithm.Sha3_512:
+            case HashingAlgorithm.Sha3_512 when SHA3_512.IsSupported:
                 effectivePolicy.ValidateHash("SHA3-512");
                 return SHA3_512.TryHashData(data, destination, out bytesWritten);
 #if NET9_0_OR_GREATER
-            case HashingAlgorithm.Shake128:
+            case HashingAlgorithm.Shake128 when Shake128.IsSupported:
                 effectivePolicy.ValidateHash("SHAKE128");
                 var shake128Len = ValidateShakeOutputLength(targetOutputLength ?? 32);
                 if (destination.Length < shake128Len)
@@ -985,7 +991,7 @@ public sealed class HashBuilder : IDisposable
                 Shake128.HashData(data, destination[..shake128Len]);
                 bytesWritten = shake128Len;
                 return true;
-            case HashingAlgorithm.Shake256:
+            case HashingAlgorithm.Shake256 when Shake256.IsSupported:
                 effectivePolicy.ValidateHash("SHAKE256");
                 var shake256Len = ValidateShakeOutputLength(targetOutputLength ?? 64);
                 if (destination.Length < shake256Len)
@@ -1091,15 +1097,15 @@ public sealed class HashBuilder : IDisposable
                 break;
 #pragma warning restore CS0618
 #if NET8_0_OR_GREATER
-            case HashingAlgorithm.Sha3_256 when keyBytes == null:
+            case HashingAlgorithm.Sha3_256 when keyBytes == null && SHA3_256.IsSupported:
                 hashName = HashAlgorithmName.SHA3_256;
                 policyName = "SHA3-256";
                 break;
-            case HashingAlgorithm.Sha3_384 when keyBytes == null:
+            case HashingAlgorithm.Sha3_384 when keyBytes == null && SHA3_384.IsSupported:
                 hashName = HashAlgorithmName.SHA3_384;
                 policyName = "SHA3-384";
                 break;
-            case HashingAlgorithm.Sha3_512 when keyBytes == null:
+            case HashingAlgorithm.Sha3_512 when keyBytes == null && SHA3_512.IsSupported:
                 hashName = HashAlgorithmName.SHA3_512;
                 policyName = "SHA3-512";
                 break;
@@ -1170,37 +1176,25 @@ public sealed class HashBuilder : IDisposable
         return SHA3_512.HashData(data);
     }
 
+#if NET9_0_OR_GREATER
     private static byte[] ComputeShake128Span(ReadOnlySpan<byte> data, int outputLen, SecurityPolicyOptions policy)
     {
-#if NET9_0_OR_GREATER
         policy.ValidateHash("SHAKE128");
         var len = ValidateShakeOutputLength(outputLen);
         var output = new byte[len];
         Shake128.HashData(data, output);
         return output;
-#else
-        _ = data;
-        _ = outputLen;
-        _ = policy;
-        throw new PlatformNotSupportedException("SHAKE128 requires .NET 9 or later.");
-#endif
     }
 
     private static byte[] ComputeShake256Span(ReadOnlySpan<byte> data, int outputLen, SecurityPolicyOptions policy)
     {
-#if NET9_0_OR_GREATER
         policy.ValidateHash("SHAKE256");
         var len = ValidateShakeOutputLength(outputLen);
         var output = new byte[len];
         Shake256.HashData(data, output);
         return output;
-#else
-        _ = data;
-        _ = outputLen;
-        _ = policy;
-        throw new PlatformNotSupportedException("SHAKE256 requires .NET 9 or later.");
-#endif
     }
+#endif
 
     private static byte[] ComputeHmacSha256Span(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions policy)
     {
