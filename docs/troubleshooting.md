@@ -263,12 +263,19 @@ finally
 Span<byte> buffer = stackalloc byte[32];
 ```
 
-3. **Dispose SecureBuffer**:
+3. **Dispose builders and clear sensitive buffers**:
 ```csharp
-using (var buffer = new SecureBuffer(size))
+using HeroCrypt.Security;
+
+byte[] key = new byte[32];
+try
 {
-    // Use buffer
-} // Automatically disposed
+    // Use key...
+}
+finally
+{
+    SecureMemoryOperations.SecureClear(key);
+}
 ```
 
 ## Platform-Specific Issues
@@ -318,8 +325,8 @@ ulimit -l unlimited
 
 **Check**:
 ```csharp
-var capabilities = HardwareAccelerationDetector.DetectCapabilities();
-if (!capabilities.HasNeon)
+// On .NET 8+, inspect runtime intrinsics directly:
+if (!System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
 {
     Console.WriteLine("NEON not available, using portable implementation");
 }
@@ -335,16 +342,14 @@ if (!capabilities.HasNeon)
 
 **Solutions**:
 
-1. **Dispose SecureBuffer**:
+1. **Dispose builders and `IDisposable` crypto objects**:
 ```csharp
 // ❌ Not disposed
-var buffer = new SecureBuffer(size);
-// Memory leaked!
+var builder = HeroCryptBuilder.ChaCha20Poly1305();
+// Sensitive buffers retained until GC finalization!
 
 // ✅ Properly disposed
-using var buffer = new SecureBuffer(size);
-// or
-buffer.Dispose();
+using var builder = HeroCryptBuilder.ChaCha20Poly1305();
 ```
 
 2. **Clear sensitive data**:

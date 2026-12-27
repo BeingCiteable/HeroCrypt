@@ -346,26 +346,20 @@ finally
 ### Secure Memory Cleanup
 
 ```csharp
-// ✅ GOOD: Use SecureBuffer for sensitive data
-using HeroCrypt.Memory;
+// ✅ GOOD: Clear sensitive buffers in a finally block
+using System.Security.Cryptography;
+using HeroCrypt.Security;
 
-using (var buffer = new SecureBuffer(32))
-{
-    // Use buffer for sensitive operations
-    var key = buffer.GetSpan();
-    // ... crypto operations ...
-}
-// Memory is automatically zeroed and unlocked
-
-// ✅ GOOD: Manual secure cleanup
 var sensitiveData = new byte[32];
 try
 {
-    // Use data
+    // Use sensitiveData...
 }
 finally
 {
     SecureMemoryOperations.SecureClear(sensitiveData);
+    // On .NET Standard 2.1 / .NET 8+, you can also call:
+    // CryptographicOperations.ZeroMemory(sensitiveData);
 }
 ```
 
@@ -388,15 +382,23 @@ using (var rsa = RSA.Create(2048))
 // Keys are automatically cleared
 ```
 
-### Memory Locking
+### Memory Clearing & Isolation
+
+HeroCrypt does not ship a cross-platform memory-locking `SecureBuffer` type. Keep sensitive key lifetimes short, clear owned buffers with `SecureMemoryOperations.SecureClear` (or `CryptographicOperations.ZeroMemory` on .NET Standard 2.1 / .NET 8+) in a `try`/`finally` block, and rely on OS/container protections (such as disabling swap) when needed.
 
 ```csharp
-// ✅ GOOD: Lock sensitive memory (prevents swapping to disk)
-using HeroCrypt.Memory;
+using HeroCrypt.Security;
 
-using var secureBuffer = new SecureBuffer(32);
-// Memory is locked to prevent swapping
-// Memory is zeroed on disposal
+byte[] key = new byte[32];
+try
+{
+    SecureRandomNumberGenerator.Fill(key);
+    // Use key...
+}
+finally
+{
+    SecureMemoryOperations.SecureClear(key);
+}
 ```
 
 ## Error Handling
@@ -561,7 +563,7 @@ await _auditLogger.LogCryptoOperation(
 - [ ] Use proper key sizes (256-bit for symmetric, 3072-bit for RSA)
 - [ ] Store keys in secure storage (HSM, KMS)
 - [ ] Implement key rotation
-- [ ] Use SecureBuffer for sensitive data
+- [ ] Clear sensitive buffers with `SecureMemoryOperations.SecureClear` or `CryptographicOperations.ZeroMemory` in `try`/`finally`
 - [ ] Clear sensitive data from memory after use
 - [ ] Don't leak information in error messages
 - [ ] Log security events (without sensitive data)
