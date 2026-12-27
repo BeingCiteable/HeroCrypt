@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         framework: ${{ fromJSON(needs.setup.outputs.frameworks) }}
 
     steps:
@@ -83,6 +83,50 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: test-results-${{ matrix.os }}-${{ matrix.framework }}
+        path: |
+          TestResults/*.trx
+          TestResults/coverage.cobertura*.xml
+        retention-days: 30
+
+  build-and-test-macos:
+    name: Build and Test (macos-latest, ${{ matrix.framework }})
+    needs: setup
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        framework: ${{ fromJSON(needs.setup.outputs.frameworks) }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0  # Full history for Source Link
+
+    - name: Setup .NET SDKs
+      uses: ./.github/actions/setup-dotnet-sdks
+      with:
+        dotnet-version: ${{ needs.setup.outputs.versions }}
+
+    - name: Restore dependencies
+      run: dotnet restore --locked-mode
+
+    - name: Build
+      run: dotnet build --configuration Release --no-restore --framework ${{ matrix.framework }}
+
+    - name: Run tests
+      run: dotnet test --project tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj --configuration Release --no-build --framework ${{ matrix.framework }} --no-restore --results-directory ./TestResults -- --report-xunit-trx --report-xunit-trx-filename test-results.trx --coverlet --coverlet-output-format cobertura
+
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: test-results-macos-latest-${{ matrix.framework }}
         path: |
           TestResults/*.trx
           TestResults/coverage.cobertura*.xml
