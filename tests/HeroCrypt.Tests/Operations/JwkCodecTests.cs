@@ -560,8 +560,10 @@ public class JwkCodecTests
             var p1024 = rsa1024.ExportParameters(includePrivateParameters: true);
             try
             {
-                Assert.Throws<CryptographicException>(() => JwkCodec.ExportPublicKeyJwk(spki1024));
-                Assert.Throws<CryptographicException>(() => JwkCodec.ExportPrivateKeyJwk(pkcs8_1024));
+                var pubEx = Assert.Throws<KeyFormatException>(() => JwkCodec.ExportPublicKeyJwk(spki1024));
+                Assert.Equal(KeyValidationFailureReason.WeakKeySize, pubEx.FailureReason);
+                var privEx = Assert.Throws<KeyFormatException>(() => JwkCodec.ExportPrivateKeyJwk(pkcs8_1024));
+                Assert.Equal(KeyValidationFailureReason.WeakKeySize, privEx.FailureReason);
 
                 var jwk1024 =
                     $"{{\"kty\":\"RSA\",\"n\":\"{JwkJsonCodec.EncodeBase64Url(p1024.Modulus!)}\",\"e\":\"{JwkJsonCodec.EncodeBase64Url(p1024.Exponent!)}\"}}";
