@@ -719,5 +719,21 @@ public class Ed25519CoreTests
             // Assert - completing without OOM indicates proper cleanup
             Assert.True(true);
         }
+
+        [Fact]
+        public void Builder_WithMessageEmptySpan_PreservesEmptyMessage()
+        {
+            var (privateKey, publicKey) = core.GenerateKeyPair();
+            ReadOnlySpan<byte> empty = [];
+            using var signer = Ed25519Builder.Create()
+                .WithPrivateKey(privateKey)
+                .WithMessage(empty);
+            var signature = signer.Sign();
+
+            using var verifier = Ed25519Builder.Create()
+                .WithPublicKey(publicKey)
+                .WithMessage(empty);
+            Assert.True(verifier.WithSignature(signature).Verify());
+        }
     }
 }

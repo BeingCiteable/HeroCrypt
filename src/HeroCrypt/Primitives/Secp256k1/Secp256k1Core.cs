@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
 
@@ -37,11 +36,10 @@ internal sealed class Secp256k1Core
     public (byte[] privateKey, byte[] publicKey) GenerateKeyPair()
     {
         policy.ValidateSignature("SECP256K1");
-        using var rng = RandomNumberGenerator.Create();
         var privateKey = new byte[PRIVATE_KEY_SIZE];
         do
         {
-            rng.GetBytes(privateKey);
+            SecureRandomNumberGenerator.Fill(privateKey);
         } while (!IsValidPrivateKey(privateKey));
 
         return (privateKey, DerivePublicKey(privateKey));

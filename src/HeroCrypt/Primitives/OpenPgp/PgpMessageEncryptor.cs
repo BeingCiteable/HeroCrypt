@@ -504,10 +504,7 @@ public sealed class PgpMessageEncryptor : IDisposable
 
         // Generate random prefix (block size bytes)
         byte[] prefix = new byte[blockSize + 2];
-        using (var rng = RandomNumberGenerator.Create())
-        {
-            rng.GetBytes(prefix, 0, blockSize);
-        }
+        SecureRandomNumberGenerator.Fill(prefix.AsSpan(0, blockSize));
 
         // Quick check: repeat last 2 bytes
         prefix[blockSize] = prefix[blockSize - 2];
@@ -655,10 +652,7 @@ public sealed class PgpMessageEncryptor : IDisposable
     private byte[] EncryptSeipdV2(byte[] plaintext, byte[] sessionKey)
     {
         var salt = new byte[32];
-        using (var rng = RandomNumberGenerator.Create())
-        {
-            rng.GetBytes(salt);
-        }
+        SecureRandomNumberGenerator.Fill(salt);
 
         var encryptedData = PgpSeipdAead.Encrypt(plaintext, sessionKey, symmetricAlgorithm,
             aeadAlgorithm, PgpSeipdAead.DefaultChunkSize, salt, securityPolicy);

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using HeroCrypt.Polyfills;
@@ -12,15 +13,13 @@ namespace HeroCrypt.Primitives.Hc256;
 /// </summary>
 internal sealed class Hc256Core
 {
-    private readonly SecurityPolicyOptions policy;
-
     /// <summary>
     /// Initializes a new instance of the Hc256Core class
     /// </summary>
     /// <param name="policy">Security policy options</param>
     public Hc256Core(SecurityPolicyOptions? policy = null)
     {
-        this.policy = policy ?? SecurityPolicy.CurrentPolicy;
+        _ = policy;
     }
 
     /// <summary>
@@ -122,8 +121,9 @@ internal sealed class Hc256Core
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Initialize(Hc256State state, ReadOnlySpan<byte> key, ReadOnlySpan<byte> iv)
     {
-        // Initialize expanded key and IV arrays
-        Span<uint> w = stackalloc uint[2560]; // 2560 = 256 + 2304 initialization words
+        // Initialize expanded key and IV array from ArrayPool to avoid a 10 KiB stackalloc
+        var wArray = ArrayPool<uint>.Shared.Rent(2560); // 2560 = 256 + 2304 initialization words
+        Span<uint> w = wArray.AsSpan(0, 2560);
 
         try
         {
@@ -168,6 +168,7 @@ internal sealed class Hc256Core
         finally
         {
             SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(w));
+            ArrayPool<uint>.Shared.Return(wArray);
         }
     }
 

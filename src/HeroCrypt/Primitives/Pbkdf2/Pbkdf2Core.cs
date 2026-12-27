@@ -294,8 +294,7 @@ internal sealed class Pbkdf2Core
         var testPassword = new byte[16];
         var testSalt = GenerateRandomSalt();
 
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(testPassword);
+        SecureRandomNumberGenerator.Fill(testPassword);
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         DeriveKey(testPassword, testSalt, TEST_ITERATIONS, testLength, hashAlgorithm);

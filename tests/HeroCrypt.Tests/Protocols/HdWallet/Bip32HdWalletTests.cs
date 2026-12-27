@@ -338,6 +338,29 @@ public class Bip32HdWalletTests
             Assert.All(extendedKey.Key, b => Assert.Equal(0, b));
             Assert.All(extendedKey.ChainCode, b => Assert.Equal(0, b));
         }
+
+        [Fact]
+        public void Dispose_ClearsData()
+        {
+            var key = new byte[32];
+            for (var i = 0; i < key.Length; i++)
+            {
+                key[i] = (byte)(i + 1);
+            }
+            var chainCode = new byte[32];
+            for (var i = 0; i < chainCode.Length; i++)
+            {
+                chainCode[i] = (byte)(i + 100);
+            }
+
+            var extendedKey = new Bip32HdWallet.ExtendedKey(key, chainCode);
+            using (extendedKey)
+            {
+            }
+
+            Assert.All(extendedKey.Key, b => Assert.Equal(0, b));
+            Assert.All(extendedKey.ChainCode, b => Assert.Equal(0, b));
+        }
     }
 }
 #endif

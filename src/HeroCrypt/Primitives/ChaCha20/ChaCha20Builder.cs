@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
 
@@ -124,8 +123,7 @@ public sealed class ChaCha20Builder : IDisposable
     {
         ClearNonce();
         nonce = new byte[NonceSize];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(nonce);
+        SecureRandomNumberGenerator.Fill(nonce);
         return this;
     }
 

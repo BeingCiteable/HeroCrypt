@@ -1459,4 +1459,33 @@ public class VerificationBuilderTests
             }
         }
     }
+
+    /// <summary>
+    /// Tests for Span APIs on VerificationBuilder.
+    /// </summary>
+    [Trait("Category", TestCategories.UNIT)]
+    [Trait("Category", TestCategories.FAST)]
+    public class SpanApiTests
+    {
+        [Fact]
+        public void Verify_SpanWithExplicitSignature_DoesNotMutateStoredSignature()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            var msg1 = Encoding.UTF8.GetBytes("first");
+            var msg2 = Encoding.UTF8.GetBytes("second");
+
+            using var signer = HeroCryptBuilder.Sign().WithHmacSha256().WithKey(key.AsSpan());
+            var sig1 = signer.Sign(msg1.AsSpan());
+            var sig2 = signer.Sign(msg2.AsSpan());
+
+            using var verifier = HeroCryptBuilder.Verify()
+                .WithHmacSha256()
+                .WithKey(key.AsSpan())
+                .WithSignature(sig1.AsSpan());
+
+            Assert.True(verifier.Verify(msg2.AsSpan(), sig2.AsSpan()));
+            Assert.True(verifier.Verify(msg1.AsSpan()));
+            Assert.False(verifier.Verify(msg2.AsSpan()));
+        }
+    }
 }

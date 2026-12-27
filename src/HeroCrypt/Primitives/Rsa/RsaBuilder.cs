@@ -158,7 +158,7 @@ public sealed class RsaBuilder : IDisposable
     public RsaBuilder WithData(ReadOnlySpan<byte> data)
     {
         ClearData();
-        this.data = data.IsEmpty ? null : data.ToArray();
+        this.data = data.ToArray();
         return this;
     }
 
@@ -184,7 +184,7 @@ public sealed class RsaBuilder : IDisposable
     public RsaBuilder WithSignature(ReadOnlySpan<byte> signature)
     {
         ClearSignature();
-        this.signature = signature.IsEmpty ? null : signature.ToArray();
+        this.signature = signature.ToArray();
         return this;
     }
 

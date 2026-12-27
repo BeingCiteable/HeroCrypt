@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.Common;
 
@@ -60,8 +60,7 @@ internal static class KdfConstants
         }
 
         var salt = new byte[length];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return salt;
     }
 

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
 
@@ -133,8 +132,7 @@ public sealed class Blake2bBuilder : IDisposable
 
         ClearKey();
         key = new byte[keyLength];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(key);
+        SecureRandomNumberGenerator.Fill(key);
         return this;
     }
 
@@ -184,8 +182,7 @@ public sealed class Blake2bBuilder : IDisposable
     {
         ClearSalt();
         salt = new byte[SaltSize];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return this;
     }
 

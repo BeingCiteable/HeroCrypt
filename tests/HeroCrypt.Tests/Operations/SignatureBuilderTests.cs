@@ -1531,4 +1531,37 @@ public class SignatureBuilderTests
             }
         }
     }
+
+    /// <summary>
+    /// Tests for Span APIs on SignatureBuilder.
+    /// </summary>
+    [Trait("Category", TestCategories.UNIT)]
+    [Trait("Category", TestCategories.FAST)]
+    public class SpanApiTests
+    {
+        [Fact]
+        public void WithKeyAndSign_ReadOnlySpan_MatchByteArray()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            var message = Encoding.UTF8.GetBytes("span signature message");
+
+            using var byteSigner = HeroCryptBuilder.Sign().WithHmacSha256().WithKey(key);
+            using var spanSigner = HeroCryptBuilder.Sign().WithHmacSha256().WithKey(key.AsSpan());
+
+            CryptoAssertions.AssertBytesEqual(byteSigner.Sign(message), spanSigner.Sign(message.AsSpan()));
+        }
+
+        [Fact]
+        public void WithPrivateKey_ReadOnlySpan_Ed25519_RoundTrips()
+        {
+            var (privateKey, publicKey) = new Ed25519Core().GenerateKeyPair();
+            var message = Encoding.UTF8.GetBytes("ed25519 span message");
+
+            using var signer = HeroCryptBuilder.Sign().WithEd25519().WithPrivateKey(privateKey.AsSpan());
+            var signature = signer.Sign(message.AsSpan());
+
+            using var verifier = HeroCryptBuilder.Verify().WithEd25519().WithPublicKey(publicKey.AsSpan());
+            Assert.True(verifier.Verify(message.AsSpan(), signature.AsSpan()));
+        }
+    }
 }

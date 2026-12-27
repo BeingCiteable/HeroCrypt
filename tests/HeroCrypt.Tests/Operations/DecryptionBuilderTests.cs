@@ -1828,4 +1828,58 @@ public class DecryptionBuilderTests
             }
         }
     }
+
+    /// <summary>
+    /// Tests for Span and TryDecrypt APIs on DecryptionBuilder.
+    /// </summary>
+    [Trait("Category", TestCategories.UNIT)]
+    [Trait("Category", TestCategories.FAST)]
+    public class SpanAndTryDecryptTests
+    {
+        [Fact]
+        public void Decrypt_SpanWithExplicitNonce_DoesNotMutateStoredNonce()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            var plaintext1 = System.Text.Encoding.UTF8.GetBytes("message one");
+            var plaintext2 = System.Text.Encoding.UTF8.GetBytes("message two");
+
+            var enc1 = HeroCryptBuilder.Encrypt().WithAesGcm().WithKey(key).Encrypt(plaintext1);
+            var enc2 = HeroCryptBuilder.Encrypt().WithAesGcm().WithKey(key).Encrypt(plaintext2);
+
+            using var decryptor = HeroCryptBuilder.Decrypt()
+                .WithAesGcm()
+                .WithKey(key.AsSpan())
+                .WithNonce(enc1.Nonce.AsSpan());
+
+            CryptoAssertions.AssertBytesEqual(plaintext2, decryptor.Decrypt(enc2.Ciphertext.AsSpan(), enc2.Nonce.AsSpan()));
+            CryptoAssertions.AssertBytesEqual(plaintext1, decryptor.Decrypt(enc1.Ciphertext.AsSpan()));
+        }
+
+        [Fact]
+        public void TryDecrypt_HandlesSuccessAuthFailureAndSmallBuffer()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            var plaintext = System.Text.Encoding.UTF8.GetBytes("try decrypt payload");
+            var enc = HeroCryptBuilder.Encrypt().WithAesGcm().WithKey(key).Encrypt(plaintext);
+
+            using var decryptor = HeroCryptBuilder.Decrypt()
+                .WithAesGcm()
+                .WithKey(key.AsSpan())
+                .WithNonce(enc.Nonce.AsSpan());
+
+            Span<byte> dest = new byte[plaintext.Length];
+            Assert.True(decryptor.TryDecrypt(enc.Ciphertext.AsSpan(), dest, out var written));
+            Assert.Equal(plaintext.Length, written);
+            CryptoAssertions.AssertBytesEqual(plaintext, dest.ToArray());
+
+            Span<byte> tooSmall = new byte[plaintext.Length - 1];
+            Assert.False(decryptor.TryDecrypt(enc.Ciphertext.AsSpan(), tooSmall, out var smallWritten));
+            Assert.Equal(0, smallWritten);
+
+            var tampered = (byte[])enc.Ciphertext.Clone();
+            tampered[^1] ^= 0xFF;
+            Assert.False(decryptor.TryDecrypt(tampered.AsSpan(), dest, out var tamperedWritten));
+            Assert.Equal(0, tamperedWritten);
+        }
+    }
 }

@@ -242,10 +242,6 @@ internal sealed class RabbitCore
             0xD34D34D3, 0x34D34D34, 0x4D34D34D, 0xD34D34D3
         ];
 
-        // Save old counter values
-        Span<uint> c_old = stackalloc uint[8];
-        state.C.CopyTo(c_old);
-
         // Update counters
         for (var i = 0; i < 8; i++)
         {
@@ -256,20 +252,27 @@ internal sealed class RabbitCore
 
         // Calculate g-functions
         Span<uint> g = stackalloc uint[8];
-        for (var i = 0; i < 8; i++)
+        try
         {
-            g[i] = GFunc(state.X[i], state.C[i]);
-        }
+            for (var i = 0; i < 8; i++)
+            {
+                g[i] = GFunc(state.X[i], state.C[i]);
+            }
 
-        // Update state variables
-        state.X[0] = g[0] + RotateLeft(g[7], 16) + RotateLeft(g[6], 16);
-        state.X[1] = g[1] + RotateLeft(g[0], 8) + g[7];
-        state.X[2] = g[2] + RotateLeft(g[1], 16) + RotateLeft(g[0], 16);
-        state.X[3] = g[3] + RotateLeft(g[2], 8) + g[1];
-        state.X[4] = g[4] + RotateLeft(g[3], 16) + RotateLeft(g[2], 16);
-        state.X[5] = g[5] + RotateLeft(g[4], 8) + g[3];
-        state.X[6] = g[6] + RotateLeft(g[5], 16) + RotateLeft(g[4], 16);
-        state.X[7] = g[7] + RotateLeft(g[6], 8) + g[5];
+            // Update state variables
+            state.X[0] = g[0] + RotateLeft(g[7], 16) + RotateLeft(g[6], 16);
+            state.X[1] = g[1] + RotateLeft(g[0], 8) + g[7];
+            state.X[2] = g[2] + RotateLeft(g[1], 16) + RotateLeft(g[0], 16);
+            state.X[3] = g[3] + RotateLeft(g[2], 8) + g[1];
+            state.X[4] = g[4] + RotateLeft(g[3], 16) + RotateLeft(g[2], 16);
+            state.X[5] = g[5] + RotateLeft(g[4], 8) + g[3];
+            state.X[6] = g[6] + RotateLeft(g[5], 16) + RotateLeft(g[4], 16);
+            state.X[7] = g[7] + RotateLeft(g[6], 8) + g[5];
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(g));
+        }
     }
 
     /// <summary>

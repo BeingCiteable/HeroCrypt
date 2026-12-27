@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using HeroCrypt.Primitives.AesCmac;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
 
@@ -32,7 +31,6 @@ public readonly struct AesSivEncryptionResult
 /// </summary>
 internal sealed class AesSivCore
 {
-    private readonly SecurityPolicyOptions policy;
     private const int BLOCK_SIZE = AesConstants.BlockSize;
     private const int SIV_SIZE = 16;
     private const int DEFAULT_NONCE_SIZE = 16;
@@ -44,7 +42,7 @@ internal sealed class AesSivCore
     /// <param name="policy">Optional policy; uses the current policy when omitted.</param>
     public AesSivCore(SecurityPolicyOptions? policy = null)
     {
-        this.policy = policy ?? SecurityPolicy.CurrentPolicy;
+        _ = policy;
     }
 
     /// <summary>
@@ -239,82 +237,195 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> plaintext,
         ReadOnlySpan<byte> nonce)
     {
-        // D = AES-CMAC(K, <zero>)
-        var cmacCore = new AesCmacCore(policy);
+        // Reuse a single AES encryptor, CMAC subkeys, and block buffers across all S2V CMAC calls.
+        var keyArray = key.ToArray();
+        var macArray = new byte[BLOCK_SIZE];
+        var blockArray = new byte[BLOCK_SIZE];
+
+        Span<byte> cmacK1 = stackalloc byte[BLOCK_SIZE];
+        Span<byte> cmacK2 = stackalloc byte[BLOCK_SIZE];
         Span<byte> d = stackalloc byte[BLOCK_SIZE];
         Span<byte> zero = stackalloc byte[BLOCK_SIZE];
-        zero.Clear();
-        cmacCore.ComputeTag(d, zero, key);
-
-        // Process associated data if present
-        if (associatedData.Length > 0)
-        {
-            Span<byte> cmac = stackalloc byte[BLOCK_SIZE];
-            cmacCore.ComputeTag(cmac, associatedData, key);
-            Dbl(d);
-            XorBlock(d, cmac);
-            SecureMemoryOperations.SecureClear(cmac);
-        }
-
-        // Process nonce if present
-        if (nonce.Length > 0)
-        {
-            Span<byte> cmac = stackalloc byte[BLOCK_SIZE];
-            cmacCore.ComputeTag(cmac, nonce, key);
-            Dbl(d);
-            XorBlock(d, cmac);
-            SecureMemoryOperations.SecureClear(cmac);
-        }
-
-        // Process plaintext (final input)
+        Span<byte> cmac = stackalloc byte[BLOCK_SIZE];
         Span<byte> t = stackalloc byte[BLOCK_SIZE];
+        zero.Clear();
 
-        if (plaintext.Length >= BLOCK_SIZE)
+        try
         {
-            // T = plaintext[0..n-16] || (plaintext[n-16..n] XOR D)
-            var xorLen = plaintext.Length - BLOCK_SIZE;
-            var lastBlock = plaintext.Slice(xorLen, BLOCK_SIZE);
+            using var aes = Aes.Create();
+            aes.Key = keyArray;
+            // S2V uses AES-CMAC chaining over single AES blocks; this is not message-level ECB.
+            aes.Mode = CipherMode.ECB;
+            aes.Padding = PaddingMode.None;
 
-            d.CopyTo(t);
-            XorBlock(t, lastBlock);
+            using var encryptor = aes.CreateEncryptor();
 
-            // Create combined input using ArrayPool to avoid heap allocation
-            var combinedLength = xorLen + BLOCK_SIZE;
-            var combined = ArrayPool<byte>.Shared.Rent(combinedLength);
-            try
+            GenerateCmacSubkeys(cmacK1, cmacK2, encryptor, blockArray, macArray);
+
+            // D = AES-CMAC(K, <zero>)
+            ComputeCmac(d, zero, cmacK1, cmacK2, encryptor, macArray);
+
+            // Process associated data if present
+            if (associatedData.Length > 0)
             {
-                plaintext[..xorLen].CopyTo(combined);
-                t.CopyTo(combined.AsSpan(xorLen, BLOCK_SIZE));
-
-                cmacCore.ComputeTag(output, combined.AsSpan(0, combinedLength), key);
+                ComputeCmac(cmac, associatedData, cmacK1, cmacK2, encryptor, macArray);
+                Dbl(d);
+                XorBlock(d, cmac);
             }
-            finally
+
+            // Process nonce if present
+            if (nonce.Length > 0)
             {
-                SecureMemoryOperations.SecureClear(combined.AsSpan(0, combinedLength));
-                ArrayPool<byte>.Shared.Return(combined);
+                ComputeCmac(cmac, nonce, cmacK1, cmacK2, encryptor, macArray);
+                Dbl(d);
+                XorBlock(d, cmac);
+            }
+
+            // Process plaintext (final input)
+            if (plaintext.Length >= BLOCK_SIZE)
+            {
+                // T = plaintext[0..n-16] || (plaintext[n-16..n] XOR D)
+                var xorLen = plaintext.Length - BLOCK_SIZE;
+                var lastBlock = plaintext.Slice(xorLen, BLOCK_SIZE);
+
+                d.CopyTo(t);
+                XorBlock(t, lastBlock);
+
+                // Create combined input using ArrayPool to avoid heap allocation
+                var combinedLength = xorLen + BLOCK_SIZE;
+                var combined = ArrayPool<byte>.Shared.Rent(combinedLength);
+                try
+                {
+                    plaintext[..xorLen].CopyTo(combined);
+                    t.CopyTo(combined.AsSpan(xorLen, BLOCK_SIZE));
+
+                    ComputeCmac(output, combined.AsSpan(0, combinedLength), cmacK1, cmacK2, encryptor, macArray);
+                }
+                finally
+                {
+                    SecureMemoryOperations.SecureClear(combined.AsSpan(0, combinedLength));
+                    ArrayPool<byte>.Shared.Return(combined);
+                }
+            }
+            else
+            {
+                // T = dbl(D) XOR pad(plaintext)
+                Dbl(d);
+
+                // Pad plaintext: plaintext || 10000000...
+                t.Clear();
+                plaintext.CopyTo(t);
+                if (plaintext.Length < BLOCK_SIZE)
+                {
+                    t[plaintext.Length] = 0x80;
+                }
+
+                XorBlock(t, d);
+                ComputeCmac(output, t, cmacK1, cmacK2, encryptor, macArray);
             }
         }
-        else
+        finally
         {
-            // T = dbl(D) XOR pad(plaintext)
-            Dbl(d);
+            SecureMemoryOperations.SecureClear(cmacK1);
+            SecureMemoryOperations.SecureClear(cmacK2);
+            SecureMemoryOperations.SecureClear(cmac);
+            SecureMemoryOperations.SecureClear(d);
+            SecureMemoryOperations.SecureClear(t);
+            SecureMemoryOperations.SecureClear(zero);
+            SecureMemoryOperations.SecureClear(keyArray);
+            SecureMemoryOperations.SecureClear(macArray);
+            SecureMemoryOperations.SecureClear(blockArray);
+        }
+    }
 
-            // Pad plaintext: plaintext || 10000000...
-            t.Clear();
-            plaintext.CopyTo(t);
-            if (plaintext.Length < BLOCK_SIZE)
-            {
-                t[plaintext.Length] = 0x80;
-            }
+    /// <summary>
+    /// Generates CMAC subkeys K1 and K2 (RFC 4493 Section 2.3) using a reusable encryptor and scratch buffers.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void GenerateCmacSubkeys(
+        Span<byte> k1,
+        Span<byte> k2,
+        ICryptoTransform encryptor,
+        byte[] zeroBuffer,
+        byte[] lBuffer)
+    {
+        Array.Clear(zeroBuffer, 0, BLOCK_SIZE);
+        encryptor.TransformBlock(zeroBuffer, 0, BLOCK_SIZE, lBuffer, 0);
 
-            XorBlock(t, d);
-            cmacCore.ComputeTag(output, t, key);
+        Span<byte> l = lBuffer.AsSpan(0, BLOCK_SIZE);
+        l.CopyTo(k1);
+        Dbl(k1);
+        k1.CopyTo(k2);
+        Dbl(k2);
+    }
+
+    /// <summary>
+    /// Computes AES-CMAC (RFC 4493) using an already-initialized encryptor and subkeys.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ComputeCmac(
+        Span<byte> tag,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> k1,
+        ReadOnlySpan<byte> k2,
+        ICryptoTransform encryptor,
+        byte[] macArray)
+    {
+        var n = (data.Length + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        if (n == 0)
+        {
+            n = 1;
         }
 
-        // Clear sensitive data
-        SecureMemoryOperations.SecureClear(d);
-        SecureMemoryOperations.SecureClear(t);
-        SecureMemoryOperations.SecureClear(zero);
+        var lastBlockComplete = data.Length > 0 && data.Length % BLOCK_SIZE == 0;
+
+        Span<byte> mac = stackalloc byte[BLOCK_SIZE];
+        Span<byte> block = stackalloc byte[BLOCK_SIZE];
+        mac.Clear();
+
+        try
+        {
+            for (var i = 0; i < n - 1; i++)
+            {
+                data.Slice(i * BLOCK_SIZE, BLOCK_SIZE).CopyTo(block);
+                XorBlock(mac, block);
+                mac.CopyTo(macArray);
+                encryptor.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
+                macArray.CopyTo(mac);
+            }
+
+            block.Clear();
+            var lastBlockStart = (n - 1) * BLOCK_SIZE;
+            var lastBlockLength = data.Length - lastBlockStart;
+            if (lastBlockLength > 0)
+            {
+                data.Slice(lastBlockStart, lastBlockLength).CopyTo(block);
+            }
+
+            if (lastBlockComplete)
+            {
+                XorBlock(block, k1);
+            }
+            else
+            {
+                if (lastBlockLength < BLOCK_SIZE)
+                {
+                    block[lastBlockLength] = 0x80;
+                }
+                XorBlock(block, k2);
+            }
+
+            XorBlock(mac, block);
+            mac.CopyTo(macArray);
+            encryptor.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
+            macArray.CopyTo(tag);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(mac);
+            SecureMemoryOperations.SecureClear(block);
+            SecureMemoryOperations.SecureClear(macArray);
+        }
     }
 
     /// <summary>

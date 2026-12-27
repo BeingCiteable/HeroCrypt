@@ -63,7 +63,7 @@ public sealed class Bip32HdWallet
     /// <remarks>Copies constructor inputs. Exposed arrays remain mutable and must not
     /// be modified concurrently with wallet operations. Clearing this object erases
     /// its owned buffers, not the constructor's input buffers.</remarks>
-    public class ExtendedKey
+    public class ExtendedKey : IDisposable
     {
         /// <summary>
         /// Owned key data (32 bytes for private, 33 bytes for compressed public).
@@ -136,6 +136,27 @@ public sealed class Bip32HdWallet
                 SecureMemoryOperations.SecureClear(Key);
             }
             SecureMemoryOperations.SecureClear(ChainCode);
+        }
+
+        /// <summary>
+        /// Releases resources and securely clears sensitive key material and chain code.
+        /// </summary>
+        /// <param name="disposing">True when called from <see cref="Dispose()"/>.</param>
+        protected virtual void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Clear();
+            }
+        }
+
+        /// <summary>
+        /// Releases resources and securely clears sensitive key material and chain code.
+        /// </summary>
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
         }
     }
 

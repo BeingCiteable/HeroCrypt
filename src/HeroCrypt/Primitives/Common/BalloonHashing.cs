@@ -196,10 +196,7 @@ public static class BalloonHashing
         var passwordBytes = System.Text.Encoding.UTF8.GetBytes(password);
         var salt = new byte[16];
 
-        using (var rng = RandomNumberGenerator.Create())
-        {
-            rng.GetBytes(salt);
-        }
+        SecureRandomNumberGenerator.Fill(salt);
 
         try
         {

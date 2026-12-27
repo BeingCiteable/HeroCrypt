@@ -83,8 +83,7 @@ internal sealed class Curve25519Core
         policy.ValidateKeyAgreement("X25519");
 
         byte[] privateKey = new byte[KEY_SIZE];
-        using RandomNumberGenerator rng = RandomNumberGenerator.Create();
-        rng.GetBytes(privateKey);
+        SecureRandomNumberGenerator.Fill(privateKey);
 
         // Clamp the private key according to RFC 7748
         ClampPrivateKey(privateKey);

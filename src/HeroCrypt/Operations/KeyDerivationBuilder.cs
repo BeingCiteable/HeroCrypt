@@ -275,6 +275,22 @@ public sealed class KeyDerivationBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets the password bytes for key derivation from a read-only span.
+    /// </summary>
+    /// <param name="password">The password bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public KeyDerivationBuilder WithPassword(ReadOnlySpan<byte> password)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearPassword();
+            this.password = password.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets the password string for key derivation.
     /// </summary>
     public KeyDerivationBuilder WithPassword(string password)
@@ -298,6 +314,22 @@ public sealed class KeyDerivationBuilder : IDisposable
             ThrowIfDisposed();
             ClearSalt();
             this.salt = [.. salt];
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Sets the salt for key derivation from a read-only span.
+    /// </summary>
+    /// <param name="salt">The salt bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public KeyDerivationBuilder WithSalt(ReadOnlySpan<byte> salt)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearSalt();
+            this.salt = salt.ToArray();
             return this;
         }
     }
@@ -554,6 +586,22 @@ public sealed class KeyDerivationBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets the context/application-specific info for HKDF key derivation from a read-only span.
+    /// </summary>
+    /// <param name="info">The info/context bytes used for domain separation in HKDF. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public KeyDerivationBuilder WithInfo(ReadOnlySpan<byte> info)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearInfo();
+            this.info = info.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets the context/application-specific info for HKDF key derivation using a string.
     /// </summary>
     /// <param name="info">The info/context string used for domain separation in HKDF (UTF-8 encoded).</param>
@@ -644,6 +692,53 @@ public sealed class KeyDerivationBuilder : IDisposable
 
                 _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
             };
+        }
+    }
+
+    /// <summary>
+    /// Attempts to derive a key directly into <paramref name="destination"/>.
+    /// </summary>
+    /// <param name="destination">The span to receive the derived key bytes. Must be at least the configured output length.</param>
+    /// <returns><see langword="true"/> if <paramref name="destination"/> was large enough and the key was written; otherwise, <see langword="false"/>.</returns>
+    public bool TryDeriveKey(Span<byte> destination)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            if (outputLength > 0 && destination.Length < outputLength)
+            {
+                return false;
+            }
+
+            if (password == null)
+            {
+                throw new InvalidOperationException("Password must be set using WithPassword()");
+            }
+
+            if (salt == null)
+            {
+                throw new InvalidOperationException("Salt must be set using WithSalt()");
+            }
+
+            InputValidator.ValidateByteArray(password, nameof(password), allowEmpty: true);
+            InputValidator.ValidateByteArray(salt, nameof(salt), allowEmpty: true);
+
+            var derived = DeriveKey();
+            try
+            {
+                if (destination.Length < derived.Length)
+                {
+                    return false;
+                }
+
+                derived.CopyTo(destination);
+                return true;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(derived);
+            }
         }
     }
 

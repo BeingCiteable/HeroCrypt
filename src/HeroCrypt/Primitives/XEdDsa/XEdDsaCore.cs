@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Primitives.Curve25519;
 using HeroCrypt.Primitives.Ed25519;
@@ -35,8 +34,7 @@ internal sealed class XEdDsaCore(SecurityPolicyOptions? policy = null)
         {
             key = privateKey.ToArray(); randomness = new byte[64];
             key[0] &= 248; key[31] = (byte)((key[31] & 127) | 64);
-            using var rng = RandomNumberGenerator.Create();
-            rng.GetBytes(randomness);
+            SecureRandomNumberGenerator.Fill(randomness);
             return new Ed25519Impl().SignXEdDsa(message, key, randomness);
         }
         finally { SecureMemoryOperations.SecureClear(key.AsSpan()); SecureMemoryOperations.SecureClear(randomness.AsSpan()); }

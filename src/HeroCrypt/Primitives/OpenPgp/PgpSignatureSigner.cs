@@ -449,8 +449,7 @@ public sealed class PgpSignatureSigner : IDisposable
     {
         int saltLen = PgpSignaturePacket.GetExpectedSaltLength((byte)hashAlg);
         var salt = new byte[saltLen];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return salt;
     }
 

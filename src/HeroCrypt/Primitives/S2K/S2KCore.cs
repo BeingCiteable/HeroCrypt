@@ -248,8 +248,7 @@ internal sealed class S2KCore
     public byte[] GenerateSalt()
     {
         var salt = new byte[DEFAULT_SALT_SIZE];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return salt;
     }
 
@@ -260,8 +259,7 @@ internal sealed class S2KCore
     public byte[] GenerateArgon2Salt()
     {
         var salt = new byte[ARGON2_SALT_SIZE];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return salt;
     }
 
