@@ -1,10 +1,8 @@
-using HeroCrypt.Protocols.MessageExchange;
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
 using HeroCrypt.Operations;
 using HeroCrypt.Primitives.Hybrid;
+using HeroCrypt.Protocols.MessageExchange;
 using HeroCrypt.Security;
-#endif
 
 namespace HeroCrypt.Tests.Protocols.MessageExchange;
 
@@ -27,7 +25,6 @@ public class HybridPqcEncryptionTests
         Assert.False(envelope.IsText);
     }
 
-#if NET10_0_OR_GREATER
     [Theory]
     [InlineData(EncryptionAlgorithm.AesGcm, XWingCombinerMode.Auto)]
     [InlineData(EncryptionAlgorithm.ChaCha20Poly1305, XWingCombinerMode.Auto)]
@@ -78,7 +75,12 @@ public class HybridPqcEncryptionTests
         Assert.Empty(HybridPqcEncryptionBuilder.DecryptToBytes(emptyEnvelope, keyPair));
 
         var largeData = RandomNumberGenerator.GetBytes(64 * 1024);
-        var largeEnvelope = HybridEncryptionBuilder.CreatePostQuantum()
+#if NET10_0_OR_GREATER
+        var largeBuilder = HybridEncryptionBuilder.CreatePostQuantum();
+#else
+        var largeBuilder = HeroCryptBuilder.HybridPqc();
+#endif
+        var largeEnvelope = largeBuilder
             .WithEncryptionAlgorithm(algorithm)
             .WithCombinerMode(combiner)
             .Encrypt(largeData, publicKey, aad);
@@ -190,5 +192,4 @@ public class HybridPqcEncryptionTests
             AssociatedData = overrideAad ? aad : (aad ?? src.AssociatedData),
             IsText = src.IsText
         };
-#endif
 }

@@ -1,17 +1,19 @@
-#if NET10_0_OR_GREATER
-#if !NET11_0_OR_GREATER
+#if NET10_0_OR_GREATER && !NET11_0_OR_GREATER
 #pragma warning disable SYSLIB5006 // .NET 10 marks ML-DSA PKCS#8/SPKI import/export as SYSLIB5006 (stabilized in .NET 11)
 #endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Security;
+#if NET10_0_OR_GREATER
 using SystemMLDsa = System.Security.Cryptography.MLDsa;
+#endif
 
 namespace HeroCrypt.Primitives.MLDsa;
 
 /// <summary>
-/// ML-DSA (Module-Lattice-Based Digital Signature Algorithm) wrapper for .NET 10+.
-/// Implements NIST FIPS 204 standard using .NET's native post-quantum cryptography support.
+/// ML-DSA (Module-Lattice-Based Digital Signature Algorithm) implementation supporting all target frameworks
+/// and operating systems. Implements NIST FIPS 204 by delegating to .NET's native <c>MLDsa</c> when
+/// available on .NET 10+ and transparently falling back to HeroCrypt's pure-managed implementation otherwise.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,39 +25,17 @@ namespace HeroCrypt.Primitives.MLDsa;
 /// <para><b>Platform Support:</b></para>
 /// <list type="bullet">
 ///   <item>
-///     <term>Windows</term>
-///     <description>
-///       Requires Windows CNG (Cryptography Next Generation) with PQC support.
-///       Available in Windows 11 version 24H2 or later, and Windows Server 2025+.
-///       Earlier Windows versions will return <c>IsSupported() = false</c>.
-///     </description>
+///     <term>Windows / Linux (.NET 10+ with native CNG / OpenSSL 3.5+)</term>
+///     <description>Delegates to native .NET BCL <c>System.Security.Cryptography.MLDsa</c> for platform acceleration.</description>
 ///   </item>
 ///   <item>
-///     <term>Linux</term>
-///     <description>
-///       Requires OpenSSL 3.5+ with the PQC (oqsprovider) enabled.
-///       Most distributions ship with older OpenSSL versions; check with <c>openssl version</c>.
-///     </description>
-///   </item>
-///   <item>
-///     <term>macOS</term>
-///     <description>
-///       <b>Not supported.</b> Apple's Security framework does not include post-quantum
-///       cryptographic algorithms. <c>IsSupported()</c> will return <c>false</c>.
-///     </description>
+///     <term>macOS, older Windows/Linux, .NET 8/9, .NET Standard 2.0/2.1</term>
+///     <description>Executes HeroCrypt's pure-managed FIPS 204 implementation seamlessly.</description>
 ///   </item>
 /// </list>
-/// <para>
-/// Always check <see cref="IsSupported"/> before using ML-DSA operations to ensure
-/// the current platform has the required cryptographic support.
-/// </para>
 /// </remarks>
 public sealed class MLDsaCore
 {
-    private const string UnsupportedPlatformMessage =
-        "ML-DSA is not supported on this platform. " +
-        "Requires .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+.";
-
     private readonly SecurityPolicyOptions policy;
 
     /// <summary>
@@ -66,6 +46,12 @@ public sealed class MLDsaCore
     {
         this.policy = policy ?? SecurityPolicy.CurrentPolicy;
     }
+
+#if NET10_0_OR_GREATER
+    internal static bool IsNativeSupported => SystemMLDsa.IsSupported;
+#else
+    internal static bool IsNativeSupported => false;
+#endif
 
     /// <summary>
     /// ML-DSA security levels (FIPS 204).
@@ -82,12 +68,98 @@ public sealed class MLDsaCore
         MLDsa87
     }
 
+#if !NET10_0_OR_GREATER
+    /// <summary>
+    /// Represents a disposable ML-DSA public key for signature verification on target frameworks prior to .NET 10.
+    /// </summary>
+    public sealed class MLDsaPublicKey : IDisposable
+    {
+        private ManagedMLDsa.KeyState? state;
+        private bool disposed;
+
+        /// <summary>
+        /// Gets the security level of this public key.
+        /// </summary>
+        public SecurityLevel Level { get; }
+
+        /// <summary>
+        /// Gets the signature size in bytes for this parameter set.
+        /// </summary>
+        public int SignatureSizeInBytes { get; }
+
+        /// <summary>
+        /// Gets the raw public key size in bytes for this parameter set.
+        /// </summary>
+        public int PublicKeySizeInBytes { get; }
+
+        internal MLDsaPublicKey(ManagedMLDsa.KeyState state)
+        {
+            this.state = state;
+            Level = state.Params.Level;
+            SignatureSizeInBytes = state.Params.SignatureSize;
+            PublicKeySizeInBytes = state.Params.PublicKeySize;
+        }
+
+        /// <summary>
+        /// Verifies a signature over <paramref name="data"/> with optional domain separation <paramref name="context"/>.
+        /// </summary>
+        /// <param name="data">The message bytes that were signed.</param>
+        /// <param name="signature">The signature bytes to verify.</param>
+        /// <param name="context">Optional FIPS 204 domain separation context (max 255 bytes).</param>
+        /// <returns><see langword="true"/> if the signature is valid; otherwise <see langword="false"/>.</returns>
+        public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context = default)
+        {
+            return GetStateOrThrow().VerifyData(data, signature, context);
+        }
+
+        /// <summary>
+        /// Exports the raw FIPS 204 public key bytes.
+        /// </summary>
+        /// <returns>The raw public key bytes.</returns>
+        public byte[] ExportMLDsaPublicKey() => GetStateOrThrow().ExportPublicKey();
+
+        /// <summary>
+        /// Exports the public key in DER-encoded SubjectPublicKeyInfo format.
+        /// </summary>
+        /// <returns>The SubjectPublicKeyInfo DER bytes.</returns>
+        public byte[] ExportSubjectPublicKeyInfo() => GetStateOrThrow().ExportSubjectPublicKeyInfo();
+
+        /// <summary>
+        /// Exports the public key in SubjectPublicKeyInfo PEM format.
+        /// </summary>
+        /// <returns>The PEM-encoded public key.</returns>
+        public string ExportSubjectPublicKeyInfoPem() => GetStateOrThrow().ExportSubjectPublicKeyInfoPem();
+
+        /// <summary>
+        /// Disposes the key instance.
+        /// </summary>
+        public void Dispose()
+        {
+            if (!disposed)
+            {
+                state?.Dispose();
+                state = null;
+                disposed = true;
+            }
+        }
+
+        private ManagedMLDsa.KeyState GetStateOrThrow()
+        {
+            PqcPemHelper.ThrowIfDisposed(disposed, this);
+            return state ?? throw new InvalidOperationException("Key is not available.");
+        }
+    }
+#endif
+
     /// <summary>
     /// Represents an ML-DSA key pair for signing and verification.
     /// </summary>
     public sealed class MLDsaKeyPair : IDisposable
     {
-        private SystemMLDsa? key;
+#if NET10_0_OR_GREATER
+        private SystemMLDsa? nativeKey;
+#endif
+        private ManagedMLDsa.KeyState? managedKey;
         private bool disposed;
 
         /// <summary>
@@ -127,13 +199,14 @@ public sealed class MLDsaCore
         /// </summary>
         public int PrivateKeySizeInBytes { get; }
 
+#if NET10_0_OR_GREATER
         internal MLDsaKeyPair(SystemMLDsa key, SecurityLevel level)
         {
             ArgumentNullException.ThrowIfNull(key);
 
             try
             {
-                this.key = key;
+                nativeKey = key;
                 Level = level;
                 SignatureSizeInBytes = key.Algorithm.SignatureSizeInBytes;
                 PublicKeySizeInBytes = key.Algorithm.PublicKeySizeInBytes;
@@ -142,7 +215,27 @@ public sealed class MLDsaCore
             }
             catch
             {
-                this.key = null;
+                nativeKey = null;
+                key.Dispose();
+                throw;
+            }
+        }
+#endif
+
+        internal MLDsaKeyPair(ManagedMLDsa.KeyState key)
+        {
+            try
+            {
+                managedKey = key;
+                Level = key.Params.Level;
+                SignatureSizeInBytes = key.Params.SignatureSize;
+                PublicKeySizeInBytes = key.Params.PublicKeySize;
+                PrivateKeySizeInBytes = key.Params.PrivateKeySize;
+                PublicKeyPem = key.ExportSubjectPublicKeyInfoPem();
+            }
+            catch
+            {
+                managedKey = null;
                 key.Dispose();
                 throw;
             }
@@ -155,8 +248,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public string ExportSecretKeyPem()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportPkcs8PrivateKeyPem();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportPkcs8PrivateKeyPem();
+            }
+#endif
+            return managedKey!.ExportPkcs8PrivateKeyPem();
         }
 
         /// <summary>
@@ -166,8 +265,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportSubjectPublicKeyInfo()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportSubjectPublicKeyInfo();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportSubjectPublicKeyInfo();
+            }
+#endif
+            return managedKey!.ExportSubjectPublicKeyInfo();
         }
 
         /// <summary>
@@ -179,8 +284,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.TryExportSubjectPublicKeyInfo(destination, out bytesWritten);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.TryExportSubjectPublicKeyInfo(destination, out bytesWritten);
+            }
+#endif
+            return managedKey!.TryExportSubjectPublicKeyInfo(destination, out bytesWritten);
         }
 
         /// <summary>
@@ -190,8 +301,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPkcs8PrivateKey()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportPkcs8PrivateKey();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportPkcs8PrivateKey();
+            }
+#endif
+            return managedKey!.ExportPkcs8PrivateKey();
         }
 
         /// <summary>
@@ -203,8 +320,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten)
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.TryExportPkcs8PrivateKey(destination, out bytesWritten);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.TryExportPkcs8PrivateKey(destination, out bytesWritten);
+            }
+#endif
+            return managedKey!.TryExportPkcs8PrivateKey(destination, out bytesWritten);
         }
 
         /// <summary>
@@ -214,8 +337,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPublicKey()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportMLDsaPublicKey();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportMLDsaPublicKey();
+            }
+#endif
+            return managedKey!.ExportPublicKey();
         }
 
         /// <summary>
@@ -225,8 +354,15 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public void ExportPublicKey(Span<byte> destination)
         {
-            var activeKey = GetKeyOrThrow();
-            activeKey.ExportMLDsaPublicKey(destination);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.ExportMLDsaPublicKey(destination);
+                return;
+            }
+#endif
+            managedKey!.ExportPublicKey(destination);
         }
 
         /// <summary>
@@ -236,8 +372,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPrivateKey()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportMLDsaPrivateKey();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportMLDsaPrivateKey();
+            }
+#endif
+            return managedKey!.ExportPrivateKey();
         }
 
         /// <summary>
@@ -247,8 +389,15 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public void ExportPrivateKey(Span<byte> destination)
         {
-            var activeKey = GetKeyOrThrow();
-            activeKey.ExportMLDsaPrivateKey(destination);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.ExportMLDsaPrivateKey(destination);
+                return;
+            }
+#endif
+            managedKey!.ExportPrivateKey(destination);
         }
 
         /// <summary>
@@ -258,8 +407,14 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPrivateSeed()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportMLDsaPrivateSeed();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportMLDsaPrivateSeed();
+            }
+#endif
+            return managedKey!.ExportPrivateSeed();
         }
 
         /// <summary>
@@ -269,8 +424,15 @@ public sealed class MLDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public void ExportPrivateSeed(Span<byte> destination)
         {
-            var activeKey = GetKeyOrThrow();
-            activeKey.ExportMLDsaPrivateSeed(destination);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.ExportMLDsaPrivateSeed(destination);
+                return;
+            }
+#endif
+            managedKey!.ExportPrivateSeed(destination);
         }
 
         /// <summary>
@@ -285,7 +447,7 @@ public sealed class MLDsaCore
         /// <exception cref="CryptographicException">Thrown if signing fails.</exception>
         public byte[] Sign(byte[] data, byte[]? context = null)
         {
-            ArgumentNullException.ThrowIfNull(data);
+            PqcPemHelper.ThrowIfNull(data);
             return Sign(data.AsSpan(), context is null ? ReadOnlySpan<byte>.Empty : context.AsSpan());
         }
 
@@ -299,11 +461,11 @@ public sealed class MLDsaCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes.</exception>
         public byte[] Sign(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
         {
-            var activeKey = GetKeyOrThrow();
+            ThrowIfDisposed();
             ValidateContext(context);
 
-            var signature = new byte[activeKey.Algorithm.SignatureSizeInBytes];
-            activeKey.SignData(data, signature, context);
+            var signature = new byte[SignatureSizeInBytes];
+            Sign(data, signature, context);
             return signature;
         }
 
@@ -317,9 +479,16 @@ public sealed class MLDsaCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes or <paramref name="destination"/> has an invalid length.</exception>
         public void Sign(ReadOnlySpan<byte> data, Span<byte> destination, ReadOnlySpan<byte> context = default)
         {
-            var activeKey = GetKeyOrThrow();
+            ThrowIfDisposed();
             ValidateContext(context);
-            activeKey.SignData(data, destination, context);
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.SignData(data, destination, context);
+                return;
+            }
+#endif
+            managedKey!.SignData(data, destination, context);
         }
 
         /// <summary>
@@ -334,49 +503,54 @@ public sealed class MLDsaCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes.</exception>
         public bool TrySign(ReadOnlySpan<byte> data, Span<byte> destination, out int bytesWritten, ReadOnlySpan<byte> context = default)
         {
-            var activeKey = GetKeyOrThrow();
+            ThrowIfDisposed();
             ValidateContext(context);
 
-            var required = activeKey.Algorithm.SignatureSizeInBytes;
+            var required = SignatureSizeInBytes;
             if (destination.Length < required)
             {
                 bytesWritten = 0;
                 return false;
             }
 
-            activeKey.SignData(data, destination[..required], context);
+            Sign(data, destination[..required], context);
             bytesWritten = required;
             return true;
         }
 
         /// <summary>
-        /// Securely disposes of the underlying native key material.
+        /// Securely disposes of the underlying key material.
         /// </summary>
         public void Dispose()
         {
             if (!disposed)
             {
-                key?.Dispose();
-                key = null;
+#if NET10_0_OR_GREATER
+                nativeKey?.Dispose();
+                nativeKey = null;
+#endif
+                managedKey?.Dispose();
+                managedKey = null;
                 disposed = true;
             }
         }
 
-        private SystemMLDsa GetKeyOrThrow()
+        private void ThrowIfDisposed()
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            return key ?? throw new InvalidOperationException("Key is not available.");
+            PqcPemHelper.ThrowIfDisposed(disposed, this);
         }
     }
 
     /// <summary>
     /// Checks if ML-DSA is supported on the current platform.
+    /// Always returns <see langword="true"/> because HeroCrypt provides a portable pure-managed FIPS 204
+    /// fallback whenever native OS PQC support is unavailable.
     /// </summary>
-    /// <returns><see langword="true"/> if ML-DSA is available; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/>.</returns>
     public bool IsSupported()
     {
         _ = policy;
-        return SystemMLDsa.IsSupported;
+        return true;
     }
 
     /// <summary>
@@ -384,15 +558,21 @@ public sealed class MLDsaCore
     /// </summary>
     /// <param name="level">The desired security level.</param>
     /// <returns>A new ML-DSA key pair.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown if ML-DSA is not supported on this platform.</exception>
     /// <exception cref="CryptographicException">Thrown if key generation fails.</exception>
     public MLDsaKeyPair GenerateKeyPair(SecurityLevel level = SecurityLevel.MLDsa65)
     {
-        EnsureSupportedAndAllowed();
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
 
-        var algorithm = ToMLDsaAlgorithm(level);
-        var key = SystemMLDsa.GenerateKey(algorithm);
-        return new MLDsaKeyPair(key, level);
+#if NET10_0_OR_GREATER
+        if (SystemMLDsa.IsSupported)
+        {
+            var algorithm = ToMLDsaAlgorithm(level);
+            var key = SystemMLDsa.GenerateKey(algorithm);
+            return new MLDsaKeyPair(key, level);
+        }
+#endif
+        return new MLDsaKeyPair(ManagedMLDsa.GenerateKey(level));
     }
 
     /// <summary>
@@ -403,14 +583,10 @@ public sealed class MLDsaCore
     /// <param name="securityBits">The required security level in bits (128 for ML-DSA-44, 192 for ML-DSA-65, 256 for ML-DSA-87).</param>
     /// <param name="context">Optional context string for domain separation (max 255 bytes).</param>
     /// <returns>The signature.</returns>
-    /// <exception cref="ArgumentNullException">Thrown if <paramref name="privateKeyPem"/> or <paramref name="data"/> is null.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="securityBits"/> is not positive.</exception>
-    /// <exception cref="ArgumentException">Thrown if <paramref name="privateKeyPem"/> is not a valid <c>PRIVATE KEY</c> PEM block or context exceeds 255 bytes.</exception>
-    /// <exception cref="CryptographicException">Thrown if the key parameter set does not match <paramref name="securityBits"/> or signing fails.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown if ML-DSA is not supported.</exception>
     public byte[] Sign(string privateKeyPem, byte[] data, int securityBits, byte[]? context = null)
     {
-        ArgumentNullException.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(data);
+
         if (securityBits <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(securityBits), securityBits, "Security bits must be positive.");
@@ -445,8 +621,8 @@ public sealed class MLDsaCore
     /// <returns><see langword="true"/> if the signature is valid; otherwise <see langword="false"/>.</returns>
     public bool Verify(string publicKeyPem, byte[] data, byte[] signature, byte[]? context = null)
     {
-        ArgumentNullException.ThrowIfNull(data);
-        ArgumentNullException.ThrowIfNull(signature);
+        PqcPemHelper.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(signature);
 
         return Verify(
             publicKeyPem,
@@ -466,8 +642,8 @@ public sealed class MLDsaCore
     /// <returns><see langword="true"/> if the signature is valid; otherwise <see langword="false"/>.</returns>
     public bool Verify(string publicKeyPem, byte[] data, byte[] signature, SecurityLevel expectedLevel, byte[]? context = null)
     {
-        ArgumentNullException.ThrowIfNull(data);
-        ArgumentNullException.ThrowIfNull(signature);
+        PqcPemHelper.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(signature);
 
         return Verify(
             publicKeyPem,
@@ -534,6 +710,7 @@ public sealed class MLDsaCore
         return key.VerifyData(data, signature, context);
     }
 
+#if NET10_0_OR_GREATER
     /// <summary>
     /// Imports a public key from a strict <c>PUBLIC KEY</c> PEM block.
     /// </summary>
@@ -553,7 +730,7 @@ public sealed class MLDsaCore
     /// <returns>A disposable ML-DSA instance for verification.</returns>
     public SystemMLDsa ImportPublicKey(string publicKeyPem, SecurityLevel expectedLevel)
     {
-        _ = ToMLDsaAlgorithm(expectedLevel);
+        ValidateSecurityLevel(expectedLevel);
         var der = PqcPemHelper.DecodePem(publicKeyPem, PqcPemHelper.PublicKeyLabel, nameof(publicKeyPem));
         return ImportPublicKeyFromDer(der, expectedLevel);
     }
@@ -568,25 +745,44 @@ public sealed class MLDsaCore
     {
         if (expectedLevel.HasValue)
         {
-            _ = ToMLDsaAlgorithm(expectedLevel.Value);
+            ValidateSecurityLevel(expectedLevel.Value);
         }
 
-        EnsureSupportedAndAllowed();
+        EnsureAllowed();
         PqcPemHelper.ValidateExactDerSequence(subjectPublicKeyInfo);
 
-        var key = SystemMLDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
+        if (SystemMLDsa.IsSupported)
+        {
+            var key = SystemMLDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
+            try
+            {
+                if (expectedLevel.HasValue)
+                {
+                    ValidateLevel(key, expectedLevel.Value);
+                }
+
+                return key;
+            }
+            catch
+            {
+                key.Dispose();
+                throw;
+            }
+        }
+
+        var state = ManagedMLDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
         try
         {
-            if (expectedLevel.HasValue)
+            if (expectedLevel.HasValue && state.Params.Level != expectedLevel.Value)
             {
-                ValidateLevel(key, expectedLevel.Value);
+                throw new CryptographicException("ML-DSA key parameter set does not match the selected security level.");
             }
 
-            return key;
+            return new ManagedSystemMLDsa(state);
         }
         catch
         {
-            key.Dispose();
+            state.Dispose();
             throw;
         }
     }
@@ -599,10 +795,87 @@ public sealed class MLDsaCore
     /// <returns>A disposable ML-DSA instance for verification.</returns>
     public SystemMLDsa ImportRawPublicKey(SecurityLevel level, ReadOnlySpan<byte> publicKey)
     {
-        var algorithm = ToMLDsaAlgorithm(level);
-        EnsureSupportedAndAllowed();
-        return SystemMLDsa.ImportMLDsaPublicKey(algorithm, publicKey);
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
+
+        if (SystemMLDsa.IsSupported)
+        {
+            return SystemMLDsa.ImportMLDsaPublicKey(ToMLDsaAlgorithm(level), publicKey);
+        }
+
+        return new ManagedSystemMLDsa(ManagedMLDsa.ImportRawPublicKey(level, publicKey));
     }
+#else
+    /// <summary>
+    /// Imports a public key from a strict <c>PUBLIC KEY</c> PEM block.
+    /// </summary>
+    /// <param name="publicKeyPem">The SubjectPublicKeyInfo public key in PEM format.</param>
+    /// <returns>A disposable <see cref="MLDsaPublicKey"/> instance for verification.</returns>
+    public MLDsaPublicKey ImportPublicKey(string publicKeyPem)
+    {
+        var der = PqcPemHelper.DecodePem(publicKeyPem, PqcPemHelper.PublicKeyLabel, nameof(publicKeyPem));
+        return ImportPublicKeyFromDer(der);
+    }
+
+    /// <summary>
+    /// Imports a public key from a strict <c>PUBLIC KEY</c> PEM block and enforces <paramref name="expectedLevel"/>.
+    /// </summary>
+    /// <param name="publicKeyPem">The SubjectPublicKeyInfo public key in PEM format.</param>
+    /// <param name="expectedLevel">The required ML-DSA parameter set.</param>
+    /// <returns>A disposable <see cref="MLDsaPublicKey"/> instance for verification.</returns>
+    public MLDsaPublicKey ImportPublicKey(string publicKeyPem, SecurityLevel expectedLevel)
+    {
+        ValidateSecurityLevel(expectedLevel);
+        var der = PqcPemHelper.DecodePem(publicKeyPem, PqcPemHelper.PublicKeyLabel, nameof(publicKeyPem));
+        return ImportPublicKeyFromDer(der, expectedLevel);
+    }
+
+    /// <summary>
+    /// Imports a public key from DER-encoded SubjectPublicKeyInfo bytes.
+    /// </summary>
+    /// <param name="subjectPublicKeyInfo">The SubjectPublicKeyInfo DER bytes.</param>
+    /// <param name="expectedLevel">Optional required ML-DSA parameter set.</param>
+    /// <returns>A disposable <see cref="MLDsaPublicKey"/> instance for verification.</returns>
+    public MLDsaPublicKey ImportPublicKeyFromDer(ReadOnlySpan<byte> subjectPublicKeyInfo, SecurityLevel? expectedLevel = null)
+    {
+        if (expectedLevel.HasValue)
+        {
+            ValidateSecurityLevel(expectedLevel.Value);
+        }
+
+        EnsureAllowed();
+        PqcPemHelper.ValidateExactDerSequence(subjectPublicKeyInfo);
+
+        var state = ManagedMLDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
+        try
+        {
+            if (expectedLevel.HasValue && state.Params.Level != expectedLevel.Value)
+            {
+                throw new CryptographicException("ML-DSA key parameter set does not match the selected security level.");
+            }
+
+            return new MLDsaPublicKey(state);
+        }
+        catch
+        {
+            state.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Imports a raw FIPS 204 ML-DSA public key.
+    /// </summary>
+    /// <param name="level">The ML-DSA security level.</param>
+    /// <param name="publicKey">The raw public key bytes.</param>
+    /// <returns>A disposable <see cref="MLDsaPublicKey"/> instance for verification.</returns>
+    public MLDsaPublicKey ImportRawPublicKey(SecurityLevel level, ReadOnlySpan<byte> publicKey)
+    {
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
+        return new MLDsaPublicKey(ManagedMLDsa.ImportRawPublicKey(level, publicKey));
+    }
+#endif
 
     /// <summary>
     /// Imports a private key from a strict <c>PRIVATE KEY</c> PKCS#8 PEM block.
@@ -614,7 +887,7 @@ public sealed class MLDsaCore
     {
         if (expectedLevel.HasValue)
         {
-            _ = ToMLDsaAlgorithm(expectedLevel.Value);
+            ValidateSecurityLevel(expectedLevel.Value);
         }
 
         var der = PqcPemHelper.DecodePem(privateKeyPem, PqcPemHelper.PrivateKeyLabel, nameof(privateKeyPem));
@@ -638,26 +911,46 @@ public sealed class MLDsaCore
     {
         if (expectedLevel.HasValue)
         {
-            _ = ToMLDsaAlgorithm(expectedLevel.Value);
+            ValidateSecurityLevel(expectedLevel.Value);
         }
 
-        EnsureSupportedAndAllowed();
+        EnsureAllowed();
         PqcPemHelper.ValidateExactDerSequence(pkcs8PrivateKey);
 
-        var key = SystemMLDsa.ImportPkcs8PrivateKey(pkcs8PrivateKey);
+#if NET10_0_OR_GREATER
+        if (SystemMLDsa.IsSupported)
+        {
+            var key = SystemMLDsa.ImportPkcs8PrivateKey(pkcs8PrivateKey);
+            try
+            {
+                var actualLevel = ToSecurityLevel(key.Algorithm);
+                if (expectedLevel.HasValue)
+                {
+                    ValidateLevel(key, expectedLevel.Value);
+                }
+
+                return new MLDsaKeyPair(key, actualLevel);
+            }
+            catch
+            {
+                key.Dispose();
+                throw;
+            }
+        }
+#endif
+        var state = ManagedMLDsa.ImportPkcs8PrivateKey(pkcs8PrivateKey);
         try
         {
-            var actualLevel = ToSecurityLevel(key.Algorithm);
-            if (expectedLevel.HasValue)
+            if (expectedLevel.HasValue && state.Params.Level != expectedLevel.Value)
             {
-                ValidateLevel(key, expectedLevel.Value);
+                throw new CryptographicException("ML-DSA key parameter set does not match the selected security level.");
             }
 
-            return new MLDsaKeyPair(key, actualLevel);
+            return new MLDsaKeyPair(state);
         }
         catch
         {
-            key.Dispose();
+            state.Dispose();
             throw;
         }
     }
@@ -670,11 +963,17 @@ public sealed class MLDsaCore
     /// <returns>A disposable <see cref="MLDsaKeyPair"/>.</returns>
     public MLDsaKeyPair ImportRawPrivateKey(SecurityLevel level, ReadOnlySpan<byte> privateKey)
     {
-        var algorithm = ToMLDsaAlgorithm(level);
-        EnsureSupportedAndAllowed();
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
 
-        var key = SystemMLDsa.ImportMLDsaPrivateKey(algorithm, privateKey);
-        return new MLDsaKeyPair(key, level);
+#if NET10_0_OR_GREATER
+        if (SystemMLDsa.IsSupported)
+        {
+            var key = SystemMLDsa.ImportMLDsaPrivateKey(ToMLDsaAlgorithm(level), privateKey);
+            return new MLDsaKeyPair(key, level);
+        }
+#endif
+        return new MLDsaKeyPair(ManagedMLDsa.ImportRawPrivateKey(level, privateKey));
     }
 
     /// <summary>
@@ -685,19 +984,17 @@ public sealed class MLDsaCore
     /// <returns>A disposable <see cref="MLDsaKeyPair"/>.</returns>
     public MLDsaKeyPair ImportPrivateSeed(SecurityLevel level, ReadOnlySpan<byte> seed)
     {
-        var algorithm = ToMLDsaAlgorithm(level);
-        EnsureSupportedAndAllowed();
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
 
-        var key = SystemMLDsa.ImportMLDsaPrivateSeed(algorithm, seed);
-        return new MLDsaKeyPair(key, level);
-    }
-
-    internal static void ValidateLevel(SystemMLDsa key, SecurityLevel level)
-    {
-        if (key.Algorithm != ToMLDsaAlgorithm(level))
+#if NET10_0_OR_GREATER
+        if (SystemMLDsa.IsSupported)
         {
-            throw new CryptographicException("ML-DSA key parameter set does not match the selected security level.");
+            var key = SystemMLDsa.ImportMLDsaPrivateSeed(ToMLDsaAlgorithm(level), seed);
+            return new MLDsaKeyPair(key, level);
         }
+#endif
+        return new MLDsaKeyPair(ManagedMLDsa.ImportPrivateSeed(level, seed));
     }
 
     /// <summary>
@@ -731,6 +1028,15 @@ public sealed class MLDsaCore
         };
     }
 
+#if NET10_0_OR_GREATER
+    internal static void ValidateLevel(SystemMLDsa key, SecurityLevel level)
+    {
+        if (key.Algorithm != ToMLDsaAlgorithm(level))
+        {
+            throw new CryptographicException("ML-DSA key parameter set does not match the selected security level.");
+        }
+    }
+
     internal static MLDsaAlgorithm ToMLDsaAlgorithm(SecurityLevel level)
     {
         return level switch
@@ -762,14 +1068,73 @@ public sealed class MLDsaCore
         throw new NotSupportedException($"Unsupported ML-DSA algorithm: {algorithm.Name}");
     }
 
-    private void EnsureSupportedAndAllowed()
+    private sealed class ManagedSystemMLDsa : SystemMLDsa
+    {
+        private ManagedMLDsa.KeyState? state;
+
+        internal ManagedSystemMLDsa(ManagedMLDsa.KeyState state)
+            : base(ToMLDsaAlgorithm(state.Params.Level))
+        {
+            this.state = state;
+        }
+
+        protected override void ExportMLDsaPrivateKeyCore(Span<byte> destination) =>
+            GetState().ExportPrivateKey(destination);
+
+        protected override void ExportMLDsaPrivateSeedCore(Span<byte> destination) =>
+            GetState().ExportPrivateSeed(destination);
+
+        protected override void ExportMLDsaPublicKeyCore(Span<byte> destination) =>
+            GetState().ExportPublicKey(destination);
+
+        protected override void SignDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, Span<byte> destination) =>
+            GetState().SignData(data, destination, context);
+
+        protected override void SignMuCore(ReadOnlySpan<byte> externalMu, Span<byte> destination) =>
+            GetState().SignMu(externalMu, destination);
+
+        protected override void SignPreHashCore(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> context, string hashAlgorithmOid, Span<byte> destination) =>
+            throw new NotSupportedException("HashML-DSA pre-hash signing is not supported by the managed fallback.");
+
+        protected override bool TryExportPkcs8PrivateKeyCore(Span<byte> destination, out int bytesWritten) =>
+            GetState().TryExportPkcs8PrivateKey(destination, out bytesWritten);
+
+        protected override bool VerifyDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, ReadOnlySpan<byte> signature) =>
+            GetState().VerifyData(data, signature, context);
+
+        protected override bool VerifyMuCore(ReadOnlySpan<byte> externalMu, ReadOnlySpan<byte> signature) =>
+            GetState().VerifyMu(externalMu, signature);
+
+        protected override bool VerifyPreHashCore(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> context, string hashAlgorithmOid, ReadOnlySpan<byte> signature) =>
+            throw new NotSupportedException("HashML-DSA pre-hash verification is not supported by the managed fallback.");
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                state?.Dispose();
+                state = null;
+            }
+
+            base.Dispose(disposing);
+        }
+
+        private ManagedMLDsa.KeyState GetState() =>
+            state ?? throw new ObjectDisposedException(nameof(ManagedSystemMLDsa));
+    }
+#endif
+
+    private static void ValidateSecurityLevel(SecurityLevel level)
+    {
+        if (level is not (SecurityLevel.MLDsa44 or SecurityLevel.MLDsa65 or SecurityLevel.MLDsa87))
+        {
+            throw new ArgumentException($"Unknown security level: {level}", nameof(level));
+        }
+    }
+
+    private void EnsureAllowed()
     {
         policy.ValidateSignature("ML-DSA");
-
-        if (!SystemMLDsa.IsSupported)
-        {
-            throw new PlatformNotSupportedException(UnsupportedPlatformMessage);
-        }
     }
 
     private static void ValidateContext(ReadOnlySpan<byte> context)
@@ -780,7 +1145,6 @@ public sealed class MLDsaCore
         }
     }
 }
-#if !NET11_0_OR_GREATER
+#if NET10_0_OR_GREATER && !NET11_0_OR_GREATER
 #pragma warning restore SYSLIB5006
-#endif
 #endif

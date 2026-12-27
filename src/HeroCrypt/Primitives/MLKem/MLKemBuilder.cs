@@ -1,12 +1,12 @@
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
+using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.MLKem;
 
 /// <summary>
 /// Fluent builder for ML-KEM (Module-Lattice-Based Key Encapsulation Mechanism) operations.
-/// Provides an intuitive API for quantum-resistant key encapsulation.
+/// Provides an intuitive API for quantum-resistant key encapsulation across all target frameworks.
 /// </summary>
 public class MLKemBuilder : IDisposable
 {
@@ -22,18 +22,9 @@ public class MLKemBuilder : IDisposable
     /// Creates a new ML-KEM builder instance.
     /// </summary>
     /// <returns>A new builder instance.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown if ML-KEM is not supported on this platform.</exception>
     public static MLKemBuilder Create()
     {
-        var core = new MLKemCore();
-        if (!core.IsSupported())
-        {
-            throw new PlatformNotSupportedException(
-                "ML-KEM is not supported on this platform. " +
-                "Requires .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+.");
-        }
-
-        return new MLKemBuilder(core);
+        return new MLKemBuilder(new MLKemCore());
     }
 
     private MLKemBuilder(MLKemCore core)
@@ -76,7 +67,7 @@ public class MLKemBuilder : IDisposable
     public MLKemBuilder WithPublicKey(string publicKeyPem)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(publicKeyPem);
+        PqcPemHelper.ThrowIfNull(publicKeyPem);
 
         ClearEncapsulationKey();
         this.publicKeyPem = publicKeyPem;
@@ -106,7 +97,7 @@ public class MLKemBuilder : IDisposable
     public MLKemBuilder WithKeyPair(MLKemCore.MLKemKeyPair keyPair)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(keyPair);
+        PqcPemHelper.ThrowIfNull(keyPair);
 
         this.keyPair = keyPair;
         return this;
@@ -159,7 +150,8 @@ public class MLKemBuilder : IDisposable
     public byte[] Decapsulate(byte[] ciphertext)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(ciphertext);
+        PqcPemHelper.ThrowIfNull(ciphertext);
+
         return Decapsulate(ciphertext.AsSpan());
     }
 
@@ -219,7 +211,6 @@ public class MLKemBuilder : IDisposable
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
+        PqcPemHelper.ThrowIfDisposed(disposed, this);
     }
 }
-#endif

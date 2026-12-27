@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using HeroCrypt.Primitives.Sha;
 using HeroCrypt.Security;
@@ -76,14 +75,9 @@ public class ShaCoreTests
         Assert.Equal(ShaCore.Sha1HashSize, legacyCore.ComputeHashHmacSha1(data, key).Length);
     }
 
-#if NET8_0_OR_GREATER
     [Fact]
     public void Sha3_MatchesNistFips202Vectors()
     {
-        Assert.SkipUnless(
-            SHA3_256.IsSupported && SHA3_384.IsSupported && SHA3_512.IsSupported,
-            "SHA-3 is not supported on this platform.");
-
         var core = new ShaCore(SecurityPolicyOptions.Default);
 
         // FIPS 202 "abc" vectors
@@ -97,16 +91,10 @@ public class ShaCoreTests
             Convert.FromHexString("b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"),
             core.ComputeHashSha3_512(Abc));
     }
-#endif
 
-#if NET9_0_OR_GREATER
     [Fact]
     public void Shake_MatchesFips202AndRejectsNonPositiveLength()
     {
-        Assert.SkipUnless(
-            Shake128.IsSupported && Shake256.IsSupported,
-            "SHAKE is not supported on this platform.");
-
         var core = new ShaCore(SecurityPolicyOptions.Default);
 
         // FIPS 202 SHAKE128("abc", 32) and SHAKE256("abc", 64)
@@ -120,5 +108,4 @@ public class ShaCoreTests
         Assert.Throws<ArgumentException>(() => core.ComputeHashShake128(Abc, 0));
         Assert.Throws<ArgumentException>(() => core.ComputeHashShake256(Abc, -1));
     }
-#endif
 }

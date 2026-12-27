@@ -1,4 +1,3 @@
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Security;
@@ -210,4 +209,3 @@ public class XWingTests
         Assert.Throws<ObjectDisposedException>(disposedBuilder.GenerateKeyPair);
     }
 }
-#endif

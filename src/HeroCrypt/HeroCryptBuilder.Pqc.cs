@@ -1,4 +1,3 @@
-#if NET10_0_OR_GREATER
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Protocols.MessageExchange;
 using HeroCrypt.Security;
@@ -27,4 +26,3 @@ public static partial class HeroCryptBuilder
     /// <returns>A new <see cref="HybridPqcEncryptionBuilder"/> instance.</returns>
     public static HybridPqcEncryptionBuilder HybridPqc() => new();
 }
-#endif

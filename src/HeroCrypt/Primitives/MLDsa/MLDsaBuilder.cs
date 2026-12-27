@@ -1,13 +1,13 @@
-#if NET10_0_OR_GREATER
 using System.Security.Cryptography;
 using System.Text;
+using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.MLDsa;
 
 /// <summary>
 /// Fluent builder for ML-DSA (Module-Lattice-Based Digital Signature Algorithm) operations.
-/// Provides an intuitive API for quantum-resistant digital signatures.
+/// Provides an intuitive API for quantum-resistant digital signatures across all target frameworks.
 /// </summary>
 public class MLDsaBuilder : IDisposable
 {
@@ -25,18 +25,9 @@ public class MLDsaBuilder : IDisposable
     /// Creates a new ML-DSA builder instance.
     /// </summary>
     /// <returns>A new builder instance.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown if ML-DSA is not supported on this platform.</exception>
     public static MLDsaBuilder Create()
     {
-        var core = new MLDsaCore();
-        if (!core.IsSupported())
-        {
-            throw new PlatformNotSupportedException(
-                "ML-DSA is not supported on this platform. " +
-                "Requires .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+.");
-        }
-
-        return new MLDsaBuilder(core);
+        return new MLDsaBuilder(new MLDsaCore());
     }
 
     private MLDsaBuilder(MLDsaCore core)
@@ -79,7 +70,7 @@ public class MLDsaBuilder : IDisposable
     public MLDsaBuilder WithPublicKey(string publicKeyPem)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(publicKeyPem);
+        PqcPemHelper.ThrowIfNull(publicKeyPem);
 
         ClearRawPublicKey();
         this.publicKeyPem = publicKeyPem;
@@ -109,7 +100,7 @@ public class MLDsaBuilder : IDisposable
     public MLDsaBuilder WithKeyPair(MLDsaCore.MLDsaKeyPair keyPair)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(keyPair);
+        PqcPemHelper.ThrowIfNull(keyPair);
 
         this.keyPair = keyPair;
         return this;
@@ -124,7 +115,8 @@ public class MLDsaBuilder : IDisposable
     public MLDsaBuilder WithData(byte[] data)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(data);
+
         return WithData(data.AsSpan());
     }
 
@@ -150,7 +142,7 @@ public class MLDsaBuilder : IDisposable
     public MLDsaBuilder WithData(string data)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(data);
 
         ClearData();
         this.data = Encoding.UTF8.GetBytes(data);
@@ -270,7 +262,8 @@ public class MLDsaBuilder : IDisposable
     public bool Verify(byte[] signature)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(signature);
+        PqcPemHelper.ThrowIfNull(signature);
+
         return Verify(signature.AsSpan());
     }
 
@@ -363,7 +356,6 @@ public class MLDsaBuilder : IDisposable
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
+        PqcPemHelper.ThrowIfDisposed(disposed, this);
     }
 }
-#endif

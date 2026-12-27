@@ -1,10 +1,10 @@
-#if NET10_0_OR_GREATER
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.Hybrid;
 
 /// <summary>
-/// Fluent builder for X-Wing hybrid post-quantum key encapsulation (X25519 + ML-KEM-768).
+/// Fluent builder for X-Wing hybrid post-quantum key encapsulation (X25519 + ML-KEM-768)
+/// across all target frameworks and operating systems.
 /// </summary>
 public sealed class XWingBuilder : IDisposable
 {
@@ -19,17 +19,9 @@ public sealed class XWingBuilder : IDisposable
     /// </summary>
     /// <param name="policy">Optional security policy options. If null, uses <see cref="SecurityPolicy.CurrentPolicy"/>.</param>
     /// <returns>A new <see cref="XWingBuilder"/>.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown if X-Wing is not supported on this platform.</exception>
     public static XWingBuilder Create(SecurityPolicyOptions? policy = null)
     {
-        var core = new XWingCore(policy);
-        if (!core.IsSupported())
-        {
-            throw new PlatformNotSupportedException(
-                "X-Wing requires .NET 10+ with native ML-KEM-768 support.");
-        }
-
-        return new XWingBuilder(core);
+        return new XWingBuilder(new XWingCore(policy));
     }
 
     private XWingBuilder(XWingCore core)
@@ -89,7 +81,7 @@ public sealed class XWingBuilder : IDisposable
     public XWingBuilder WithKeyPair(XWingCore.XWingKeyPair keyPair)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(keyPair);
+        PqcPemHelper.ThrowIfNull(keyPair);
 
         this.keyPair = keyPair;
         return this;
@@ -173,7 +165,6 @@ public sealed class XWingBuilder : IDisposable
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
+        PqcPemHelper.ThrowIfDisposed(disposed, this);
     }
 }
-#endif
