@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using HeroCrypt.Operations;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
 
@@ -130,12 +131,15 @@ internal sealed class EcdsaCore
 
         if (bytesRead != privateKeyDer.Length)
         {
-            throw new CryptographicException("ECDSA private key contains trailing bytes.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "ECDSA private key contains trailing bytes.");
         }
 
         if (ecdsa.KeySize != expectedCurveSizeBits)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.CurveMismatch,
                 $"ECDSA key curve size mismatch: expected P-{expectedCurveSizeBits}, got {ecdsa.KeySize}-bit key.");
         }
 
@@ -183,12 +187,15 @@ internal sealed class EcdsaCore
         ecdsa.ImportSubjectPublicKeyInfo(spkiPublicKey, out var bytesRead);
         if (bytesRead != spkiPublicKey.Length)
         {
-            throw new CryptographicException("ECDSA SubjectPublicKeyInfo public key contains trailing bytes.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "ECDSA SubjectPublicKeyInfo public key contains trailing bytes.");
         }
 
         if (ecdsa.KeySize != expectedCurveSizeBits)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.CurveMismatch,
                 $"ECDSA key curve size mismatch: expected P-{expectedCurveSizeBits}, got {ecdsa.KeySize}-bit key.");
         }
 

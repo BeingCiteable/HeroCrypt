@@ -129,26 +129,34 @@ public class JoseAsn1ContractTests
         var spki_1024 = rsa1024.ExportSubjectPublicKeyInfo();
         var validSig1024 = rsa1024.SignData(SampleData, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
-        // CryptoSignatures rejects on sign & verify
-        Assert.Throws<CryptographicException>(() =>
+        // CryptoSignatures rejects on sign & verify with WeakKeySize
+        var signEx = Assert.Throws<KeyFormatException>(() =>
             CryptoSignatures.SignRsa(pkcs8_1024, SampleData, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-        Assert.Throws<CryptographicException>(() =>
+        Assert.Equal(KeyValidationFailureReason.WeakKeySize, signEx.FailureReason);
+        var verifyEx = Assert.Throws<KeyFormatException>(() =>
             CryptoSignatures.VerifyRsa(spki_1024, SampleData, validSig1024, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal(KeyValidationFailureReason.WeakKeySize, verifyEx.FailureReason);
 
-        // Builders reject on sign & verify
-        Assert.Throws<CryptographicException>(() =>
+        // Builders reject on sign & verify with WeakKeySize
+        var builderSignEx = Assert.Throws<KeyFormatException>(() =>
             HeroCryptBuilder.Sign().WithRsaSha256().WithPrivateKey(pkcs8_1024).Sign(SampleData));
-        Assert.Throws<CryptographicException>(() =>
+        Assert.Equal(KeyValidationFailureReason.WeakKeySize, builderSignEx.FailureReason);
+        var builderVerifyEx = Assert.Throws<KeyFormatException>(() =>
             HeroCryptBuilder.Verify().WithRsaSha256().WithPublicKey(spki_1024).WithSignature(validSig1024).Verify(SampleData));
+        Assert.Equal(KeyValidationFailureReason.WeakKeySize, builderVerifyEx.FailureReason);
 
-        // Asn1KeyCodec rejects 1024-bit RSA on encode/decode
+        // Asn1KeyCodec rejects 1024-bit RSA on encode/decode with WeakKeySize
         var params1024 = rsa1024.ExportParameters(includePrivateParameters: true);
         try
         {
-            Assert.Throws<CryptographicException>(() => Asn1KeyCodec.DecodeRsaPkcs8PrivateKey(pkcs8_1024));
-            Assert.Throws<CryptographicException>(() => Asn1KeyCodec.DecodeRsaSubjectPublicKeyInfo(spki_1024));
-            Assert.Throws<CryptographicException>(() => Asn1KeyCodec.EncodeRsaPkcs8PrivateKey(params1024));
-            Assert.Throws<CryptographicException>(() => Asn1KeyCodec.EncodeRsaSubjectPublicKeyInfo(params1024));
+            Assert.Equal(KeyValidationFailureReason.WeakKeySize,
+                Assert.Throws<KeyFormatException>(() => Asn1KeyCodec.DecodeRsaPkcs8PrivateKey(pkcs8_1024)).FailureReason);
+            Assert.Equal(KeyValidationFailureReason.WeakKeySize,
+                Assert.Throws<KeyFormatException>(() => Asn1KeyCodec.DecodeRsaSubjectPublicKeyInfo(spki_1024)).FailureReason);
+            Assert.Equal(KeyValidationFailureReason.WeakKeySize,
+                Assert.Throws<KeyFormatException>(() => Asn1KeyCodec.EncodeRsaPkcs8PrivateKey(params1024)).FailureReason);
+            Assert.Equal(KeyValidationFailureReason.WeakKeySize,
+                Assert.Throws<KeyFormatException>(() => Asn1KeyCodec.EncodeRsaSubjectPublicKeyInfo(params1024)).FailureReason);
         }
         finally
         {
@@ -165,20 +173,25 @@ public class JoseAsn1ContractTests
         var pkcs8WithTrailing = AppendByte(pkcs8, 0x00);
         var spkiWithTrailing = AppendByte(spki, 0x00);
 
-        Assert.Throws<CryptographicException>(() =>
-            CryptoSignatures.SignRsa(pkcs8WithTrailing, SampleData, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-        Assert.Throws<CryptographicException>(() =>
-            CryptoSignatures.VerifyRsa(spkiWithTrailing, SampleData, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() =>
+                CryptoSignatures.SignRsa(pkcs8WithTrailing, SampleData, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() =>
+                CryptoSignatures.VerifyRsa(spkiWithTrailing, SampleData, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)).FailureReason);
 
         // Builders also reject trailing bytes
-        Assert.Throws<CryptographicException>(() =>
-            HeroCryptBuilder.Sign().WithRsaSha256().WithPrivateKey(pkcs8WithTrailing).Sign(SampleData));
-        Assert.Throws<CryptographicException>(() =>
-            HeroCryptBuilder.Verify().WithRsaSha256().WithPublicKey(spkiWithTrailing).WithSignature(sig).Verify(SampleData));
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() =>
+                HeroCryptBuilder.Sign().WithRsaSha256().WithPrivateKey(pkcs8WithTrailing).Sign(SampleData)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() =>
+                HeroCryptBuilder.Verify().WithRsaSha256().WithPublicKey(spkiWithTrailing).WithSignature(sig).Verify(SampleData)).FailureReason);
 
         // Even with wrong signature length, invalid public key MUST throw (P1.2)
-        Assert.Throws<CryptographicException>(() =>
-            CryptoSignatures.VerifyRsa(spkiWithTrailing, SampleData, new byte[5], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() =>
+                CryptoSignatures.VerifyRsa(spkiWithTrailing, SampleData, new byte[5], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)).FailureReason);
     }
 
     [Theory]
@@ -291,17 +304,23 @@ public class JoseAsn1ContractTests
         var fakeSig = new byte[Asn1KeyCodec.GetEcdsaSignatureLength(expectedCurveBits)];
 
         // CryptoSignatures rejects cross-curve on PKCS#8 sign, SEC1 sign, and SPKI verify
-        Assert.Throws<CryptographicException>(() => CryptoSignatures.SignEcdsa(pkcs8, SampleData, expectedCurveBits));
-        Assert.Throws<CryptographicException>(() => CryptoSignatures.SignEcdsa(sec1, SampleData, expectedCurveBits));
-        Assert.Throws<CryptographicException>(() => CryptoSignatures.VerifyEcdsa(spki, SampleData, fakeSig, expectedCurveBits));
+        Assert.Equal(KeyValidationFailureReason.CurveMismatch,
+            Assert.Throws<KeyFormatException>(() => CryptoSignatures.SignEcdsa(pkcs8, SampleData, expectedCurveBits)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.CurveMismatch,
+            Assert.Throws<KeyFormatException>(() => CryptoSignatures.SignEcdsa(sec1, SampleData, expectedCurveBits)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.CurveMismatch,
+            Assert.Throws<KeyFormatException>(() => CryptoSignatures.VerifyEcdsa(spki, SampleData, fakeSig, expectedCurveBits)).FailureReason);
 
         // Builders also reject cross-curve
-        Assert.Throws<CryptographicException>(() =>
-            HeroCryptBuilder.Sign().WithAlgorithm(expectedAlgorithm).WithPrivateKey(pkcs8).Sign(SampleData));
-        Assert.Throws<CryptographicException>(() =>
-            HeroCryptBuilder.Sign().WithAlgorithm(expectedAlgorithm).WithPrivateKey(sec1).Sign(SampleData));
-        Assert.Throws<CryptographicException>(() =>
-            HeroCryptBuilder.Verify().WithAlgorithm(expectedAlgorithm).WithPublicKey(spki).WithSignature(fakeSig).Verify(SampleData));
+        Assert.Equal(KeyValidationFailureReason.CurveMismatch,
+            Assert.Throws<KeyFormatException>(() =>
+                HeroCryptBuilder.Sign().WithAlgorithm(expectedAlgorithm).WithPrivateKey(pkcs8).Sign(SampleData)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.CurveMismatch,
+            Assert.Throws<KeyFormatException>(() =>
+                HeroCryptBuilder.Sign().WithAlgorithm(expectedAlgorithm).WithPrivateKey(sec1).Sign(SampleData)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.CurveMismatch,
+            Assert.Throws<KeyFormatException>(() =>
+                HeroCryptBuilder.Verify().WithAlgorithm(expectedAlgorithm).WithPublicKey(spki).WithSignature(fakeSig).Verify(SampleData)).FailureReason);
     }
 
     [Theory]
@@ -316,9 +335,12 @@ public class JoseAsn1ContractTests
         var spki = ecdsa.ExportSubjectPublicKeyInfo();
         var sig = CryptoSignatures.SignEcdsa(pkcs8, SampleData, curveSizeBits);
 
-        Assert.Throws<CryptographicException>(() => CryptoSignatures.SignEcdsa(AppendByte(pkcs8, 0x00), SampleData, curveSizeBits));
-        Assert.Throws<CryptographicException>(() => CryptoSignatures.SignEcdsa(AppendByte(sec1, 0x00), SampleData, curveSizeBits));
-        Assert.Throws<CryptographicException>(() => CryptoSignatures.VerifyEcdsa(AppendByte(spki, 0x00), SampleData, sig, curveSizeBits));
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() => CryptoSignatures.SignEcdsa(AppendByte(pkcs8, 0x00), SampleData, curveSizeBits)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() => CryptoSignatures.SignEcdsa(AppendByte(sec1, 0x00), SampleData, curveSizeBits)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+            Assert.Throws<KeyFormatException>(() => CryptoSignatures.VerifyEcdsa(AppendByte(spki, 0x00), SampleData, sig, curveSizeBits)).FailureReason);
     }
 
     [Fact]
@@ -342,8 +364,9 @@ public class JoseAsn1ContractTests
             explicitSpkiWriter.WriteBitString(fakePoint, unusedBitCount: 0);
         }
 
-        Assert.Throws<CryptographicException>(() =>
-            CryptoSignatures.VerifyEcdsa(explicitSpkiWriter.Encode(), SampleData, new byte[64], 256));
+        Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+            Assert.Throws<KeyFormatException>(() =>
+                CryptoSignatures.VerifyEcdsa(explicitSpkiWriter.Encode(), SampleData, new byte[64], 256)).FailureReason);
 
         // Construct standalone SEC1 without [0] parameters OID
         var sec1NoOidWriter = new AsnWriter(AsnEncodingRules.DER);
@@ -355,8 +378,9 @@ public class JoseAsn1ContractTests
             sec1NoOidWriter.WriteOctetString(d);
         }
 
-        Assert.Throws<CryptographicException>(() =>
-            CryptoSignatures.SignEcdsa(sec1NoOidWriter.Encode(), SampleData, 256));
+        Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+            Assert.Throws<KeyFormatException>(() =>
+                CryptoSignatures.SignEcdsa(sec1NoOidWriter.Encode(), SampleData, 256)).FailureReason);
     }
 
     [Fact]
@@ -365,16 +389,20 @@ public class JoseAsn1ContractTests
         var garbageKey = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02 };
 
         // RSA: malformed key throws; tampered sig returns false
-        Assert.Throws<CryptographicException>(() =>
-            CryptoSignatures.VerifyRsa(garbageKey, SampleData, new byte[256], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-        Assert.Throws<CryptographicException>(() =>
-            HeroCryptBuilder.Verify().WithRsaSha256().WithPublicKey(garbageKey).WithSignature(new byte[256]).Verify(SampleData));
+        Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+            Assert.Throws<KeyFormatException>(() =>
+                CryptoSignatures.VerifyRsa(garbageKey, SampleData, new byte[256], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+            Assert.Throws<KeyFormatException>(() =>
+                HeroCryptBuilder.Verify().WithRsaSha256().WithPublicKey(garbageKey).WithSignature(new byte[256]).Verify(SampleData)).FailureReason);
 
         // ECDSA: malformed key throws; tampered sig returns false
-        Assert.Throws<CryptographicException>(() =>
-            CryptoSignatures.VerifyEcdsa(garbageKey, SampleData, new byte[64], 256));
-        Assert.Throws<CryptographicException>(() =>
-            HeroCryptBuilder.Verify().WithEcdsaP256().WithPublicKey(garbageKey).WithSignature(new byte[64]).Verify(SampleData));
+        Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+            Assert.Throws<KeyFormatException>(() =>
+                CryptoSignatures.VerifyEcdsa(garbageKey, SampleData, new byte[64], 256)).FailureReason);
+        Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+            Assert.Throws<KeyFormatException>(() =>
+                HeroCryptBuilder.Verify().WithEcdsaP256().WithPublicKey(garbageKey).WithSignature(new byte[64]).Verify(SampleData)).FailureReason);
 
         // Ed25519: wrong public key length throws (even when signature length is also wrong); wrong sig length with valid key returns false
         var (edSeed, edPub) = CryptoKeyGenerator.GenerateEd25519KeyPair();

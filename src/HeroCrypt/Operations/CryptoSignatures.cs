@@ -19,16 +19,19 @@ namespace HeroCrypt.Operations;
 /// </para>
 /// <para>
 /// <b>Strict Exception Semantics:</b> All verification methods throw <see cref="ArgumentException"/> or
-/// <see cref="CryptographicException"/> when the key format is invalid (malformed ASN.1 DER, trailing bytes,
-/// curve OID mismatch, RSA key size below 2048 bits, or wrong key length). Verification returns <c>false</c>
+/// <see cref="KeyFormatException"/> (a subclass of <see cref="CryptographicException"/>) when the key format
+/// is invalid (malformed ASN.1 DER, trailing bytes, curve OID mismatch, RSA key size below 2048 bits,
+/// non-canonical point encoding, or wrong key length). Verification returns <c>false</c>
 /// only when the key is valid and the signature does not match (including wrong signature length or non-P1363 format).
 /// </para>
 /// </remarks>
 public static class CryptoSignatures
 {
+#if !NETSTANDARD2_0
     private const int Sha256MacSize = 32;
     private const int Sha384MacSize = 48;
     private const int Sha512MacSize = 64;
+#endif
 
     /// <summary>
     /// Computes an HMAC-SHA256 authentication tag (JOSE HS256).
@@ -382,35 +385,42 @@ public static class CryptoSignatures
     /// <summary>
     /// Signs data using an Ed25519 private key (JOSE EdDSA).
     /// </summary>
-    /// <param name="privateKey">The Ed25519 private key (32-byte seed).</param>
+    /// <param name="privateKey">
+    /// The Ed25519 private key: a 32-byte raw seed, a 64-byte expanded key (deriving the signing nonce
+    /// solely from the first 32-byte seed), or a canonical RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
     /// <param name="data">The message bytes to sign.</param>
     /// <returns>The 64-byte Ed25519 signature.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
     public static byte[] SignEd25519(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data)
     {
-        var core = new Ed25519Core();
-        return core.Sign(data, privateKey);
+        return Ed25519Core.SignStateless(data, privateKey);
     }
 
     /// <summary>
     /// Verifies an Ed25519 signature (JOSE EdDSA).
     /// </summary>
-    /// <param name="publicKey">The Ed25519 public key (32-byte raw key).</param>
+    /// <param name="publicKey">
+    /// The Ed25519 public key: a 32-byte raw public key or a canonical 44-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.
+    /// </param>
     /// <param name="data">The message bytes that were signed.</param>
     /// <param name="signature">The 64-byte Ed25519 signature.</param>
     /// <returns>True if the signature is valid; false if the signature is invalid or has an incorrect length.</returns>
-    /// <exception cref="ArgumentException">Thrown when the public key format or length is invalid.</exception>
+    /// <exception cref="ArgumentException">Thrown when the public key length is unsupported.</exception>
+    /// <exception cref="KeyFormatException">
+    /// Thrown when a DER SPKI public key is malformed or contains trailing bytes, or when the public key is a non-canonical point encoding.
+    /// </exception>
     public static bool VerifyEd25519(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature)
     {
-        var core = new Ed25519Core();
         if (signature.Length != Ed25519Core.SIGNATURE_SIZE)
         {
             // Still validate public key format so invalid keys always throw even when signature length is wrong.
-            ReadOnlySpan<byte> dummySignature = stackalloc byte[Ed25519Core.SIGNATURE_SIZE];
-            _ = core.Verify(data, dummySignature, publicKey);
+            Ed25519Core.ValidatePublicKeyStateless(publicKey);
             return false;
         }
 
-        return core.Verify(data, signature, publicKey);
+        return Ed25519Core.VerifyStateless(data, signature, publicKey);
     }
 
     private static void ValidateHmacKey(ReadOnlySpan<byte> key)

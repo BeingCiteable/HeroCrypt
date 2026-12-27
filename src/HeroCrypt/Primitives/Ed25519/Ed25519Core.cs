@@ -1,4 +1,8 @@
+#if NETSTANDARD2_0
+using System.Buffers;
+#endif
 using System.Security.Cryptography;
+using HeroCrypt.Operations;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.Ed25519;
@@ -18,8 +22,9 @@ namespace HeroCrypt.Primitives.Ed25519;
 /// </remarks>
 internal sealed class Ed25519Core
 {
+    private static readonly Ed25519Impl SharedImpl = new();
+
     private readonly SecurityPolicyOptions policy;
-    private readonly Ed25519Impl impl;
 
     /// <summary>
     /// Initializes a Ed25519Core with the effective security policy.
@@ -28,7 +33,6 @@ internal sealed class Ed25519Core
     public Ed25519Core(SecurityPolicyOptions? policy = null)
     {
         this.policy = policy ?? SecurityPolicy.CurrentPolicy;
-        impl = new Ed25519Impl();
     }
 
     /// <summary>
@@ -99,16 +103,16 @@ internal sealed class Ed25519Core
     public byte[] DerivePublicKey(ReadOnlySpan<byte> privateKey)
     {
         policy.ValidateSignature("ED25519");
-        byte[] seed = new byte[PRIVATE_KEY_SIZE];
-        try
-        {
-            ExtractSeed(privateKey, seed);
-            return impl.DerivePublicKey(seed);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(seed);
-        }
+        return DerivePublicKeyCore(privateKey);
+    }
+
+    /// <summary>
+    /// Statelessly derives the public key from a private key using the current security policy.
+    /// </summary>
+    internal static byte[] DerivePublicKeyStateless(ReadOnlySpan<byte> privateKey)
+    {
+        SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
+        return DerivePublicKeyCore(privateKey);
     }
 
     /// <summary>
@@ -121,21 +125,21 @@ internal sealed class Ed25519Core
     public byte[] Sign(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey)
     {
         policy.ValidateSignature("ED25519");
-        byte[] seed = new byte[PRIVATE_KEY_SIZE];
-        try
-        {
-            ExtractSeed(privateKey, seed);
-            return impl.Sign(message.ToArray(), seed);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(seed);
-        }
+        return SignCore(message, privateKey);
+    }
+
+    /// <summary>
+    /// Statelessly signs a message using the current security policy without allocating <see cref="Ed25519Core"/> or <see cref="Ed25519Impl"/>.
+    /// </summary>
+    internal static byte[] SignStateless(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey)
+    {
+        SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
+        return SignCore(message, privateKey);
     }
 
     /// <summary>
     /// Verifies a signature against a message using the public key (32-byte raw or 44-byte RFC 8410 DER SPKI).
-    /// Throws <see cref="ArgumentException"/> or <see cref="CryptographicException"/> on invalid public key format
+    /// Throws <see cref="ArgumentException"/> or <see cref="KeyFormatException"/> on invalid public key format
     /// or non-canonical public key encoding; returns <c>false</c> for invalid signatures.
     /// </summary>
     /// <param name="message">The message that was signed</param>
@@ -145,13 +149,80 @@ internal sealed class Ed25519Core
     public bool Verify(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> publicKey)
     {
         policy.ValidateSignature("ED25519");
-        byte[] rawPublicKey = new byte[PUBLIC_KEY_SIZE];
+        return VerifyCore(message, signature, publicKey);
+    }
+
+    /// <summary>
+    /// Statelessly verifies a signature using the current security policy without allocating <see cref="Ed25519Core"/> or <see cref="Ed25519Impl"/>.
+    /// </summary>
+    internal static bool VerifyStateless(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> publicKey)
+    {
+        SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
+        return VerifyCore(message, signature, publicKey);
+    }
+
+    /// <summary>
+    /// Validates an Ed25519 public key format and canonical point encoding using the current security policy.
+    /// </summary>
+    internal static void ValidatePublicKeyStateless(ReadOnlySpan<byte> publicKey)
+    {
+        SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
+        Span<byte> rawPublicKey = stackalloc byte[PUBLIC_KEY_SIZE];
         try
         {
             ExtractPublicKey(publicKey, rawPublicKey);
-            if (!impl.IsCanonicalPublicKey(rawPublicKey))
+            if (!SharedImpl.IsCanonicalPublicKey(rawPublicKey))
             {
-                throw new CryptographicException("Ed25519 public key is not a canonical point encoding.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.NonCanonicalPoint,
+                    "Ed25519 public key is not a canonical point encoding.");
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(rawPublicKey);
+        }
+    }
+
+    private static byte[] DerivePublicKeyCore(ReadOnlySpan<byte> privateKey)
+    {
+        Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
+        try
+        {
+            ExtractSeed(privateKey, seed);
+            return SharedImpl.DerivePublicKey(seed);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(seed);
+        }
+    }
+
+    private static byte[] SignCore(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey)
+    {
+        Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
+        try
+        {
+            ExtractSeed(privateKey, seed);
+            return SharedImpl.Sign(message, seed);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(seed);
+        }
+    }
+
+    private static bool VerifyCore(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> publicKey)
+    {
+        Span<byte> rawPublicKey = stackalloc byte[PUBLIC_KEY_SIZE];
+        try
+        {
+            ExtractPublicKey(publicKey, rawPublicKey);
+            if (!SharedImpl.IsCanonicalPublicKey(rawPublicKey))
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.NonCanonicalPoint,
+                    "Ed25519 public key is not a canonical point encoding.");
             }
 
             if (signature.Length != SIGNATURE_SIZE)
@@ -159,7 +230,7 @@ internal sealed class Ed25519Core
                 throw new ArgumentException("Signature must be 64 bytes", nameof(signature));
             }
 
-            return impl.Verify(message.ToArray(), signature.ToArray(), rawPublicKey);
+            return SharedImpl.Verify(message, signature, rawPublicKey);
         }
         finally
         {
@@ -197,14 +268,14 @@ internal sealed class Ed25519Core
     /// <returns>The 64-byte expanded private key.</returns>
     public static byte[] ExportExpandedPrivateKey(ReadOnlySpan<byte> privateKey)
     {
-        byte[] seed = new byte[PRIVATE_KEY_SIZE];
+        Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
         byte[] pub = [];
         try
         {
             ExtractSeed(privateKey, seed);
-            pub = new Ed25519Impl().DerivePublicKey(seed);
+            pub = SharedImpl.DerivePublicKey(seed);
             var expanded = new byte[EXPANDED_PRIVATE_KEY_SIZE];
-            seed.CopyTo(expanded, 0);
+            seed.CopyTo(expanded);
             pub.CopyTo(expanded, PRIVATE_KEY_SIZE);
             return expanded;
         }
@@ -223,11 +294,25 @@ internal sealed class Ed25519Core
     public static byte[] ExportSubjectPublicKeyInfo(ReadOnlySpan<byte> publicKey)
     {
         Span<byte> raw = stackalloc byte[PUBLIC_KEY_SIZE];
-        ExtractPublicKey(publicKey, raw);
-        var spki = new byte[SPKI_PUBLIC_KEY_SIZE];
-        SpkiPrefix.CopyTo(spki, 0);
-        raw.CopyTo(spki.AsSpan(SpkiPrefix.Length));
-        return spki;
+        try
+        {
+            ExtractPublicKey(publicKey, raw);
+            if (!SharedImpl.IsCanonicalPublicKey(raw))
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.NonCanonicalPoint,
+                    "Ed25519 public key is not a canonical point encoding.");
+            }
+
+            var spki = new byte[SPKI_PUBLIC_KEY_SIZE];
+            SpkiPrefix.CopyTo(spki, 0);
+            raw.CopyTo(spki.AsSpan(SpkiPrefix.Length));
+            return spki;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(raw);
+        }
     }
 
     /// <summary>
@@ -287,7 +372,9 @@ internal sealed class Ed25519Core
         {
             if (!publicKey[..SpkiPrefix.Length].SequenceEqual(SpkiPrefix))
             {
-                throw new CryptographicException("Invalid RFC 8410 Ed25519 SubjectPublicKeyInfo prefix, OID, or parameters.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "Invalid RFC 8410 Ed25519 SubjectPublicKeyInfo prefix, OID, or parameters.");
             }
 
             publicKey.Slice(SpkiPrefix.Length, PUBLIC_KEY_SIZE).CopyTo(rawDestination);
@@ -296,7 +383,16 @@ internal sealed class Ed25519Core
 
         if (publicKey.Length > 0 && publicKey[0] == 0x30)
         {
-            throw new CryptographicException(
+            int outerOffset = 0;
+            if (TryReadDerTlv(publicKey, ref outerOffset, 0x30, out _) && outerOffset < publicKey.Length)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    $"RFC 8410 Ed25519 SubjectPublicKeyInfo contains trailing bytes ({publicKey.Length} bytes; expected {SPKI_PUBLIC_KEY_SIZE} bytes).");
+            }
+
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
                 $"Invalid RFC 8410 Ed25519 SubjectPublicKeyInfo length ({publicKey.Length} bytes; expected {SPKI_PUBLIC_KEY_SIZE} bytes with no trailing data).");
         }
 
@@ -308,22 +404,35 @@ internal sealed class Ed25519Core
     private static void ParseRfc8410Pkcs8PrivateKey(ReadOnlySpan<byte> der, Span<byte> seedDestination)
     {
         int outerOffset = 0;
-        if (!TryReadDerTlv(der, ref outerOffset, 0x30, out var pkiContent) || outerOffset != der.Length)
+        if (!TryReadDerTlv(der, ref outerOffset, 0x30, out var pkiContent))
         {
-            throw new CryptographicException("Invalid RFC 8410 Ed25519 PKCS#8 DER encoding or trailing bytes.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid RFC 8410 Ed25519 PKCS#8 DER encoding.");
+        }
+
+        if (outerOffset != der.Length)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "RFC 8410 Ed25519 PKCS#8 DER encoding contains trailing bytes.");
         }
 
         int offset = 0;
         // version INTEGER ::= 0
         if (!TryReadDerTlv(pkiContent, ref offset, 0x02, out var version) || version.Length != 1 || version[0] != 0x00)
         {
-            throw new CryptographicException("Invalid RFC 8410 Ed25519 PKCS#8 version (expected 0).");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid RFC 8410 Ed25519 PKCS#8 version (expected 0).");
         }
 
         // algorithmIdentifier SEQUENCE { OID 1.3.101.112 } (parameters MUST be absent)
         if (!TryReadDerTlv(pkiContent, ref offset, 0x30, out var algIdContent))
         {
-            throw new CryptographicException("Missing or invalid AlgorithmIdentifier in RFC 8410 Ed25519 PKCS#8 key.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Missing or invalid AlgorithmIdentifier in RFC 8410 Ed25519 PKCS#8 key.");
         }
 
         int algOffset = 0;
@@ -331,21 +440,40 @@ internal sealed class Ed25519Core
             !oid.SequenceEqual(Ed25519OidBytes) ||
             algOffset != algIdContent.Length)
         {
-            throw new CryptographicException("Invalid Ed25519 OID or unexpected AlgorithmIdentifier parameters (RFC 8410 requires absent parameters).");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid Ed25519 OID or unexpected AlgorithmIdentifier parameters (RFC 8410 requires absent parameters).");
         }
 
         // privateKey OCTET STRING wrapping CurvePrivateKey OCTET STRING (exact 32 bytes)
-        if (!TryReadDerTlv(pkiContent, ref offset, 0x04, out var wrappedKey) || offset != pkiContent.Length)
+        if (!TryReadDerTlv(pkiContent, ref offset, 0x04, out var wrappedKey))
         {
-            throw new CryptographicException("Invalid privateKey OCTET STRING or trailing bytes in RFC 8410 Ed25519 PKCS#8 key.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid privateKey OCTET STRING in RFC 8410 Ed25519 PKCS#8 key.");
+        }
+
+        if (offset != pkiContent.Length)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "RFC 8410 Ed25519 PKCS#8 PrivateKeyInfo contains trailing bytes.");
         }
 
         int innerOffset = 0;
         if (!TryReadDerTlv(wrappedKey, ref innerOffset, 0x04, out var rawSeed) ||
-            rawSeed.Length != PRIVATE_KEY_SIZE ||
-            innerOffset != wrappedKey.Length)
+            rawSeed.Length != PRIVATE_KEY_SIZE)
         {
-            throw new CryptographicException("Invalid nested CurvePrivateKey OCTET STRING (expected exact 32 bytes with no trailing data).");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid nested CurvePrivateKey OCTET STRING (expected exact 32 bytes).");
+        }
+
+        if (innerOffset != wrappedKey.Length)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "Nested CurvePrivateKey OCTET STRING contains trailing bytes.");
         }
 
         rawSeed.CopyTo(seedDestination);
@@ -463,108 +591,110 @@ internal sealed partial class Ed25519Impl
     /// </summary>
     /// <param name="seed">The 32-byte seed to derive the public key from.</param>
     /// <returns>The 32-byte public key.</returns>
-    public byte[] DerivePublicKey(byte[] seed)
+    public byte[] DerivePublicKey(ReadOnlySpan<byte> seed)
     {
-        var h = Sha512(seed);
-        h[0] &= 248;
-        h[31] &= 127;
-        h[31] |= 64;
-
-        var p = new long[4][];
-        for (var i = 0; i < 4; i++)
+        Span<byte> h = stackalloc byte[64];
+        long[][] p = [];
+        try
         {
-            p[i] = new long[16];
+            Sha512(seed, h);
+            h[0] &= 248;
+            h[31] &= 127;
+            h[31] |= 64;
+
+            p = NewXEdPoint();
+            Scalarbase(p, h);
+            var pk = new byte[32];
+            Pack(pk, p);
+            return pk;
         }
-
-        Scalarbase(p, h);
-        var pk = new byte[32];
-        Pack(pk, p);
-
-        ClearArray(h);
-        return pk;
+        finally
+        {
+            SecureMemoryOperations.SecureClear(h);
+            ClearXEdPoint(p);
+        }
     }
 
     /// <summary>
-    /// Signs a message using the Ed25519 signature algorithm.
+    /// Signs a message using the Ed25519 signature algorithm without copying the message buffer.
     /// </summary>
     /// <param name="m">The message to sign.</param>
     /// <param name="sk">The 32-byte secret key (seed).</param>
     /// <returns>The 64-byte signature.</returns>
-    public byte[] Sign(byte[] m, byte[] sk)
+    public byte[] Sign(ReadOnlySpan<byte> m, ReadOnlySpan<byte> sk)
     {
-        var h = Sha512(sk);
-        h[0] &= 248;
-        h[31] &= 127;
-        h[31] |= 64;
-
-        // Derive public key
-        var p = new long[4][];
-        for (var i = 0; i < 4; i++)
+        Span<byte> h = stackalloc byte[64];
+        Span<byte> pk = stackalloc byte[32];
+        Span<byte> r = stackalloc byte[64];
+        Span<byte> hram = stackalloc byte[64];
+        long[][] p = [];
+        long[] x = [];
+        try
         {
-            p[i] = new long[16];
-        }
-        Scalarbase(p, h);
-        var pk = new byte[32];
-        Pack(pk, p);
+            Sha512(sk, h);
+            h[0] &= 248;
+            h[31] &= 127;
+            h[31] |= 64;
 
-        // r = H(h[32..64] || m)
-        var mlen = m.Length;
-        var sm = new byte[64 + mlen];
+            // Derive public key A = aB
+            p = NewXEdPoint();
+            Scalarbase(p, h);
+            Pack(pk, p);
 
-        Array.Copy(m, 0, sm, 64, mlen);
-        Array.Copy(h, 32, sm, 32, 32);
+            // r = H(h[32..64] || m)
+            Sha512(h[32..], m, r);
+            Reduce(r);
 
-        var r = Sha512(sm.AsSpan(32, 32 + mlen).ToArray());
-        Reduce(r);
+            // R = rB
+            Scalarbase(p, r);
+            var sig = new byte[64];
+            Pack(sig, p);
 
-        // R = rB
-        Scalarbase(p, r);
-        Pack(sm, p);
+            // k = H(R || A || m)
+            Sha512(sig.AsSpan(0, 32), pk, m, hram);
+            Reduce(hram);
 
-        // k = H(R || A || m)
-        Array.Copy(pk, 0, sm, 32, 32);
-        var hram = Sha512(sm);
-        Reduce(hram);
-
-        // S = r + k*a
-        var x = new long[64];
-        for (var i = 0; i < 32; i++)
-        {
-            x[i] = r[i];
-        }
-
-        for (var i = 0; i < 32; i++)
-        {
-            for (var j = 0; j < 32; j++)
+            // S = r + k*a
+            x = new long[64];
+            for (var i = 0; i < 32; i++)
             {
-                x[i + j] += (long)hram[i] * h[j];
+                x[i] = r[i];
             }
+
+            for (var i = 0; i < 32; i++)
+            {
+                for (var j = 0; j < 32; j++)
+                {
+                    x[i + j] += (long)hram[i] * h[j];
+                }
+            }
+
+            ModL(sig, 32, x);
+            return sig;
         }
-
-        ModL(sm, 32, x);
-
-        var sig = new byte[64];
-        Array.Copy(sm, 0, sig, 0, 64);
-
-        ClearArray(h);
-        ClearLongArray(x);
-        ClearArray(r);
-
-        return sig;
+        finally
+        {
+            SecureMemoryOperations.SecureClear(h);
+            SecureMemoryOperations.SecureClear(pk);
+            SecureMemoryOperations.SecureClear(r);
+            SecureMemoryOperations.SecureClear(hram);
+            ClearLongArray(x);
+            ClearXEdPoint(p);
+        }
     }
 
     /// <summary>
     /// Validates that a 32-byte Ed25519 public key uses canonical <c>y &lt; p</c> encoding,
     /// lies on the curve, and does not use a non-canonical sign-bit-1 encoding of <c>x == 0</c>.
     /// </summary>
-    internal bool IsCanonicalPublicKey(byte[] pk)
+    internal bool IsCanonicalPublicKey(ReadOnlySpan<byte> pk)
     {
         if (pk.Length != 32 || !XEdCanonical(pk, signBit: true))
         {
             return false;
         }
 
-        var xBytes = new byte[32];
+        Span<byte> xBytes = stackalloc byte[32];
         long[][] q = [];
         try
         {
@@ -584,20 +714,20 @@ internal sealed partial class Ed25519Impl
         }
         finally
         {
-            ClearArray(xBytes);
+            SecureMemoryOperations.SecureClear(xBytes);
             ClearXEdPoint(q);
         }
     }
 
     /// <summary>
     /// Verifies an Ed25519 signature with strict RFC 8032 canonical checks
-    /// and small-order rejection for both the public key and R point.
+    /// and small-order rejection for both the public key and R point, without copying the message buffer.
     /// </summary>
     /// <param name="m">The original message.</param>
     /// <param name="sm">The 64-byte signature to verify.</param>
     /// <param name="pk">The 32-byte public key.</param>
     /// <returns>True if the signature is valid; otherwise, false.</returns>
-    public bool Verify(byte[] m, byte[] sm, byte[] pk)
+    public bool Verify(ReadOnlySpan<byte> m, ReadOnlySpan<byte> sm, ReadOnlySpan<byte> pk)
     {
         if (pk.Length != 32 || sm.Length != 64)
         {
@@ -605,19 +735,16 @@ internal sealed partial class Ed25519Impl
         }
 
         // Enforce canonical y < p encodings for both A and R, and canonical 0 <= S < L.
-        var rSpan = sm.AsSpan(0, 32);
-        var sSpan = sm.AsSpan(32, 32);
+        var rSpan = sm[..32];
+        var sSpan = sm.Slice(32, 32);
         if (!XEdCanonical(pk, signBit: true) || !XEdCanonical(rSpan, signBit: true) || !IsScalarLessThanL(sSpan))
         {
             return false;
         }
 
-        var t = new byte[32];
-        var xBytes = new byte[32];
-        byte[] rBytes = [];
-        byte[] sBytes = [];
-        byte[] fullm = [];
-        byte[] h = [];
+        Span<byte> t = stackalloc byte[32];
+        Span<byte> xBytes = stackalloc byte[32];
+        Span<byte> h = stackalloc byte[64];
         long[][] p = [];
         long[][] q = [];
         long[][] rPoint = [];
@@ -627,9 +754,8 @@ internal sealed partial class Ed25519Impl
             p = NewXEdPoint();
             q = NewXEdPoint();
             rPoint = NewXEdPoint();
-            rBytes = rSpan.ToArray();
 
-            if (!Unpackneg(q, pk) || !Unpackneg(rPoint, rBytes))
+            if (!Unpackneg(q, pk) || !Unpackneg(rPoint, rSpan))
             {
                 return false;
             }
@@ -642,7 +768,7 @@ internal sealed partial class Ed25519Impl
             }
 
             Pack25519(xBytes, rPoint[0]);
-            if ((rBytes[31] & 128) != 0 && IsAllZero32(xBytes))
+            if ((rSpan[31] & 128) != 0 && IsAllZero32(xBytes))
             {
                 return false;
             }
@@ -653,19 +779,12 @@ internal sealed partial class Ed25519Impl
                 return false;
             }
 
-            // Reconstruct message for hashing
-            var mlen = m.Length;
-            fullm = new byte[64 + mlen];
-            Array.Copy(sm, 0, fullm, 0, 32);  // R
-            Array.Copy(pk, 0, fullm, 32, 32); // A
-            Array.Copy(m, 0, fullm, 64, mlen);
-
-            h = Sha512(fullm);
+            // k = H(R || A || m) incrementally without allocating a combined message buffer.
+            Sha512(rSpan, pk, m, h);
             Reduce(h);
 
-            sBytes = sSpan.ToArray();
             Scalarmult(p, q, h);
-            Scalarbase(q, sBytes);
+            Scalarbase(q, sSpan);
             Add(p, q);
             Pack(t, p);
 
@@ -673,12 +792,9 @@ internal sealed partial class Ed25519Impl
         }
         finally
         {
-            ClearArray(t);
-            ClearArray(xBytes);
-            ClearArray(rBytes);
-            ClearArray(sBytes);
-            ClearArray(fullm);
-            ClearArray(h);
+            SecureMemoryOperations.SecureClear(t);
+            SecureMemoryOperations.SecureClear(xBytes);
+            SecureMemoryOperations.SecureClear(h);
             ClearXEdPoint(p);
             ClearXEdPoint(q);
             ClearXEdPoint(rPoint);
@@ -765,7 +881,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private void Pack25519(byte[] o, long[] n)
+    private void Pack25519(Span<byte> o, long[] n)
     {
         long[] m = [];
         long[] t = [];
@@ -811,7 +927,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private void Unpack25519(long[] o, byte[] n)
+    private void Unpack25519(long[] o, ReadOnlySpan<byte> n)
     {
         for (var i = 0; i < 16; i++)
         {
@@ -945,7 +1061,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private void Pack(byte[] r, long[][] p)
+    private void Pack(Span<byte> r, long[][] p)
     {
         long[] tx = [];
         long[] ty = [];
@@ -988,7 +1104,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private bool Unpackneg(long[][] r, byte[] p)
+    private bool Unpackneg(long[][] r, ReadOnlySpan<byte> p)
     {
         long[] t = [];
         long[] chk = [];
@@ -1147,7 +1263,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private void Scalarbase(long[][] p, byte[] s)
+    private void Scalarbase(long[][] p, ReadOnlySpan<byte> s)
     {
         long[][] q = [];
         try
@@ -1172,7 +1288,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private void Scalarmult(long[][] p, long[][] q, byte[] s)
+    private void Scalarmult(long[][] p, long[][] q, ReadOnlySpan<byte> s)
     {
         Set25519(p[0], Gf0());
         Set25519(p[1], Gf1());
@@ -1189,7 +1305,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private void ModL(byte[] r, int roff, long[] x)
+    private void ModL(Span<byte> r, int roff, long[] x)
     {
         for (var i = 63; i >= 32; i--)
         {
@@ -1224,7 +1340,7 @@ internal sealed partial class Ed25519Impl
         }
     }
 
-    private void Reduce(byte[] r)
+    private void Reduce(Span<byte> r)
     {
         long[] x = [];
         try
@@ -1302,6 +1418,105 @@ internal sealed partial class Ed25519Impl
         return SHA512.HashData(m);
 #endif
     }
+
+    private static void Sha512(ReadOnlySpan<byte> data, Span<byte> destination)
+    {
+#if NETSTANDARD2_0
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
+        AppendSpan(hasher, data);
+        FinishHash(hasher, destination);
+#elif NETSTANDARD2_1
+        using var sha = SHA512.Create();
+        sha.TryComputeHash(data, destination, out _);
+#else
+        SHA512.HashData(data, destination);
+#endif
+    }
+
+    private static void Sha512(ReadOnlySpan<byte> part1, ReadOnlySpan<byte> part2, Span<byte> destination)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
+#if NETSTANDARD2_0
+        AppendSpan(hasher, part1);
+        AppendSpan(hasher, part2);
+        FinishHash(hasher, destination);
+#elif NETSTANDARD2_1
+        hasher.AppendData(part1);
+        hasher.AppendData(part2);
+        hasher.TryGetHashAndReset(destination, out _);
+#else
+        hasher.AppendData(part1);
+        hasher.AppendData(part2);
+        hasher.GetHashAndReset(destination);
+#endif
+    }
+
+    private static void Sha512(
+        ReadOnlySpan<byte> part1,
+        ReadOnlySpan<byte> part2,
+        ReadOnlySpan<byte> part3,
+        Span<byte> destination)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
+#if NETSTANDARD2_0
+        AppendSpan(hasher, part1);
+        AppendSpan(hasher, part2);
+        AppendSpan(hasher, part3);
+        FinishHash(hasher, destination);
+#elif NETSTANDARD2_1
+        hasher.AppendData(part1);
+        hasher.AppendData(part2);
+        hasher.AppendData(part3);
+        hasher.TryGetHashAndReset(destination, out _);
+#else
+        hasher.AppendData(part1);
+        hasher.AppendData(part2);
+        hasher.AppendData(part3);
+        hasher.GetHashAndReset(destination);
+#endif
+    }
+
+#if NETSTANDARD2_0
+    private static void AppendSpan(IncrementalHash hasher, ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty)
+        {
+            return;
+        }
+
+        const int chunkSize = 4096;
+        var buffer = ArrayPool<byte>.Shared.Rent(Math.Min(data.Length, chunkSize));
+        try
+        {
+            var offset = 0;
+            while (offset < data.Length)
+            {
+                var toCopy = Math.Min(buffer.Length, data.Length - offset);
+                data.Slice(offset, toCopy).CopyTo(buffer);
+                hasher.AppendData(buffer, 0, toCopy);
+                offset += toCopy;
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(buffer);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static void FinishHash(IncrementalHash hasher, Span<byte> destination)
+    {
+        var hash = hasher.GetHashAndReset();
+        try
+        {
+            hash.CopyTo(destination);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(hash);
+        }
+    }
+#endif
 
     private void ClearArray(byte[] a)
     {

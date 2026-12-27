@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Security.Cryptography;
+using HeroCrypt.Operations;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
 
@@ -127,7 +128,9 @@ internal sealed class RsaCore
         rsa.ImportPkcs8PrivateKey(pkcs8PrivateKey, out var bytesRead);
         if (bytesRead != pkcs8PrivateKey.Length)
         {
-            throw new CryptographicException("RSA PKCS#8 private key contains trailing bytes.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "RSA PKCS#8 private key contains trailing bytes.");
         }
 
         ValidateMinimumKeySize(rsa.KeySize);
@@ -176,7 +179,9 @@ internal sealed class RsaCore
         rsa.ImportSubjectPublicKeyInfo(spkiPublicKey, out var bytesRead);
         if (bytesRead != spkiPublicKey.Length)
         {
-            throw new CryptographicException("RSA SubjectPublicKeyInfo public key contains trailing bytes.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "RSA SubjectPublicKeyInfo public key contains trailing bytes.");
         }
 
         ValidateMinimumKeySize(rsa.KeySize);
@@ -444,7 +449,8 @@ internal sealed class RsaCore
     {
         if (keySizeBits < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.WeakKeySize,
                 $"RSA key size {keySizeBits} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
         }
     }
