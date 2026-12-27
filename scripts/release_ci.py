@@ -77,6 +77,15 @@ REQUIRED_JOBS["netstandard2.0 memory-clear consumer (.NET 10 host)"] = (
     "Retain raw assembly identity and per-call GC evidence",
 )
 
+REQUIRED_JOBS["netstandard2.1 consumer (.NET 10 host)"] = (
+    "Checkout exact source",
+    "Setup .NET SDKs",
+    "Build the netstandard2.1 library with locked dependencies",
+    "Build .NET 10 consumer against the exact netstandard2.1 DLL",
+    "Run netstandard2.1 KDF, JOSE signature, and protocol verification",
+    "Retain netstandard2.1 consumer evidence",
+)
+
 
 def select_run(workflow, runs, commit, repository):
     if (workflow.get("path") != WORKFLOW_PATH or workflow.get("name") != WORKFLOW_NAME

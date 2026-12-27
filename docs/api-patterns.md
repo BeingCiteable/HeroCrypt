@@ -17,70 +17,70 @@ HeroCrypt is now builder-first: public entry points are the fluent builders, and
 Progressive disclosure:
 
 ```
-+-------------------------------------------+
-| Fluent API (HeroCryptBuilder, builders)   | <-- simplest
-+-------------------------------------------+
-| Core primitives (Argon2Core, Blake2bCore, |
-| ChaCha20Poly1305Core, HkdfCore, etc.)     | <-- full control
-+-------------------------------------------+
++---------------------------------------------------+
+| Fluent Builders (HeroCryptBuilder, Operations)    | <-- simplest
++---------------------------------------------------+
+| Stateless Helpers (CryptoSignatures,              |
+| CryptoKeyGenerator, MLDsaOperations)              | <-- hot-path / JOSE
++---------------------------------------------------+
+| Protocols (HybridEncryption, HybridPqc,           |
+| Bip32/39, Shamir, OpenPGP packet APIs)            | <-- constructions
++---------------------------------------------------+
 ```
 
-Start with builders. Drop to core only when you need maximum control over buffers or algorithm parameters.
+Start with fluent builders (`HeroCryptBuilder.*`) or stateless `HeroCrypt.Operations` helpers (`CryptoSignatures`, `CryptoKeyGenerator`, `MLDsaOperations`). Core primitive implementations are internal.
 
 ```csharp
-// PGP-style hybrid envelope (RSA + AES-GCM)
-var keyPair = HeroCryptBuilder.Pgp()
-    .WithKeySize(2048)
-    .GenerateRsaKeyPair();
+// Hybrid RSA-OAEP-SHA256 + AEAD envelope (distinct from OpenPGP packet APIs)
+var hybrid = HeroCryptBuilder.HybridEncryption();
+var keyPair = hybrid.GenerateRsaKeyPair();
 
-var envelope = HeroCryptBuilder.Pgp()
-    .WithEncryptionAlgorithm(EncryptionAlgorithm.AesGcm)
-    .Encrypt("hello", keyPair.PublicKey);
-
-var plaintext = HeroCryptBuilder.Pgp()
-    .DecryptToString(envelope, keyPair.PrivateKey);
+var envelope = hybrid.Encrypt("hello", keyPair.PublicKey);
+var plaintext = HybridEncryptionBuilder.DecryptToString(envelope, keyPair.PrivateKey);
 ```
 
 ## Fluent API Pattern
 
-Builders are concrete classes; they validate inputs and keep allocations predictable.
+Builders are concrete classes; they validate inputs and enforce `SecurityPolicy` (`None`, `Standard`, `Strict`, `Compliance`).
 
 ```csharp
-var ciphertext = HeroCryptBuilder.Encrypt()
+var encrypted = HeroCryptBuilder.Encrypt()
     .WithAlgorithm(EncryptionAlgorithm.AesGcm)
     .WithKey(key)
     .WithAssociatedData(aad)
-    .Build(plaintext);
+    .Encrypt(plaintext);
 
-var plaintext = HeroCryptBuilder.Decrypt()
+byte[] decrypted = HeroCryptBuilder.Decrypt()
     .WithAlgorithm(EncryptionAlgorithm.AesGcm)
     .WithKey(key)
-    .WithNonce(ciphertext.Nonce)
+    .WithNonce(encrypted.Nonce)
     .WithAssociatedData(aad)
-    .Build(ciphertext.Ciphertext);
+    .Decrypt(encrypted.Ciphertext);
 
-var derived = HeroCryptBuilder.DeriveKey()
-    .UsePBKDF2()
+using var kdf = HeroCryptBuilder.DeriveKey()
+    .WithPbkdf2Sha512()
     .WithPassword(passwordBytes)
     .WithSalt(salt)
     .WithIterations(100_000)
-    .WithHashAlgorithm(KeyManagement.HashAlgorithmName.SHA512)
-    .WithKeyLength(32)
-    .Build();
+    .WithOutputLength(32);
+byte[] derived = kdf.DeriveKey();
 ```
 
-## Core Implementation Pattern
+For .NET 10+ hybrid post-quantum workflows, use `HeroCryptBuilder.XWing()` (X25519 + ML-KEM-768 KEM) and `HeroCryptBuilder.HybridPqc()` (X-Wing + AEAD).
 
-Core types are static and assume validated inputs. Use them when you need spans or bespoke parameter tuning.
+## Stateless Operations Pattern
+
+For JOSE/JWT and low-allocation signing hot paths, use `CryptoKeyGenerator`, `CryptoSignatures`, and (.NET 10+) `MLDsaOperations` with `ReadOnlySpan<byte>`:
 
 ```csharp
-Span<byte> output = stackalloc byte[32];
-Argon2Core.Hash(password, salt, iterations, memorySizeKB, parallelism, output.Length, Argon2Type.Argon2id);
+var (pkcs8, spki) = CryptoKeyGenerator.GenerateRsaKeyPair(2048);
+byte[] sig = CryptoSignatures.SignRsa(pkcs8, data, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
+bool valid = CryptoSignatures.VerifyRsa(spki, data, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
 ```
 
 Guidelines:
-- Keep allocations explicit; prefer spans/buffers passed by the caller.
-- Provide `Try*` helpers where a non-throwing path is useful.
+- Prefer `ReadOnlySpan<byte>` inputs to avoid unnecessary copies.
+- Check `Try*` helpers (e.g., `MLDsaOperations.TrySign`) where a non-throwing path is useful.
 
 ## Async/Await
 
@@ -88,10 +88,10 @@ Guidelines:
 - Library code should call `ConfigureAwait(false)` when awaiting.
 
 ```csharp
-public async Task<byte[]> EncryptAsync(byte[] plaintext, byte[] key)
+public async Task<EncryptionResult> EncryptAsync(byte[] plaintext, byte[] key)
 {
     await telemetry.RecordOperationAsync("encrypt").ConfigureAwait(false);
-    return await Task.Run(() => HeroCryptBuilder.Encrypt().WithKey(key).Build(plaintext))
+    return await Task.Run(() => HeroCryptBuilder.Encrypt().WithAesGcm().WithKey(key).Encrypt(plaintext))
         .ConfigureAwait(false);
 }
 ```

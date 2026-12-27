@@ -40,7 +40,7 @@ dotnet add package HeroCrypt
 ```xml
 <!-- Explicitly specify version in .csproj -->
 <ItemGroup>
-  <PackageReference Include="HeroCrypt" Version="1.0.0" />
+  <PackageReference Include="HeroCrypt" Version="1.2.0" />
 </ItemGroup>
 ```
 
@@ -263,12 +263,19 @@ finally
 Span<byte> buffer = stackalloc byte[32];
 ```
 
-3. **Dispose SecureBuffer**:
+3. **Dispose builders and clear sensitive buffers**:
 ```csharp
-using (var buffer = new SecureBuffer(size))
+using HeroCrypt.Security;
+
+byte[] key = new byte[32];
+try
 {
-    // Use buffer
-} // Automatically disposed
+    // Use key...
+}
+finally
+{
+    SecureMemoryOperations.SecureClear(key);
+}
 ```
 
 ## Platform-Specific Issues
@@ -318,8 +325,8 @@ ulimit -l unlimited
 
 **Check**:
 ```csharp
-var capabilities = HardwareAccelerationDetector.DetectCapabilities();
-if (!capabilities.HasNeon)
+// On .NET 8+, inspect runtime intrinsics directly:
+if (!System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
 {
     Console.WriteLine("NEON not available, using portable implementation");
 }
@@ -335,16 +342,14 @@ if (!capabilities.HasNeon)
 
 **Solutions**:
 
-1. **Dispose SecureBuffer**:
+1. **Dispose builders and `IDisposable` crypto objects**:
 ```csharp
 // ❌ Not disposed
-var buffer = new SecureBuffer(size);
-// Memory leaked!
+var builder = HeroCryptBuilder.ChaCha20Poly1305();
+// Sensitive buffers retained until GC finalization!
 
 // ✅ Properly disposed
-using var buffer = new SecureBuffer(size);
-// or
-buffer.Dispose();
+using var builder = HeroCryptBuilder.ChaCha20Poly1305();
 ```
 
 2. **Clear sensitive data**:
@@ -830,23 +835,25 @@ Provide:
 ### Minimal Reproducible Example
 
 ```csharp
-using HeroCrypt.Cryptography.Symmetric;
 using System.Security.Cryptography;
+using System.Text;
+using HeroCrypt;
 
 // Minimal example showing the issue
-var key = new byte[32];
-var nonce = new byte[12];
-RandomNumberGenerator.Fill(key);
-RandomNumberGenerator.Fill(nonce);
-
-var plaintext = "Hello"u8.ToArray();
+byte[] key = RandomNumberGenerator.GetBytes(32);
+byte[] nonce = RandomNumberGenerator.GetBytes(12);
+byte[] plaintext = "Hello"u8.ToArray();
 
 try
 {
-    var ciphertext = ChaCha20Poly1305Cipher.Encrypt(plaintext, key, nonce, null);
-    var decrypted = ChaCha20Poly1305Cipher.Decrypt(ciphertext, key, nonce, null);
+    using var cipher = HeroCryptBuilder.ChaCha20Poly1305()
+        .WithKey(key)
+        .WithNonce(nonce);
 
-    Console.WriteLine($"Success: {System.Text.Encoding.UTF8.GetString(decrypted)}");
+    byte[] ciphertext = cipher.Encrypt(plaintext);
+    byte[] decrypted = cipher.Decrypt(ciphertext);
+
+    Console.WriteLine($"Success: {Encoding.UTF8.GetString(decrypted)}");
 }
 catch (Exception ex)
 {

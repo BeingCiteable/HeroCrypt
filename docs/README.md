@@ -219,13 +219,12 @@ var hash = WeakHash(password);  // Don't do this!
 
 ### Security Levels
 
-| Level | Use Case | Parameters |
-|-------|----------|------------|
-| Low | Testing only | Fast, weak |
-| Medium | Resource-constrained | Balanced |
-| High | Production (recommended) | Strong security |
-| VeryHigh | High-value data | Very strong |
-| Military | Maximum security | Very slow |
+| Level | Use Case | Enforcement |
+|-------|----------|-------------|
+| `SecurityLevel.None` | Testing/legacy only | No algorithm restrictions |
+| `SecurityLevel.Standard` | Production default | Blocks broken algorithms (MD5, SHA-1, DES, RC4); allows modern non-FIPS primitives |
+| `SecurityLevel.Strict` | Hardened defaults | Requires AEAD modes, 256-bit symmetric keys, 3072-bit+ RSA; blocks PKCS#1 v1.5, SHA-224, RIPEMD-160, Bcrypt, Argon2d |
+| `SecurityLevel.Compliance` | FIPS 140-2/140-3 aligned | Allowlist mode (AES, SHA-2/3, RSA, NIST ECDSA, PBKDF2, HKDF) |
 
 ### Text Encoding Formats
 
@@ -264,7 +263,7 @@ docs/
 
 ## Version
 
-This documentation is for **HeroCrypt v1.0.0**.
+This documentation is for **HeroCrypt v1.2.0**.
 
 For older versions, please refer to the documentation in the corresponding git tag.
 

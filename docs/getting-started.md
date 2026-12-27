@@ -21,95 +21,73 @@ dotnet add package HeroCrypt
 
 ### Requirements
 
-- **.NET Standard 2.0+** or **.NET 8.0+**
+- **.NET Standard 2.0**, **.NET Standard 2.1**, **.NET 8.0**, **.NET 9.0**, **.NET 10.0**, or **.NET 11.0**
 - Supported platforms: Windows, Linux, macOS
-- Optional: Hardware acceleration (AVX2, AVX-512, NEON)
+- Optional: .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+ for native ML-KEM, ML-DSA, SLH-DSA, `XWing()`, and `HybridPqc()`
 
 ## Quick Start
 
-### 1. Password Hashing with Argon2
+### 1. Password Hashing with Argon2id
 
 ```csharp
-using HeroCrypt.Cryptography.KeyDerivation;
+using System;
 using System.Security.Cryptography;
+using HeroCrypt;
 
-// Generate a random salt
-var salt = new byte[16];
-RandomNumberGenerator.Fill(salt);
+using var kdf = HeroCryptBuilder.DeriveKey()
+    .WithArgon2id()
+    .WithPassword("MySecurePassword123!")
+    .WithRandomSalt(16)
+    .WithOutputLength(32);
 
-// Hash a password with Argon2id (production-ready)
-var password = "MySecurePassword123!"u8.ToArray();
-var hash = Argon2.Hash(
-    password,
-    salt,
-    iterations: 3,
-    memorySizeKB: 65536,  // 64 MB
-    parallelism: 4,
-    hashLength: 32,
-    type: Argon2Type.Argon2id
-);
-
-// Verify the password
-bool isValid = Argon2.Verify(hash, password);
-Console.WriteLine($"Password valid: {isValid}");
+byte[] salt = kdf.GetSalt();
+byte[] derivedKey = kdf.DeriveKey();
+CryptographicOperations.ZeroMemory(derivedKey);
 ```
 
 ### 2. Authenticated Encryption with ChaCha20-Poly1305
 
 ```csharp
-using HeroCrypt.Cryptography.Symmetric;
 using System.Security.Cryptography;
+using System.Text;
+using HeroCrypt;
 
-// Generate a random key and nonce
-var key = new byte[32];
-var nonce = new byte[12];
-RandomNumberGenerator.Fill(key);
-RandomNumberGenerator.Fill(nonce);
+byte[] key = RandomNumberGenerator.GetBytes(32);
+byte[] nonce = RandomNumberGenerator.GetBytes(12);
+byte[] plaintext = "Sensitive data to encrypt"u8.ToArray();
+byte[] associatedData = "metadata"u8.ToArray();
 
-// Encrypt data
-var plaintext = "Sensitive data to encrypt"u8.ToArray();
-var associatedData = "metadata"u8.ToArray();
+using var cipher = HeroCryptBuilder.ChaCha20Poly1305()
+    .WithKey(key)
+    .WithNonce(nonce)
+    .WithAssociatedData(associatedData);
 
-var ciphertext = ChaCha20Poly1305Cipher.Encrypt(
-    plaintext,
-    key,
-    nonce,
-    associatedData
-);
+byte[] ciphertext = cipher.Encrypt(plaintext);
+byte[] decrypted = cipher.Decrypt(ciphertext);
 
-// Decrypt and verify
-var decrypted = ChaCha20Poly1305Cipher.Decrypt(
-    ciphertext,
-    key,
-    nonce,
-    associatedData
-);
-
-Console.WriteLine($"Decrypted: {System.Text.Encoding.UTF8.GetString(decrypted)}");
+Console.WriteLine($"Decrypted: {Encoding.UTF8.GetString(decrypted)}");
 ```
 
 ### 3. Using the Fluent Builders (no DI required)
 
 ```csharp
-using HeroCrypt;
-using HeroCrypt.Encryption;
 using System.Security.Cryptography;
+using HeroCrypt;
+using HeroCrypt.Operations;
 
-// Encrypt
-var key = RandomNumberGenerator.GetBytes(32);
-var plaintext = "Hello, HeroCrypt!"u8.ToArray();
+byte[] key = RandomNumberGenerator.GetBytes(32);
+byte[] plaintext = "Hello, HeroCrypt!"u8.ToArray();
 
 var encrypted = HeroCryptBuilder.Encrypt()
     .WithAlgorithm(EncryptionAlgorithm.ChaCha20Poly1305)
     .WithKey(key)
-    .Build(plaintext);
+    .Encrypt(plaintext);
 
-// Decrypt
-var decrypted = HeroCryptBuilder.Decrypt()
+byte[] decrypted = HeroCryptBuilder.Decrypt()
     .WithAlgorithm(EncryptionAlgorithm.ChaCha20Poly1305)
     .WithKey(key)
     .WithNonce(encrypted.Nonce)
-    .Build(encrypted.Ciphertext);
+    .Decrypt(encrypted.Ciphertext);
 
 Console.WriteLine($"Round-trip OK: {plaintext.SequenceEqual(decrypted)}");
 ```
@@ -118,13 +96,12 @@ Console.WriteLine($"Round-trip OK: {plaintext.SequenceEqual(decrypted)}");
 
 ### Security Levels
 
-HeroCrypt provides predefined security levels for easy configuration:
+HeroCrypt enforces cryptographic policies via `SecurityPolicy` and `SecurityLevel`:
 
-- **SecurityLevel.Low** - Fast, minimal security (testing only)
-- **SecurityLevel.Medium** - Balanced security and performance
-- **SecurityLevel.High** - Strong security (recommended)
-- **SecurityLevel.VeryHigh** - Maximum security
-- **SecurityLevel.Military** - Extreme security (very slow)
+- **`SecurityLevel.None`** - Disables algorithm restrictions (testing/legacy only)
+- **`SecurityLevel.Standard`** - Default; blocks broken algorithms (MD5, SHA-1, DES, RC4) while allowing modern non-FIPS primitives (ChaCha20, Blake2b, Argon2, Ed25519)
+- **`SecurityLevel.Strict`** - Requires AEAD modes, 256-bit symmetric keys, 3072-bit+ RSA keys; blocks RSA PKCS#1 v1.5, SHA-224, RIPEMD-160, Bcrypt, Argon2d, and deterministic non-SIV nonces
+- **`SecurityLevel.Compliance`** - FIPS 140-2/140-3 aligned allowlist mode (permits AES, SHA-2/3, RSA, NIST ECDSA, PBKDF2, HKDF)
 
 ### Production-Ready Features
 
@@ -134,15 +111,15 @@ Not all features in HeroCrypt are production-ready. Always refer to [PRODUCTION_
 - ✅ Argon2id password hashing
 - ✅ Blake2b hashing
 - ✅ ChaCha20-Poly1305 AEAD
-- ✅ AES-GCM
+- ✅ AES-GCM (.NET 8.0+)
 - ✅ RSA (OAEP, PSS)
-- ✅ ECC (P-256, P-384, P-521)
+- ✅ ECC (P-256, P-384, P-521) & Ed25519
 - ✅ Key derivation (HKDF, PBKDF2, Scrypt)
 - ✅ BIP39 mnemonic codes
 
-**Educational/Reference Only:**
-- 📚 Post-quantum cryptography
-- 📚 Advanced protocols
+**Platform-Dependent / Reference:**
+- 📚 Post-quantum cryptography (`.NET 10+`: ML-KEM, ML-DSA, SLH-DSA, `XWing()`, `HybridPqc()`, `MLDsaOperations`)
+- 📚 Advanced protocols (Noise, OTR, OPAQUE)
 
 **Unavailable:** Ring signatures and zk-SNARKs are not implemented. Their insecure
 prototypes were removed before the first release. Threshold signature operations
@@ -154,29 +131,21 @@ See the [MPC migration guide](migration-guide.md#mpc-security-change-in-v102).
 
 ### Memory Management
 
-HeroCrypt provides secure memory management:
+Clear sensitive buffers with `SecureMemoryOperations.SecureClear` (or `CryptographicOperations.ZeroMemory` on .NET Standard 2.1 / .NET 8+):
 
 ```csharp
-using HeroCrypt.Memory;
+using HeroCrypt.Security;
 
-// Use SecureBuffer for sensitive data
-using var secureBuffer = new SecureBuffer(32);
-
-// Memory is automatically zeroed when disposed
-// Memory is locked to prevent swapping to disk
-```
-
-### Hardware Acceleration
-
-HeroCrypt automatically detects and uses hardware acceleration:
-
-```csharp
-using HeroCrypt.Hardware;
-
-var capabilities = HardwareAccelerationDetector.DetectCapabilities();
-Console.WriteLine($"AVX2: {capabilities.HasAvx2}");
-Console.WriteLine($"AVX-512: {capabilities.HasAvx512}");
-Console.WriteLine($"AES-NI: {capabilities.HasAesNi}");
+byte[] secretKey = new byte[32];
+try
+{
+    SecureRandomNumberGenerator.Fill(secretKey);
+    // Use secretKey...
+}
+finally
+{
+    SecureMemoryOperations.SecureClear(secretKey);
+}
 ```
 
 ## Common Use Cases
@@ -184,92 +153,82 @@ Console.WriteLine($"AES-NI: {capabilities.HasAesNi}");
 ### Secure Password Storage
 
 ```csharp
-using HeroCrypt.Cryptography.KeyDerivation;
+using System.Security.Cryptography;
+using HeroCrypt;
 
-// Registration: Hash the user's password
-var passwordHash = Argon2.Hash(
-    password: userPassword,
-    salt: RandomNumberGenerator.GetBytes(16),
-    iterations: 3,
-    memorySizeKB: 65536,
-    parallelism: 4,
-    hashLength: 32,
-    type: Argon2Type.Argon2id);
+// Registration: Derive verifier and store salt, verifier, and Argon2id parameters
+using var kdf = HeroCryptBuilder.DeriveKey()
+    .WithArgon2id()
+    .WithPassword(userPassword)
+    .WithRandomSalt(16)
+    .WithOutputLength(32);
 
-await SaveToDatabase(userId, passwordHash);
+string saltHex = kdf.GetSaltAsHex();
+byte[] hash = kdf.DeriveKey();
+string hashHex = Convert.ToHexString(hash);
+CryptographicOperations.ZeroMemory(hash);
 
-// Login: Verify the password
-var storedHash = await GetFromDatabase(userId);
-var isValid = Argon2.Verify(storedHash, userPassword);
+// Login: Re-derive with the stored salt and parameters and compare in constant time
+using var verifier = HeroCryptBuilder.DeriveKey()
+    .WithArgon2id()
+    .WithPassword(enteredPassword)
+    .WithSaltFromHex(saltHex)
+    .WithOutputLength(32);
+
+byte[] candidate = verifier.DeriveKey();
+byte[] stored = Convert.FromHexString(hashHex);
+bool isValid = CryptographicOperations.FixedTimeEquals(candidate, stored);
+CryptographicOperations.ZeroMemory(candidate);
+CryptographicOperations.ZeroMemory(stored);
 ```
 
 ### Encrypting User Data
 
 ```csharp
-using HeroCrypt.Cryptography.Symmetric;
+using System.Security.Cryptography;
+using System.Text;
+using HeroCrypt;
 
-// Generate a data encryption key (DEK)
-var dek = new byte[32];
-RandomNumberGenerator.Fill(dek);
+byte[] dek = RandomNumberGenerator.GetBytes(32);
+byte[] userData = Encoding.UTF8.GetBytes(userJson);
+byte[] associatedData = Encoding.UTF8.GetBytes(userId);
 
-// Encrypt user data
-var userData = System.Text.Encoding.UTF8.GetBytes(userJson);
-var nonce = new byte[12];
-RandomNumberGenerator.Fill(nonce);
-
-var encryptedData = ChaCha20Poly1305Cipher.Encrypt(
-    userData,
-    dek,
-    nonce,
-    associatedData: System.Text.Encoding.UTF8.GetBytes(userId)
-);
-
-// Store encryptedData, nonce, and encrypt DEK with master key
+var encryptedData = HeroCryptBuilder.Encrypt()
+    .WithChaCha20Poly1305()
+    .WithKey(dek)
+    .WithAssociatedData(associatedData)
+    .Encrypt(userData);
 ```
 
-### Digital Signatures
+### Digital Signatures (Stateless JOSE/JWT API)
 
 ```csharp
-using HeroCrypt.Cryptography.Asymmetric;
-using System.Security.Cryptography;
+using HeroCrypt.Operations;
 
-// Generate ECC key pair
-using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-var privateKey = ecdsa.ExportECPrivateKey();
-var publicKey = ecdsa.ExportSubjectPublicKeyInfo();
+// Generate a NIST P-256 key pair (DER PKCS#8 private key + SPKI public key)
+var (privateKeyPkcs8, publicKeySpki) = CryptoKeyGenerator.GenerateEcdsaKeyPair(curveSizeBits: 256);
 
-// Sign a message
-var message = "Document to sign"u8.ToArray();
-var signature = EccOperations.Sign(
-    message,
-    privateKey,
-    EccCurve.NistP256
-);
-
-// Verify signature
-bool isValid = EccOperations.Verify(
-    message,
-    signature,
-    publicKey,
-    EccCurve.NistP256
-);
+// Sign and verify (produces/verifies 64-byte IEEE P1363 signature for ES256)
+byte[] message = "Document to sign"u8.ToArray();
+byte[] signature = CryptoSignatures.SignEcdsa(privateKeyPkcs8, message, curveSizeBits: 256);
+bool isValid = CryptoSignatures.VerifyEcdsa(publicKeySpki, message, signature, curveSizeBits: 256);
 ```
 
 ### Key Derivation
 
 ```csharp
-using HeroCrypt.Cryptography.KeyDerivation;
+using System.Security.Cryptography;
+using HeroCrypt;
 
-// Derive a key from a master key
-var masterKey = new byte[32];
-RandomNumberGenerator.Fill(masterKey);
+byte[] masterKey = RandomNumberGenerator.GetBytes(32);
 
-var derivedKey = HkdfCore.DeriveKey(
-    masterKey,
-    keyLength: 32,
-    info: "application-specific-context"u8.ToArray(),
-    salt: null
-);
+using var hkdf = HeroCryptBuilder.Hkdf()
+    .WithInputKeyMaterial(masterKey)
+    .WithInfo("application-specific-context"u8.ToArray())
+    .WithOutputLength(32)
+    .WithHashAlgorithm(HashAlgorithmName.SHA256);
+
+byte[] derivedKey = hkdf.DeriveKey();
 ```
 
 ### Working with Text Formats (Hex, Base64, Base64Url)

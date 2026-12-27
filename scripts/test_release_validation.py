@@ -60,6 +60,19 @@ class PackageValidationTests(unittest.TestCase):
         self.validate()
         self.validate(symbols=True)
 
+    def test_accepts_dotted_semver2_prereleases_and_rejects_malformed(self):
+        for valid_version in ("1.3.0-rc.1", "1.2.0-alpha.1.2", "1.2.0-preview-1.0"):
+            with self.subTest(version=valid_version):
+                files = contents()
+                files["HeroCrypt.nuspec"] = files["HeroCrypt.nuspec"].replace(
+                    b">1.0.0</version>", f">{valid_version}</version>".encode())
+                path = self.write(files, f"HeroCrypt.{valid_version}.nupkg")
+                release.validate_package(path, valid_version, SHA, REPOSITORY, self.root)
+        for bad_version in ("1.3.0-", "1.3.0-rc..1", "1.3.0-.rc", "1.3.0-rc."):
+            with self.subTest(version=bad_version), self.assertRaisesRegex(ValueError, "Invalid version"):
+                path = self.write(contents(), f"HeroCrypt.{bad_version}.nupkg")
+                release.validate_package(path, bad_version, SHA, REPOSITORY, self.root)
+
     def test_rejects_stale_mit_license_expression(self):
         files = contents()
         files["HeroCrypt.nuspec"] = files["HeroCrypt.nuspec"].replace(
@@ -326,7 +339,7 @@ class CiGateTests(unittest.TestCase):
         chosen = self.ci.select_run(self.workflow, [self.run], SHA, self.repository)
         self.assertEqual(chosen["run_attempt"], 2)
         self.ci.validate_jobs(chosen, self.jobs)
-        self.assertEqual(len(self.jobs), 23)
+        self.assertEqual(len(self.jobs), 24)
 
     def test_rc2_job_and_each_critical_step_are_required(self):
         import copy
@@ -392,6 +405,30 @@ class CiGateTests(unittest.TestCase):
             "Build .NET 10 consumer against the exact netstandard2.0 DLL",
             "Cross-check digest, zeroization, and forced-collection regression",
             "Retain raw assembly identity and per-call GC evidence",
+        )
+        self.assertIn(name, self.ci.REQUIRED_JOBS)
+        jobs = [job for job in self.jobs if job["name"] != name]
+        with self.assertRaises(ValueError):
+            self.ci.validate_jobs(self.run, jobs)
+        consumer = dict(self.jobs[0], name=name, steps=[
+            {"name": step, "status": "completed", "conclusion": "success"} for step in steps])
+        self.ci.validate_jobs(self.run, jobs + [consumer])
+        for step in steps:
+            changed = copy.deepcopy(consumer)
+            next(s for s in changed["steps"] if s["name"] == step)["conclusion"] = "failure"
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                self.ci.validate_jobs(self.run, jobs + [changed])
+
+    def test_netstandard21_consumer_job_and_steps_are_required(self):
+        import copy
+        name = "netstandard2.1 consumer (.NET 10 host)"
+        steps = (
+            "Checkout exact source",
+            "Setup .NET SDKs",
+            "Build the netstandard2.1 library with locked dependencies",
+            "Build .NET 10 consumer against the exact netstandard2.1 DLL",
+            "Run netstandard2.1 KDF, JOSE signature, and protocol verification",
+            "Retain netstandard2.1 consumer evidence",
         )
         self.assertIn(name, self.ci.REQUIRED_JOBS)
         jobs = [job for job in self.jobs if job["name"] != name]
@@ -549,8 +586,8 @@ class ExactToolchainTests(unittest.TestCase):
 class RcConsumerEvidenceTests(unittest.TestCase):
     def test_ci_has_exact_nonpublishing_rc_consumer_job(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-        self.assertIn("  rc2-consumer:", workflow)
-        job = workflow.split("  rc2-consumer:", 1)[1].split("  dependency-review:", 1)[0]
+        self.assertIn("  net11-consumer:", workflow)
+        job = workflow.split("  net11-consumer:", 1)[1].split("  dependency-review:", 1)[0]
         for required in ("needs: package-validation", "ubuntu-latest", "11.0.100",
                          "11.0.0", "validated-release-packages-ubuntu-latest",
                          "--verify-execution", "--aot --rid linux-x64", "actions/setup-dotnet@v6"):
@@ -560,8 +597,8 @@ class RcConsumerEvidenceTests(unittest.TestCase):
 
     def test_windows_rc2_consumes_same_run_package_without_aot_or_publication(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-        self.assertIn("  rc2-windows-consumer:", workflow)
-        job = workflow.split("  rc2-windows-consumer:", 1)[1].split("  dependency-review:", 1)[0]
+        self.assertIn("  net11-windows-consumer:", workflow)
+        job = workflow.split("  net11-windows-consumer:", 1)[1].split("  dependency-review:", 1)[0]
         for required in ("windows-latest", "needs: package-validation", "validated-release-packages-windows-latest",
                          "11.0.100", "11.0.0", "--verify-execution",
                          "--sha256", "--commit", "GITHUB_SHA", "win-x64", "actions/setup-dotnet@v6"):
@@ -627,8 +664,8 @@ class FullRuntimeQualificationTests(unittest.TestCase):
         name = ".NET 11 GA full suite (linux-x64 runtime)"
         self.assertIn(name, release_ci.REQUIRED_JOBS)
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-        self.assertIn("  rc2-full-suite:", workflow)
-        job = workflow.split("  rc2-full-suite:", 1)[1].split("  dependency-review:", 1)[0]
+        self.assertIn("  net11-full-suite:", workflow)
+        job = workflow.split("  net11-full-suite:", 1)[1].split("  dependency-review:", 1)[0]
         for required in ("--locked-mode", "--framework net10.0", "rc_full_tests.py",
                          "11.0.100", "11.0.0"):
             self.assertIn(required, job)

@@ -165,7 +165,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
-      RELEASE_VERSION: 1.0.0-ci
+      RELEASE_VERSION: 1.2.0-ci
     steps:
     - name: Checkout code
       uses: actions/checkout@v7
@@ -215,7 +215,7 @@ jobs:
         if-no-files-found: error
         retention-days: 14
 
-  rc2-consumer:
+  net11-consumer:
     name: .NET 11 GA consumer (linux-x64 JIT and NativeAOT)
     needs: package-validation
     runs-on: ubuntu-latest
@@ -223,7 +223,7 @@ jobs:
     env:
       RC_SDK: 11.0.100
       RC_RUNTIME: 11.0.0
-      RELEASE_VERSION: 1.0.0-ci
+      RELEASE_VERSION: 1.2.0-ci
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -235,7 +235,7 @@ jobs:
       uses: actions/download-artifact@v8
       with:
         name: validated-release-packages-ubuntu-latest
-        path: ${{ runner.temp }}/rc2-packages
+        path: ${{ runner.temp }}/net11-packages
     - name: Setup exact .NET 11 GA SDK
       uses: actions/setup-dotnet@v6
       with:
@@ -243,17 +243,17 @@ jobs:
     - name: Verify exact source and package identity
       shell: bash
       run: |
-        mkdir -p "$RUNNER_TEMP/rc2-evidence"
+        mkdir -p "$RUNNER_TEMP/net11-evidence"
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-        python scripts/release_validation.py validate "$RUNNER_TEMP/rc2-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/rc2-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+        python scripts/release_validation.py validate "$RUNNER_TEMP/net11-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/net11-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
         python - <<'PY'
         import hashlib, json, os, platform, subprocess
         from pathlib import Path
-        package = Path(os.environ["RUNNER_TEMP"]) / "rc2-packages" / ("HeroCrypt." + os.environ["RELEASE_VERSION"] + ".nupkg")
+        package = Path(os.environ["RUNNER_TEMP"]) / "net11-packages" / ("HeroCrypt." + os.environ["RELEASE_VERSION"] + ".nupkg")
         digest = hashlib.sha256(package.read_bytes()).hexdigest()
         record = {key: os.environ.get(key) for key in ("GITHUB_SHA", "GITHUB_REF", "GITHUB_EVENT_NAME", "PR_HEAD_SHA", "PR_BASE_SHA", "RC_SDK", "RC_RUNTIME", "RELEASE_VERSION", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
         record.update(package_id="HeroCrypt", package_sha256=digest, tree=subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(), os=platform.platform(), rid="linux-x64", scope=".NET 11 GA Linux x64 consumer only; not all-OS or WASM; no publication")
-        (Path(os.environ["RUNNER_TEMP"]) / "rc2-evidence/identity.json").write_text(json.dumps(record, indent=2))
+        (Path(os.environ["RUNNER_TEMP"]) / "net11-evidence/identity.json").write_text(json.dumps(record, indent=2))
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             stream.write("PACKAGE_SHA256=" + digest + "\n")
         print(json.dumps(record, indent=2))
@@ -263,21 +263,21 @@ jobs:
       run: |
         set -euo pipefail
         dotnet_path="$(realpath "$(command -v dotnet)")"
-        (cd "$RUNNER_TEMP" && "$dotnet_path" --info) | tee "$RUNNER_TEMP/rc2-evidence/toolchain.log"
-        common=("$RUNNER_TEMP/rc2-packages" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --sha256 "$PACKAGE_SHA256" --framework net11.0 --dotnet "$dotnet_path" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --verify-execution)
-        python scripts/release_smoke.py "${common[@]}" 2>&1 | tee "$RUNNER_TEMP/rc2-evidence/jit.log"
-        python scripts/release_smoke.py "${common[@]}" --aot --rid linux-x64 2>&1 | tee "$RUNNER_TEMP/rc2-evidence/aot.log"
+        (cd "$RUNNER_TEMP" && "$dotnet_path" --info) | tee "$RUNNER_TEMP/net11-evidence/toolchain.log"
+        common=("$RUNNER_TEMP/net11-packages" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --sha256 "$PACKAGE_SHA256" --framework net11.0 --dotnet "$dotnet_path" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --verify-execution)
+        python scripts/release_smoke.py "${common[@]}" 2>&1 | tee "$RUNNER_TEMP/net11-evidence/jit.log"
+        python scripts/release_smoke.py "${common[@]}" --aot --rid linux-x64 2>&1 | tee "$RUNNER_TEMP/net11-evidence/aot.log"
         git diff --exit-code
     - name: Retain .NET 11 GA consumer evidence
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: rc2-consumer-evidence-linux-x64
-        path: ${{ runner.temp }}/rc2-evidence/
+        name: net11-consumer-evidence-linux-x64
+        path: ${{ runner.temp }}/net11-evidence/
         if-no-files-found: warn
         retention-days: 14
 
-  rc2-windows-consumer:
+  net11-windows-consumer:
     name: .NET 11 GA consumer (win-x64 managed JIT)
     needs: package-validation
     runs-on: windows-latest
@@ -285,7 +285,7 @@ jobs:
     env:
       RC_SDK: 11.0.100
       RC_RUNTIME: 11.0.0
-      RELEASE_VERSION: 1.0.0-ci
+      RELEASE_VERSION: 1.2.0-ci
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -297,7 +297,7 @@ jobs:
       uses: actions/download-artifact@v8
       with:
         name: validated-release-packages-windows-latest
-        path: ${{ runner.temp }}/windows-rc2-packages
+        path: ${{ runner.temp }}/windows-net11-packages
     - name: Setup exact .NET 11 GA SDK
       uses: actions/setup-dotnet@v6
       with:
@@ -305,17 +305,17 @@ jobs:
     - name: Verify exact source and package identity
       shell: bash
       run: |
-        mkdir -p "$RUNNER_TEMP/windows-rc2-evidence"
+        mkdir -p "$RUNNER_TEMP/windows-net11-evidence"
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-        python scripts/release_validation.py validate "$RUNNER_TEMP/windows-rc2-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/windows-rc2-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+        python scripts/release_validation.py validate "$RUNNER_TEMP/windows-net11-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/windows-net11-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
         python - <<'PY'
         import hashlib, json, os, platform, subprocess
         from pathlib import Path
-        package = Path(os.environ["RUNNER_TEMP"]) / "windows-rc2-packages" / ("HeroCrypt." + os.environ["RELEASE_VERSION"] + ".nupkg")
+        package = Path(os.environ["RUNNER_TEMP"]) / "windows-net11-packages" / ("HeroCrypt." + os.environ["RELEASE_VERSION"] + ".nupkg")
         digest = hashlib.sha256(package.read_bytes()).hexdigest()
         record = {key: os.environ.get(key) for key in ("GITHUB_SHA", "GITHUB_REF", "GITHUB_EVENT_NAME", "PR_HEAD_SHA", "PR_BASE_SHA", "RC_SDK", "RC_RUNTIME", "RELEASE_VERSION", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
         record.update(package_id="HeroCrypt", package_sha256=digest, tree=subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(), os=platform.platform(), rid="win-x64", scope=".NET 11 GA Windows x64 managed JIT consumer only; not all-OS or WASM; no publication")
-        (Path(os.environ["RUNNER_TEMP"]) / "windows-rc2-evidence/identity.json").write_text(json.dumps(record, indent=2))
+        (Path(os.environ["RUNNER_TEMP"]) / "windows-net11-evidence/identity.json").write_text(json.dumps(record, indent=2))
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             stream.write("PACKAGE_SHA256=" + digest + "\n")
         print(json.dumps(record, indent=2))
@@ -329,18 +329,18 @@ jobs:
         root = Path(os.environ["RUNNER_TEMP"])
         dotnet = str(Path(shutil.which("dotnet")).resolve())
         info = subprocess.check_output([dotnet, "--info"], cwd=root, text=True)
-        (root / "windows-rc2-evidence/toolchain.log").write_text(info)
+        (root / "windows-net11-evidence/toolchain.log").write_text(info)
         print(info, flush=True)
         if not re.search(r"(?m)^\s*RID:\s*win-x64\s*$", info):
             raise SystemExit("Expected Windows x64 SDK host RID")
-        command = [sys.executable, "scripts/release_smoke.py", str(root / "windows-rc2-packages"),
+        command = [sys.executable, "scripts/release_smoke.py", str(root / "windows-net11-packages"),
                    "--version", os.environ["RELEASE_VERSION"], "--commit", os.environ["GITHUB_SHA"],
                    "--sha256", os.environ["PACKAGE_SHA256"], "--framework", "net11.0", "--dotnet", dotnet,
                    "--sdk-version", os.environ["RC_SDK"], "--runtime-version", os.environ["RC_RUNTIME"],
                    "--verify-execution"]
-        with (root / "windows-rc2-evidence/jit.log").open("w") as log:
+        with (root / "windows-net11-evidence/jit.log").open("w") as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
-        print((root / "windows-rc2-evidence/jit.log").read_text(), flush=True)
+        print((root / "windows-net11-evidence/jit.log").read_text(), flush=True)
         if result.returncode:
             raise SystemExit(result.returncode)
         PYTHON
@@ -349,12 +349,12 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: rc2-consumer-evidence-win-x64
-        path: ${{ runner.temp }}/windows-rc2-evidence/
+        name: net11-consumer-evidence-win-x64
+        path: ${{ runner.temp }}/windows-net11-evidence/
         if-no-files-found: warn
         retention-days: 14
 
-  rc2-full-suite:
+  net11-full-suite:
     name: .NET 11 GA full suite (linux-x64 runtime)
     needs: setup
     runs-on: ubuntu-latest
@@ -383,18 +383,18 @@ jobs:
     - name: Execute complete suite on exact .NET 11 GA runtime
       shell: bash
       run: |
-        python scripts/rc_full_tests.py --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/rc2-full-suite"
+        python scripts/rc_full_tests.py --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/net11-full-suite"
         git diff --exit-code
     - name: Retain full .NET 11 GA suite evidence
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: rc2-full-suite-linux-x64
-        path: ${{ runner.temp }}/rc2-full-suite/
+        name: net11-full-suite-linux-x64
+        path: ${{ runner.temp }}/net11-full-suite/
         if-no-files-found: warn
         retention-days: 14
 
-  rc2-compiler:
+  net11-compiler:
     name: .NET 11 GA compiler (linux-x64 original TFMs)
     needs: setup
     runs-on: ubuntu-latest
@@ -418,14 +418,14 @@ jobs:
     - name: Compile original TFMs and execute complete suite
       shell: bash
       run: |
-        python scripts/rc_compile_tests.py --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/rc2-compiler"
+        python scripts/rc_compile_tests.py --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/net11-compiler"
         git diff --exit-code
     - name: Retain .NET 11 GA compiler evidence
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: rc2-compiler-linux-x64
-        path: ${{ runner.temp }}/rc2-compiler/
+        name: net11-compiler-linux-x64
+        path: ${{ runner.temp }}/net11-compiler/
         if-no-files-found: warn
         retention-days: 14
 
@@ -491,5 +491,45 @@ jobs:
         with:
           name: netstandard-clear-consumer-evidence
           path: ${{ runner.temp }}/netstandard-clear-consumer.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  netstandard21-consumer:
+    name: netstandard2.1 consumer (.NET 10 host)
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET SDKs
+        uses: ./.github/actions/setup-dotnet-sdks
+        with:
+          dotnet-version: ${{ needs.setup.outputs.versions }}
+
+      - name: Build the netstandard2.1 library with locked dependencies
+        run: |
+          dotnet restore src/HeroCrypt/HeroCrypt.csproj --locked-mode
+          dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --framework netstandard2.1 --no-restore -p:GeneratePackageOnBuild=false /p:TreatWarningsAsErrors=true
+
+      - name: Build .NET 10 consumer against the exact netstandard2.1 DLL
+        run: |
+          dotnet restore tests/HeroCrypt.Netstandard21Consumer/HeroCrypt.Netstandard21Consumer.csproj
+          dotnet build tests/HeroCrypt.Netstandard21Consumer/HeroCrypt.Netstandard21Consumer.csproj --configuration Release --no-restore
+
+      - name: Run netstandard2.1 KDF, JOSE signature, and protocol verification
+        shell: bash
+        run: |
+          dotnet run --project tests/HeroCrypt.Netstandard21Consumer/HeroCrypt.Netstandard21Consumer.csproj --configuration Release --no-build --no-restore | tee "$RUNNER_TEMP/netstandard21-consumer.json"
+          git diff --exit-code
+
+      - name: Retain netstandard2.1 consumer evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: netstandard21-consumer-evidence
+          path: ${{ runner.temp }}/netstandard21-consumer.json
           if-no-files-found: warn
           retention-days: 30
