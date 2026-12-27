@@ -167,10 +167,53 @@ dotnet add package HeroCrypt
 
 ## 🚀 Quick Start
 
-HeroCrypt provides three levels of API access:
-1. **Primitives** - Direct access to algorithms: `HeroCryptBuilder.ChaCha20Poly1305()`
-2. **Operations** - Algorithm-agnostic facades: `HeroCryptBuilder.Encrypt().WithChaCha20Poly1305()`
-3. **Protocols** - Complex constructions: `HeroCryptBuilder.HdWallet()` for supported BIP32/BIP39 operations; OpenPGP message/packet APIs are separate from these fluent factories
+With a single `using HeroCrypt;`, the unified `Crypto` root facade exposes both **zero-allocation `Span`/`Try*` one-liners** and **fluent builders** (while remaining 100% backwards-compatible with `HeroCryptBuilder` and `HeroCrypt.Operations.*`):
+
+### Unified `Crypto` Facade (Recommended)
+
+```csharp
+using HeroCrypt;
+
+// 1. Zero-allocation AEAD encryption & hashing (0 B/op on .NET 8+)
+Span<byte> key = stackalloc byte[32];
+Span<byte> nonce = stackalloc byte[12];
+Crypto.FillRandom(key);
+Crypto.FillRandom(nonce);
+
+ReadOnlySpan<byte> plaintext = "Hello, HeroCrypt!"u8;
+Span<byte> ciphertext = stackalloc byte[plaintext.Length];
+Span<byte> tag = stackalloc byte[16];
+Span<byte> decrypted = stackalloc byte[plaintext.Length];
+
+Crypto.TryEncryptChaCha20Poly1305(ciphertext, tag, plaintext, key, nonce);
+bool ok = Crypto.TryDecryptChaCha20Poly1305(decrypted, ciphertext, tag, key, nonce);
+
+Span<byte> sha256 = stackalloc byte[32];
+Crypto.TryHashSha256(plaintext, sha256, out _);
+
+Span<byte> blake2b = stackalloc byte[32];
+Crypto.TryHashBlake2b(plaintext, blake2b, out _, outputLength: 32);
+
+// 2. Stateless signatures, keys & JWK
+var (edSeed, edPublic) = Crypto.GenerateEd25519KeyPair();
+Span<byte> sig = stackalloc byte[64];
+Crypto.TrySignEd25519(edSeed, plaintext, sig, out _);
+bool valid = Crypto.VerifyEd25519(edPublic, plaintext, sig);
+string jwk = Crypto.ExportEd25519PublicKeyJwk(edPublic, kid: "key-1", alg: "EdDSA");
+
+// 3. Fluent builders & secure memory
+using var kdf = Crypto.Argon2()
+    .WithPassword("mySecurePassword")
+    .WithRandomSalt()
+    .WithInteractivePreset();
+byte[] derivedKey = kdf.DeriveKey();
+Crypto.ClearMemory(derivedKey);
+```
+
+HeroCrypt also continues to support its three layered API entry points (`HeroCryptBuilder` and `HeroCrypt.Operations.*`):
+1. **Primitives** - Direct access to algorithms: `HeroCryptBuilder.ChaCha20Poly1305()` / `Crypto.ChaCha20Poly1305()`
+2. **Operations** - Algorithm-agnostic facades: `HeroCryptBuilder.Encrypt().WithChaCha20Poly1305()` / `Crypto.Encrypt().WithChaCha20Poly1305()`
+3. **Protocols** - Complex constructions: `HeroCryptBuilder.HdWallet()` / `Crypto.HdWallet()` for supported BIP32/BIP39 operations; OpenPGP message/packet APIs are separate from these fluent factories
 
 ### Encryption with ChaCha20-Poly1305
 

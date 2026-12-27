@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Ed25519;
+using HeroCrypt.Primitives.MLDsa;
 using HeroCrypt.Security;
 #if NET10_0_OR_GREATER
 #if !NET11_0_OR_GREATER
@@ -1637,11 +1638,26 @@ public static class JwkCodec
             return key.ExportMLDsaPublicKey();
         }
 #endif
-        _ = seed;
-        _ = level;
-        throw new CryptographicException(
-            "ML-DSA PKCS#8 private key does not embed a public key and native ML-DSA is unavailable on this runtime. " +
-            "Use ExportMlDsaPrivateKeyJwk(publicKey, privateKey, level) to export an AKP private JWK on this platform.");
+        var parameters = level switch
+        {
+            MLDsaSecurityLevel.MLDsa44 => ManagedMLDsa.Parameters.MLDsa44,
+            MLDsaSecurityLevel.MLDsa65 => ManagedMLDsa.Parameters.MLDsa65,
+            MLDsaSecurityLevel.MLDsa87 => ManagedMLDsa.Parameters.MLDsa87,
+            _ => throw new ArgumentOutOfRangeException(nameof(level), level, "Unknown ML-DSA security level.")
+        };
+
+        var publicKey = new byte[parameters.PublicKeySize];
+        var rentedSecretKey = ArrayPool<byte>.Shared.Rent(parameters.PrivateKeySize);
+        try
+        {
+            ManagedMLDsa.KeyGenInternal(parameters, seed, publicKey, rentedSecretKey.AsSpan(0, parameters.PrivateKeySize));
+            return publicKey;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(rentedSecretKey.AsSpan(0, parameters.PrivateKeySize));
+            ArrayPool<byte>.Shared.Return(rentedSecretKey);
+        }
     }
 
     private static void InspectSpkiAlgorithm(ReadOnlySpan<byte> spki, out string algOid, out string? curveOid)
