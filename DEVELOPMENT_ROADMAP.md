@@ -2,12 +2,14 @@
 
 This document outlines the planned development direction for HeroCrypt, including upcoming features, improvements, and long-term goals.
 
-## Current Status: v1.0.0
+## Current Status: v1.2.0
 
-HeroCrypt v1.0.0 provides a comprehensive cryptographic library with:
+HeroCrypt v1.2.0 provides a comprehensive cryptographic library with:
 - Production-ready core algorithms (Argon2, Blake2b, ChaCha20-Poly1305, AES-GCM, etc.)
 - Multi-framework support (.NET Standard 2.0/2.1, .NET 8/9/10/11)
-- Post-quantum cryptography support (.NET 10+)
+- Stateless JOSE/JWT-ready signature and key-generation APIs (`CryptoSignatures`, `CryptoKeyGenerator`, `MLDsaOperations`)
+- Post-quantum and hybrid PQC support (.NET 10+: ML-KEM, ML-DSA, SLH-DSA, `XWing()`, `HybridPqc()`)
+- Enforced security policy levels (`SecurityLevel.None`, `Standard`, `Strict`, `Compliance`)
 - Fluent builder APIs for ease of use
 - Extensive documentation and examples
 
@@ -32,9 +34,11 @@ HeroCrypt v1.0.0 provides a comprehensive cryptographic library with:
 **Status:** In Progress
 
 - [x] ML-KEM (FIPS 203) - Key encapsulation
-- [x] ML-DSA (FIPS 204) - Digital signatures
+- [x] ML-DSA (FIPS 204) - Digital signatures (`MLDsaOperations`)
 - [x] SLH-DSA (FIPS 205) - Hash-based signatures
-- [ ] Hybrid classical/PQC encryption schemes
+- [x] Hybrid classical/PQC encryption schemes (`HeroCryptBuilder.XWing()`, `HeroCryptBuilder.HybridPqc()`)
+- [x] Stateless binary JOSE/JWT signature APIs (`CryptoSignatures`, `CryptoKeyGenerator`)
+- [x] Strict and Compliance policy enforcement (`SecurityLevel.Strict`, `SecurityLevel.Compliance`)
 - [ ] PQC key exchange protocols
 - [ ] TLS 1.3 integration improvements
 
@@ -77,7 +81,7 @@ HeroCrypt v1.0.0 provides a comprehensive cryptographic library with:
 
 | Feature | Description | Status |
 |---------|-------------|--------|
-| Hybrid PQC Encryption | Combine classical + PQC for defense in depth | Planning |
+| Hybrid PQC Encryption | Combine classical + PQC for defense in depth (`XWing()`, `HybridPqc()`) | Implemented (v1.2.0, .NET 10+) |
 | Key Rotation API | Automated key lifecycle management | Design |
 | Streaming Encryption | Large file encryption with minimal memory | Design |
 | Batch Operations | High-throughput bulk cryptography | In Progress |
@@ -261,7 +265,8 @@ Priority support and feature requests available for sponsors. Contact us for ent
 | Version | Release Date | Major Features |
 |---------|--------------|----------------|
 | v1.0.0 | 2025 | Initial release, core cryptography |
-| v1.1.0 | Planned | Performance improvements, hybrid PQC |
+| v1.1.0 | 2026 | Performance improvements, Double Ratchet, X3DH, release qualification |
+| v1.2.0 | 2026 | 6-TFM support (`netstandard2.1`, `net11.0`), `CryptoSignatures`, `CryptoKeyGenerator`, `MLDsaOperations`, `XWing()`, `HybridPqc()`, `SecurityLevel.Strict`/`Compliance` |
 | v2.0.0 | Planned | API refinements, .NET 12 support |
 
 ## Feedback

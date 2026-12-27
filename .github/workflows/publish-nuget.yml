@@ -43,7 +43,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main || { echo "Publish must run from main"; exit 1; }
           if [ "${{ github.event_name }}" == "workflow_run" ]; then
             # Bind this publish to the release workflow that completed.
-            if [[ ! "$COMPLETED_RELEASE_TITLE" =~ ^Create\ Release\ v([0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?)$ ]]; then
+            if [[ ! "$COMPLETED_RELEASE_TITLE" =~ ^Create\ Release\ v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)$ ]]; then
               echo "Error: Could not identify the completed release version"
               exit 1
             fi
@@ -57,7 +57,7 @@ jobs:
             exit 1
           fi
 
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$ ]] || [ "$TAG" != "v$VERSION" ]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || [ "$TAG" != "v$VERSION" ]; then
             echo "Error: Invalid release version or tag"
             exit 1
           fi
@@ -134,7 +134,7 @@ jobs:
       - name: Validate version format
         run: |
           VERSION="$RELEASE_VERSION"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$ ]]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "Error: Invalid version format: $VERSION"
             echo "Expected format: X.Y.Z or X.Y.Z-prerelease"
             exit 1

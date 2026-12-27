@@ -32,7 +32,7 @@ def validate_package(path, version, commit, repository, source_root):
     path, source_root = Path(path), Path(source_root)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Expected a full lowercase source commit SHA")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+)?", version):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
         raise ValueError("Invalid version")
     symbols = path.suffix == ".snupkg"
     if path.name != f"HeroCrypt.{version}.{'snupkg' if symbols else 'nupkg'}":

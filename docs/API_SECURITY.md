@@ -121,26 +121,41 @@ var badNonce = BitConverter.GetBytes(counter++); // Could repeat after restart!
 **DO: Use OAEP padding and appropriate key sizes**
 
 ```csharp
-using HeroCrypt.Cryptography.RSA;
+using System.Security.Cryptography;
+using HeroCrypt;
+using HeroCrypt.Operations;
+using HeroCrypt.Primitives.Rsa;
 
-// Generate a strong key pair
-var keyPair = RsaCore.GenerateKeyPair(3072); // 3072 bits minimum recommended
+// Generate a strong RSA key pair (DER PKCS#8 + SPKI)
+var (pkcs8Private, spkiPublic) = CryptoKeyGenerator.GenerateRsaKeyPair(3072); // 3072 bits minimum recommended (required by SecurityLevel.Strict)
 
-// Encrypt with OAEP padding
-var encrypted = RsaCore.Encrypt(
+// Sign with PSS padding
+byte[] signature = CryptoSignatures.SignRsa(
+    pkcs8Private,
     data,
-    keyPair.PublicKey,
-    RsaPaddingMode.Oaep,          // Use OAEP, not PKCS#1 v1.5
-    HashAlgorithmName.SHA256
+    HashAlgorithmName.SHA256,
+    RSASignaturePadding.Pss
 );
 
-// Decrypt
-var decrypted = RsaCore.Decrypt(
-    encrypted,
-    keyPair.PrivateKey,
-    RsaPaddingMode.Oaep,
-    HashAlgorithmName.SHA256
+// Verify
+bool isValid = CryptoSignatures.VerifyRsa(
+    spkiPublic,
+    data,
+    signature,
+    HashAlgorithmName.SHA256,
+    RSASignaturePadding.Pss
 );
+
+// Or use the RSA builder with OAEP encryption
+using var rsa = HeroCryptBuilder.Rsa()
+    .WithKeySize(RsaKeySize.Rsa3072);
+var keyPair = rsa.GenerateKeyPair();
+byte[] encrypted = rsa
+    .WithPublicKey(keyPair.PublicKey)
+    .WithPaddingMode(RsaPaddingMode.Oaep)
+    .WithHashAlgorithm(HashAlgorithmName.SHA256)
+    .WithData(data)
+    .Encrypt();
 ```
 
 **DON'T: Use weak key sizes or PKCS#1 v1.5 for new applications**
@@ -163,14 +178,14 @@ var vulnerable = RsaCore.Encrypt(
 **DO: Verify signatures before trusting data**
 
 ```csharp
-using HeroCrypt.Cryptography.Ed25519;
+using HeroCrypt.Operations;
 
-// Sign data
-var keyPair = Ed25519Core.GenerateKeyPair();
-var signature = Ed25519Core.Sign(message, keyPair.PrivateKey);
+// Sign data (accepts 32-byte seed, 64-byte expanded key, or RFC 8410 DER PKCS#8)
+var (privateKey, publicKey) = CryptoKeyGenerator.GenerateEd25519KeyPair();
+byte[] signature = CryptoSignatures.SignEd25519(privateKey, message);
 
-// Always verify before processing
-bool isValid = Ed25519Core.Verify(message, signature, keyPair.PublicKey);
+// Always verify before processing (accepts 32-byte raw key or RFC 8410 DER SPKI)
+bool isValid = CryptoSignatures.VerifyEd25519(publicKey, message, signature);
 
 if (!isValid)
 {

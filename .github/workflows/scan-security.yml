@@ -62,7 +62,7 @@ jobs:
       - name: Restore and audit dependencies
         run: |
           set -o pipefail
-          dotnet restore -p:NuGetAuditMode=all -p:NuGetAuditLevel=low -warnaserror:NU1901,NU1902,NU1903,NU1904 2>&1 | tee audit-${{ matrix.framework }}.log
+          dotnet restore --locked-mode -p:NuGetAuditMode=all -p:NuGetAuditLevel=low -warnaserror:NU1901,NU1902,NU1903,NU1904 2>&1 | tee audit-${{ matrix.framework }}.log
           dotnet package list --vulnerable --include-transitive --format json --no-restore >> audit-${{ matrix.framework }}.log
 
       - name: Upload audit results
@@ -130,7 +130,7 @@ jobs:
           dotnet-version: '6.0.x'
 
       - name: Restore dependencies (all frameworks, locked mode)
-        run: dotnet restore
+        run: dotnet restore --locked-mode
 
       - name: Build main project only
         run: dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --framework ${{ matrix.framework }}
@@ -186,7 +186,7 @@ jobs:
 
           echo "### Scan Details" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **NuGet Audit**: Scans for vulnerable NuGet packages across .NET 8.0, 9.0, and 10.0" >> $GITHUB_STEP_SUMMARY
+          echo "- **NuGet Audit**: Scans for vulnerable NuGet packages across .NET 8.0, 9.0, 10.0, and 11.0" >> $GITHUB_STEP_SUMMARY
           echo "- **npm Audit**: Scans locked video dependencies and checks TypeScript" >> $GITHUB_STEP_SUMMARY
           echo "- **Microsoft Security DevOps**: Runs BinSkim (binary analysis) and CredScan (credential scanning)" >> $GITHUB_STEP_SUMMARY
           echo "- **CodeQL**: Automated code scanning via GitHub default setup" >> $GITHUB_STEP_SUMMARY

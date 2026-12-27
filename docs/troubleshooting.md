@@ -40,7 +40,7 @@ dotnet add package HeroCrypt
 ```xml
 <!-- Explicitly specify version in .csproj -->
 <ItemGroup>
-  <PackageReference Include="HeroCrypt" Version="1.0.0" />
+  <PackageReference Include="HeroCrypt" Version="1.2.0" />
 </ItemGroup>
 ```
 
@@ -830,23 +830,25 @@ Provide:
 ### Minimal Reproducible Example
 
 ```csharp
-using HeroCrypt.Cryptography.Symmetric;
 using System.Security.Cryptography;
+using System.Text;
+using HeroCrypt;
 
 // Minimal example showing the issue
-var key = new byte[32];
-var nonce = new byte[12];
-RandomNumberGenerator.Fill(key);
-RandomNumberGenerator.Fill(nonce);
-
-var plaintext = "Hello"u8.ToArray();
+byte[] key = RandomNumberGenerator.GetBytes(32);
+byte[] nonce = RandomNumberGenerator.GetBytes(12);
+byte[] plaintext = "Hello"u8.ToArray();
 
 try
 {
-    var ciphertext = ChaCha20Poly1305Cipher.Encrypt(plaintext, key, nonce, null);
-    var decrypted = ChaCha20Poly1305Cipher.Decrypt(ciphertext, key, nonce, null);
+    using var cipher = HeroCryptBuilder.ChaCha20Poly1305()
+        .WithKey(key)
+        .WithNonce(nonce);
 
-    Console.WriteLine($"Success: {System.Text.Encoding.UTF8.GetString(decrypted)}");
+    byte[] ciphertext = cipher.Encrypt(plaintext);
+    byte[] decrypted = cipher.Decrypt(ciphertext);
+
+    Console.WriteLine($"Success: {Encoding.UTF8.GetString(decrypted)}");
 }
 catch (Exception ex)
 {

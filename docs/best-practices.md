@@ -220,23 +220,24 @@ await keyVault.SetSecretAsync("master-key", Convert.ToBase64String(masterKey));
 
 ```csharp
 // ✅ GOOD: Derive keys from master key
-using HeroCrypt.Cryptography.KeyDerivation;
+using System.Security.Cryptography;
+using HeroCrypt;
 
 var masterKey = await GetMasterKeyFromSecureStorage();
 
-var encryptionKey = HkdfCore.DeriveKey(
-    masterKey,
-    keyLength: 32,
-    info: "encryption-key-v1"u8.ToArray(),
-    salt: null
-);
+using var encHkdf = HeroCryptBuilder.Hkdf()
+    .WithInputKeyMaterial(masterKey)
+    .WithInfo("encryption-key-v1"u8.ToArray())
+    .WithOutputLength(32)
+    .WithHashAlgorithm(HashAlgorithmName.SHA256);
+byte[] encryptionKey = encHkdf.DeriveKey();
 
-var authenticationKey = HkdfCore.DeriveKey(
-    masterKey,
-    keyLength: 32,
-    info: "authentication-key-v1"u8.ToArray(),
-    salt: null
-);
+using var authHkdf = HeroCryptBuilder.Hkdf()
+    .WithInputKeyMaterial(masterKey)
+    .WithInfo("authentication-key-v1"u8.ToArray())
+    .WithOutputLength(32)
+    .WithHashAlgorithm(HashAlgorithmName.SHA256);
+byte[] authenticationKey = authHkdf.DeriveKey();
 ```
 
 ### Key Rotation

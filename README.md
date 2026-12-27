@@ -3,7 +3,7 @@
 [![NuGet Version](https://img.shields.io/nuget/v/HeroCrypt.svg)](https://www.nuget.org/packages/HeroCrypt/)
 [![Build Status](https://github.com/KoalaFacts/HeroCrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/KoalaFacts/HeroCrypt/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
-[![.NET](https://img.shields.io/badge/.NET%20Standard-2.0-purple)](https://dotnet.microsoft.com/download)
+[![.NET](https://img.shields.io/badge/.NET%20Standard-2.0%20|%202.1-purple)](https://dotnet.microsoft.com/download)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20|%209.0%20|%2010.0%20|%2011.0-purple)](https://dotnet.microsoft.com/download)
 
 A cryptographic library for .NET with standards-based primitives, OpenPGP support and multi-framework APIs. Supported production profiles and limitations are documented below.
@@ -122,6 +122,7 @@ The library targets the following frameworks. Target compatibility does not mean
 | Framework | Version | Status | Notes |
 |-----------|---------|--------|-------|
 | .NET Standard | 2.0 | Library target | AES-GCM operations unsupported; post-quantum primitives excluded; consumer/runtime compatibility requires validation |
+| .NET Standard | 2.1 | Library target | Uses `Span<T>` stream/hash/RNG APIs and `CryptographicOperations.ZeroMemory`; AES-GCM unsupported; post-quantum primitives excluded |
 | .NET | 8.0 | Library and test target | Runtime/provider limits apply; Microsoft support ended 2026-11-10 |
 | .NET | 9.0 | Library and test target | Runtime/provider limits apply; Microsoft support ended 2026-11-10 |
 | .NET | 10.0 | Library and test target | Native post-quantum APIs require platform support |
@@ -265,7 +266,7 @@ var plaintext = HybridEncryptionBuilder.DecryptToString(envelope, keyPair.Privat
 ```
 
 This custom RSA-OAEP-SHA256 + AEAD envelope requires RSA keys of at least 2048 bits.
-It is distinct from OpenPGP (`HeroCryptBuilder.Pgp()`) and HPKE. Encryption does not
+It is distinct from OpenPGP packet APIs (`HeroCrypt.Primitives.OpenPgp`) and HPKE. Encryption does not
 authenticate a sender or prevent replay. Check associated data against your expected
 application context; `IsText` is an unauthenticated hint. See the
 [hybrid encryption security model](SECURITY.md#hybrid-encryption-security-model).
@@ -383,11 +384,40 @@ var plaintext = HeroCryptBuilder.Decrypt()
 
 > **Tip:** Use `Base64Url` for URLs, APIs, and JWTs. Use `Hex` for logs and debugging. See [API Patterns](docs/api-patterns.md#text-encoding-conventions) for full details.
 
+### Stateless Signature & Key Generation APIs (v1.2.0)
+
+For high-throughput JOSE/JWT and SD-JWT hot paths across all 6 target frameworks, HeroCrypt provides lock-free, `ReadOnlySpan<byte>` static helpers in `HeroCrypt.Operations`:
+
+- **`CryptoKeyGenerator`** — generates HMAC keys (`GenerateHmacKey`), DER PKCS#8/SPKI RSA (`GenerateRsaKeyPair`) and NIST ECDSA (`GenerateEcdsaKeyPair`) key pairs, and raw RFC 8032 Ed25519 key pairs (`GenerateEd25519KeyPair`).
+- **`CryptoSignatures`** — stateless `ComputeHmacSha256/384/512`, `VerifyHmacSha256/384/512`, `SignRsa`/`VerifyRsa` (`RS256/384/512`, `PS256/384/512`), `SignEcdsa`/`VerifyEcdsa` (`ES256/384/512` accepting PKCS#8 or SEC1 DER private keys and emitting IEEE P1363 signatures), and `SignEd25519`/`VerifyEd25519` (accepting 32-byte seeds, 64-byte expanded keys, and RFC 8410 DER PKCS#8/SPKI).
+
+```csharp
+using System.Security.Cryptography;
+using HeroCrypt.Operations;
+
+var (pkcs8Private, spkiPublic) = CryptoKeyGenerator.GenerateEcdsaKeyPair(256);
+byte[] sig = CryptoSignatures.SignEcdsa(pkcs8Private, data, curveSizeBits: 256);
+bool valid = CryptoSignatures.VerifyEcdsa(spkiPublic, data, sig, curveSizeBits: 256);
+```
+
+### Security Policy Levels
+
+Configure runtime enforcement using `SecurityPolicy` and `SecurityLevel`:
+
+- `SecurityLevel.None` — disables algorithm restrictions (testing/legacy only)
+- `SecurityLevel.Standard` — default; blocks broken algorithms (MD5, SHA-1, DES, RC4) while allowing modern non-FIPS primitives (ChaCha20, Blake2b, Argon2, Ed25519)
+- `SecurityLevel.Strict` — requires AEAD modes, 256-bit symmetric keys, 3072-bit+ RSA keys, blocks RSA PKCS#1 v1.5, RIPEMD-160, SHA-224, Bcrypt, Argon2d, and deterministic non-SIV nonces
+- `SecurityLevel.Compliance` — FIPS 140-2/140-3 aligned allowlist mode (permits AES, SHA-2/3, RSA, NIST ECDSA, PBKDF2, HKDF; blocks ChaCha20, Blake2b, Argon2, Ed25519, X25519, Secp256k1)
+
 ### Post-Quantum Cryptography (.NET 10+)
 
-The .NET 10 source exposes `HeroCryptBuilder.MLKem()` and `HeroCryptBuilder.MLDsa()` when a compatible provider is available. Configure `WithSecurityLevel(...)` and the appropriate key pair, public key or data before invoking the parameterless `Encapsulate()` or `Sign()` methods. Earlier examples using `MlKem()` / `MlDsa()`, `WithParameterSet(...)`, and positional sign/encapsulation arguments did not match these APIs and were removed.
+The .NET 10+ targets expose `HeroCryptBuilder.MLKem()`, `HeroCryptBuilder.MLDsa()`, `HeroCryptBuilder.XWing()`, and `HeroCryptBuilder.HybridPqc()`, plus the stateless `MLDsaOperations` helper (`IsSupported`, `GenerateKeyPair`, `Sign`, `TrySign`, `Verify`) when a compatible platform provider is available:
 
-A published-package PQC example still requires an actual consumer compilation before it is labelled runnable; repository CI does not prove that separate package-consumer example.
+- **`HeroCryptBuilder.XWing()`** — hybrid X25519 + ML-KEM-768 KEM (`draft-connolly-cfrg-xwing-kem`)
+- **`HeroCryptBuilder.HybridPqc()`** — hybrid classical + post-quantum authenticated encryption pairing X-Wing with AES-256-GCM, ChaCha20-Poly1305, or XChaCha20-Poly1305
+- **`MLDsaOperations`** — binary-oriented ML-DSA-44/65/87 signing and verification
+
+Earlier examples using `MlKem()` / `MlDsa()`, `WithParameterSet(...)`, and positional sign/encapsulation arguments did not match these APIs and were removed. A published-package PQC example still requires an actual consumer compilation before it is labelled runnable; repository CI does not prove that separate package-consumer example.
 
 ## 🏗️ Architecture
 
@@ -462,10 +492,11 @@ dotnet build --configuration Release --no-restore --framework net10.0
 dotnet test --project tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj --configuration Release --no-build --framework net10.0 --no-restore
 ```
 
-For `net8.0`, `net9.0` or `net11.0`, replace `net10.0` in both the build and test commands with the desired target. To compile the library's .NET Standard target (there is no .NET Standard test runtime):
+For `net8.0`, `net9.0` or `net11.0`, replace `net10.0` in both the build and test commands with the desired target. To compile the library's .NET Standard targets (there is no .NET Standard test runtime):
 
 ```bash
 dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --framework netstandard2.0
+dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --framework netstandard2.1
 ```
 
 The test matrix runs `net8.0`, `net9.0`, `net10.0`, and `net11.0`. Passing tests does not establish independent security certification or support for every platform-dependent feature.
