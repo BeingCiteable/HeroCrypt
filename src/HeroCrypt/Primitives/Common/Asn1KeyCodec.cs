@@ -1,6 +1,6 @@
-using System.Buffers;
 using System.Formats.Asn1;
 using System.Security.Cryptography;
+using HeroCrypt.Operations;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.Common;
@@ -40,6 +40,41 @@ internal static class Asn1KeyCodec
     private static readonly Asn1Tag Pkcs8AttributesTag = new(TagClass.ContextSpecific, 0, isConstructed: true);
     private static readonly Asn1Tag EcParametersTag = new(TagClass.ContextSpecific, 0, isConstructed: true);
     private static readonly Asn1Tag EcPublicKeyTag = new(TagClass.ContextSpecific, 1, isConstructed: true);
+
+    // Pre-encoded DER OID value bytes (without 0x06 tag and length) for zero-allocation SequenceEqual comparisons.
+    private static ReadOnlySpan<byte> RsaEncryptionOidContent => [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+    private static ReadOnlySpan<byte> EcPublicKeyOidContent => [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+    private static ReadOnlySpan<byte> NistP256OidContent => [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
+    private static ReadOnlySpan<byte> NistP384OidContent => [0x2B, 0x81, 0x04, 0x00, 0x22];
+    private static ReadOnlySpan<byte> NistP521OidContent => [0x2B, 0x81, 0x04, 0x00, 0x23];
+
+    // Canonical RFC 5280 DER SPKI prefixes up to and including the uncompressed point marker 0x04.
+    private static ReadOnlySpan<byte> EcdsaP256SpkiPrefix =>
+    [
+        0x30, 0x59,
+        0x30, 0x13,
+        0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+        0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07,
+        0x03, 0x42, 0x00, 0x04
+    ];
+
+    private static ReadOnlySpan<byte> EcdsaP384SpkiPrefix =>
+    [
+        0x30, 0x76,
+        0x30, 0x10,
+        0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+        0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x22,
+        0x03, 0x62, 0x00, 0x04
+    ];
+
+    private static ReadOnlySpan<byte> EcdsaP521SpkiPrefix =>
+    [
+        0x30, 0x81, 0x9B,
+        0x30, 0x10,
+        0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+        0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x23,
+        0x03, 0x81, 0x86, 0x00, 0x04
+    ];
 
     /// <summary>
     /// Gets the canonical NIST named curve OID for the given curve size in bits.
@@ -140,25 +175,11 @@ internal static class Asn1KeyCodec
     }
 
     /// <summary>
-    /// Validates an RSA RFC 5280 SubjectPublicKeyInfo DER buffer without allocating key parameter arrays.
+    /// Validates an RSA RFC 5280 SubjectPublicKeyInfo DER buffer without allocating heap objects or key parameter arrays.
     /// </summary>
     public static void ValidateRsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki)
     {
-        if (spki.IsEmpty)
-        {
-            throw new CryptographicException("RSA SubjectPublicKeyInfo cannot be empty.");
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(spki.Length);
-        try
-        {
-            spki.CopyTo(rented);
-            ParseRsaSubjectPublicKeyInfoCore(rented.AsMemory(0, spki.Length), extractParameters: false);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        _ = ParseRsaSubjectPublicKeyInfoCore(spki, extractParameters: false);
     }
 
     /// <summary>
@@ -166,44 +187,15 @@ internal static class Asn1KeyCodec
     /// </summary>
     public static RSAParameters DecodeRsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki)
     {
-        if (spki.IsEmpty)
-        {
-            throw new CryptographicException("RSA SubjectPublicKeyInfo cannot be empty.");
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(spki.Length);
-        try
-        {
-            spki.CopyTo(rented);
-            return ParseRsaSubjectPublicKeyInfoCore(rented.AsMemory(0, spki.Length), extractParameters: true);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        return ParseRsaSubjectPublicKeyInfoCore(spki, extractParameters: true);
     }
 
     /// <summary>
-    /// Validates an RSA RFC 5208 PKCS#8 PrivateKeyInfo DER buffer without returning key parameter arrays.
+    /// Validates an RSA RFC 5208 PKCS#8 PrivateKeyInfo DER buffer without allocating heap objects or key parameter arrays.
     /// </summary>
     public static void ValidateRsaPkcs8PrivateKey(ReadOnlySpan<byte> pkcs8)
     {
-        if (pkcs8.IsEmpty)
-        {
-            throw new CryptographicException("RSA PKCS#8 private key cannot be empty.");
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(pkcs8.Length);
-        try
-        {
-            pkcs8.CopyTo(rented);
-            ParseRsaPkcs8PrivateKeyCore(rented.AsMemory(0, pkcs8.Length), extractParameters: false);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(rented.AsSpan(0, pkcs8.Length));
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        _ = ParseRsaPkcs8PrivateKeyCore(pkcs8, extractParameters: false);
     }
 
     /// <summary>
@@ -211,22 +203,7 @@ internal static class Asn1KeyCodec
     /// </summary>
     public static RSAParameters DecodeRsaPkcs8PrivateKey(ReadOnlySpan<byte> pkcs8)
     {
-        if (pkcs8.IsEmpty)
-        {
-            throw new CryptographicException("RSA PKCS#8 private key cannot be empty.");
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(pkcs8.Length);
-        try
-        {
-            pkcs8.CopyTo(rented);
-            return ParseRsaPkcs8PrivateKeyCore(rented.AsMemory(0, pkcs8.Length), extractParameters: true);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(rented.AsSpan(0, pkcs8.Length));
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        return ParseRsaPkcs8PrivateKeyCore(pkcs8, extractParameters: true);
     }
 
     /// <summary>
@@ -247,7 +224,8 @@ internal static class Asn1KeyCodec
         var bitLength = GetUnsignedBitLength(parameters.Modulus);
         if (bitLength < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.WeakKeySize,
                 $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
         }
 
@@ -290,7 +268,8 @@ internal static class Asn1KeyCodec
         var bitLength = GetUnsignedBitLength(parameters.Modulus);
         if (bitLength < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.WeakKeySize,
                 $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
         }
 
@@ -339,33 +318,22 @@ internal static class Asn1KeyCodec
     }
 
     /// <summary>
-    /// Validates an ECDSA RFC 5280 SubjectPublicKeyInfo DER buffer for the specified NIST curve.
+    /// Validates an ECDSA RFC 5280 SubjectPublicKeyInfo DER buffer for the specified NIST curve without heap allocations.
     /// </summary>
     public static void ValidateEcdsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki, int expectedCurveSizeBits)
     {
-        var expectedCurveOid = GetExpectedCurveOid(expectedCurveSizeBits);
-        var coordLen = GetCurveCoordinateLength(expectedCurveSizeBits);
+        _ = ValidateAndExtractEcdsaSpkiPoint(spki, expectedCurveSizeBits, out _);
+    }
 
-        if (spki.IsEmpty)
-        {
-            throw new CryptographicException("ECDSA SubjectPublicKeyInfo cannot be empty.");
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(spki.Length);
-        try
-        {
-            spki.CopyTo(rented);
-            ParseEcdsaSubjectPublicKeyInfoCore(
-                rented.AsMemory(0, spki.Length),
-                expectedCurveSizeBits,
-                expectedCurveOid,
-                coordLen,
-                extractParameters: false);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+    /// <summary>
+    /// Strictly parses an ECDSA RFC 5280 SubjectPublicKeyInfo DER buffer and extracts its fixed-length big-endian (X, Y) coordinates.
+    /// </summary>
+    public static (byte[] X, byte[] Y) ExtractEcdsaPublicKeyCoordinates(ReadOnlySpan<byte> spki, int expectedCurveSizeBits)
+    {
+        var pointSpan = ValidateAndExtractEcdsaSpkiPoint(spki, expectedCurveSizeBits, out var coordLen);
+        return (
+            pointSpan.Slice(1, coordLen).ToArray(),
+            pointSpan.Slice(1 + coordLen, coordLen).ToArray());
     }
 
     /// <summary>
@@ -373,62 +341,25 @@ internal static class Asn1KeyCodec
     /// </summary>
     public static ECParameters DecodeEcdsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki, int expectedCurveSizeBits)
     {
-        var expectedCurveOid = GetExpectedCurveOid(expectedCurveSizeBits);
-        var coordLen = GetCurveCoordinateLength(expectedCurveSizeBits);
-
-        if (spki.IsEmpty)
+        var pointSpan = ValidateAndExtractEcdsaSpkiPoint(spki, expectedCurveSizeBits, out var coordLen);
+        return new ECParameters
         {
-            throw new CryptographicException("ECDSA SubjectPublicKeyInfo cannot be empty.");
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(spki.Length);
-        try
-        {
-            spki.CopyTo(rented);
-            return ParseEcdsaSubjectPublicKeyInfoCore(
-                rented.AsMemory(0, spki.Length),
-                expectedCurveSizeBits,
-                expectedCurveOid,
-                coordLen,
-                extractParameters: true);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+            Curve = EccCurveSelector.GetECCurve(expectedCurveSizeBits),
+            Q = new ECPoint
+            {
+                X = pointSpan.Slice(1, coordLen).ToArray(),
+                Y = pointSpan.Slice(1 + coordLen, coordLen).ToArray()
+            }
+        };
     }
 
     /// <summary>
-    /// Strictly validates an ECDSA private key (PKCS#8 or SEC1) for the expected NIST curve and reports its format.
+    /// Strictly validates an ECDSA private key (PKCS#8 or SEC1) for the expected NIST curve and reports its format without heap allocations.
     /// </summary>
     public static EcPrivateKeyFormat InspectEcdsaPrivateKey(ReadOnlySpan<byte> privateKey, int expectedCurveSizeBits)
     {
-        var expectedCurveOid = GetExpectedCurveOid(expectedCurveSizeBits);
-        var coordLen = GetCurveCoordinateLength(expectedCurveSizeBits);
-
-        if (privateKey.IsEmpty)
-        {
-            throw new CryptographicException("ECDSA private key cannot be empty.");
-        }
-
-        var rented = ArrayPool<byte>.Shared.Rent(privateKey.Length);
-        try
-        {
-            privateKey.CopyTo(rented);
-            ParseEcdsaPrivateKeyCore(
-                rented.AsMemory(0, privateKey.Length),
-                expectedCurveSizeBits,
-                expectedCurveOid,
-                coordLen,
-                extractParameters: false,
-                out var format);
-            return format;
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(rented.AsSpan(0, privateKey.Length));
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        _ = ParseEcdsaPrivateKeyCore(privateKey, expectedCurveSizeBits, extractParameters: false, out var format);
+        return format;
     }
 
     /// <summary>
@@ -436,31 +367,36 @@ internal static class Asn1KeyCodec
     /// </summary>
     public static ECParameters DecodeEcdsaPrivateKey(ReadOnlySpan<byte> privateKey, int expectedCurveSizeBits)
     {
-        var expectedCurveOid = GetExpectedCurveOid(expectedCurveSizeBits);
-        var coordLen = GetCurveCoordinateLength(expectedCurveSizeBits);
+        return ParseEcdsaPrivateKeyCore(privateKey, expectedCurveSizeBits, extractParameters: true, out _);
+    }
 
-        if (privateKey.IsEmpty)
+    /// <summary>
+    /// Encodes fixed-length big-endian ECDSA (X, Y) coordinates into canonical RFC 5280 SubjectPublicKeyInfo DER format.
+    /// </summary>
+    public static byte[] EncodeEcdsaSubjectPublicKeyInfo(ReadOnlySpan<byte> x, ReadOnlySpan<byte> y, int curveSizeBits)
+    {
+        var coordLen = GetCurveCoordinateLength(curveSizeBits);
+        var prefix = GetEcdsaSpkiPrefix(curveSizeBits);
+
+        if (x.Length != coordLen)
         {
-            throw new CryptographicException("ECDSA private key cannot be empty.");
+            throw new ArgumentException(
+                $"ECDSA X coordinate must be exactly {coordLen} bytes for P-{curveSizeBits}, got {x.Length} bytes.",
+                nameof(x));
         }
 
-        var rented = ArrayPool<byte>.Shared.Rent(privateKey.Length);
-        try
+        if (y.Length != coordLen)
         {
-            privateKey.CopyTo(rented);
-            return ParseEcdsaPrivateKeyCore(
-                rented.AsMemory(0, privateKey.Length),
-                expectedCurveSizeBits,
-                expectedCurveOid,
-                coordLen,
-                extractParameters: true,
-                out _);
+            throw new ArgumentException(
+                $"ECDSA Y coordinate must be exactly {coordLen} bytes for P-{curveSizeBits}, got {y.Length} bytes.",
+                nameof(y));
         }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(rented.AsSpan(0, privateKey.Length));
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+
+        var spki = new byte[prefix.Length + (2 * coordLen)];
+        prefix.CopyTo(spki);
+        x.CopyTo(spki.AsSpan(prefix.Length, coordLen));
+        y.CopyTo(spki.AsSpan(prefix.Length + coordLen, coordLen));
+        return spki;
     }
 
     /// <summary>
@@ -468,29 +404,25 @@ internal static class Asn1KeyCodec
     /// </summary>
     public static byte[] EncodeEcdsaSubjectPublicKeyInfo(ECParameters parameters, int curveSizeBits)
     {
-        var curveOid = GetExpectedCurveOid(curveSizeBits);
         var coordLen = GetCurveCoordinateLength(curveSizeBits);
+        var prefix = GetEcdsaSpkiPrefix(curveSizeBits);
 
         if (parameters.Q.X is null || parameters.Q.Y is null)
         {
             throw new ArgumentException("ECDSA public key point coordinates X and Y are required.", nameof(parameters));
         }
 
-        var point = EncodeUncompressedPoint(parameters.Q.X, parameters.Q.Y, coordLen);
-
-        var writer = new AsnWriter(AsnEncodingRules.DER);
-        using (writer.PushSequence())
+        if (parameters.Q.X.Length == 0 || parameters.Q.X.Length > coordLen ||
+            parameters.Q.Y.Length == 0 || parameters.Q.Y.Length > coordLen)
         {
-            using (writer.PushSequence())
-            {
-                writer.WriteObjectIdentifier(EcPublicKeyOid);
-                writer.WriteObjectIdentifier(curveOid);
-            }
-
-            writer.WriteBitString(point, unusedBitCount: 0);
+            throw new ArgumentException($"ECDSA point coordinates must be at most {coordLen} bytes.", nameof(parameters));
         }
 
-        return writer.Encode();
+        var spki = new byte[prefix.Length + (2 * coordLen)];
+        prefix.CopyTo(spki);
+        CopyLeftPadded(parameters.Q.X, spki.AsSpan(prefix.Length, coordLen));
+        CopyLeftPadded(parameters.Q.Y, spki.AsSpan(prefix.Length + coordLen, coordLen));
+        return spki;
     }
 
     /// <summary>
@@ -603,54 +535,113 @@ internal static class Asn1KeyCodec
         }
     }
 
-    private static RSAParameters ParseRsaSubjectPublicKeyInfoCore(ReadOnlyMemory<byte> spki, bool extractParameters)
+    private static ReadOnlySpan<byte> GetExpectedCurveOidContent(int curveSizeBits) => curveSizeBits switch
     {
+        256 => NistP256OidContent,
+        384 => NistP384OidContent,
+        521 => NistP521OidContent,
+        _ => throw new ArgumentException(
+            $"Unsupported NIST curve size: {curveSizeBits}. Supported sizes are 256, 384, and 521 bits.",
+            nameof(curveSizeBits))
+    };
+
+    private static ReadOnlySpan<byte> GetEcdsaSpkiPrefix(int curveSizeBits) => curveSizeBits switch
+    {
+        256 => EcdsaP256SpkiPrefix,
+        384 => EcdsaP384SpkiPrefix,
+        521 => EcdsaP521SpkiPrefix,
+        _ => throw new ArgumentException(
+            $"Unsupported NIST curve size: {curveSizeBits}. Supported sizes are 256, 384, and 521 bits.",
+            nameof(curveSizeBits))
+    };
+
+    private static RSAParameters ParseRsaSubjectPublicKeyInfoCore(ReadOnlySpan<byte> spki, bool extractParameters)
+    {
+        if (spki.IsEmpty)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "RSA SubjectPublicKeyInfo cannot be empty.");
+        }
+
         try
         {
-            var reader = new AsnReader(spki, AsnEncodingRules.DER);
-            var seqReader = reader.ReadSequence();
-            if (reader.HasData)
+            var seq = ReadSequenceContent(spki, out var outer);
+            if (!outer.IsEmpty)
             {
-                throw new CryptographicException("RSA SubjectPublicKeyInfo contains trailing bytes.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSA SubjectPublicKeyInfo contains trailing bytes.");
             }
 
-            var algReader = seqReader.ReadSequence();
-            var algOid = algReader.ReadObjectIdentifier();
-            if (!string.Equals(algOid, RsaEncryptionOid, StringComparison.Ordinal))
+            var alg = ReadSequenceContent(seq, out seq);
+            var algOid = ReadOidContent(alg, out alg, "RSA AlgorithmIdentifier must start with an algorithm OID.");
+            if (!algOid.SequenceEqual(RsaEncryptionOidContent))
             {
-                throw new CryptographicException($"Expected RSA algorithm OID '{RsaEncryptionOid}', got '{algOid}'.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"Expected RSA algorithm OID '{RsaEncryptionOid}'.");
             }
 
-            if (!algReader.HasData)
+            if (alg.IsEmpty)
             {
-                throw new CryptographicException("RSA AlgorithmIdentifier is missing mandatory NULL parameter.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA AlgorithmIdentifier is missing mandatory NULL parameter.");
             }
 
-            algReader.ReadNull();
-            algReader.ThrowIfNotEmpty();
-
-            if (!seqReader.TryReadPrimitiveBitString(out var unusedBitCount, out var pubKeyBits))
+            AsnDecoder.ReadNull(alg, AsnEncodingRules.DER, out var nullConsumed);
+            alg = alg.Slice(nullConsumed);
+            if (!alg.IsEmpty)
             {
-                throw new CryptographicException("RSA SubjectPublicKeyInfo BIT STRING must be primitive DER.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA AlgorithmIdentifier contains unexpected extra parameters.");
+            }
+
+            if (!AsnDecoder.TryReadPrimitiveBitString(
+                    seq,
+                    AsnEncodingRules.DER,
+                    out var unusedBitCount,
+                    out var pubKeyBits,
+                    out var bitStringConsumed))
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA SubjectPublicKeyInfo BIT STRING must be primitive DER.");
             }
 
             if (unusedBitCount != 0)
             {
-                throw new CryptographicException($"RSA SubjectPublicKeyInfo BIT STRING must have 0 unused bits, got {unusedBitCount}.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"RSA SubjectPublicKeyInfo BIT STRING must have 0 unused bits, got {unusedBitCount}.");
             }
 
-            seqReader.ThrowIfNotEmpty();
-
-            var innerReader = new AsnReader(pubKeyBits, AsnEncodingRules.DER);
-            var rsaPubReader = innerReader.ReadSequence();
-            if (innerReader.HasData)
+            seq = seq.Slice(bitStringConsumed);
+            if (!seq.IsEmpty)
             {
-                throw new CryptographicException("RSAPublicKey contains trailing bytes.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSA SubjectPublicKeyInfo SEQUENCE contains trailing bytes.");
             }
 
-            var modulusSpan = ReadPositiveUnsignedInteger(rsaPubReader, "modulus");
-            var exponentSpan = ReadPositiveUnsignedInteger(rsaPubReader, "publicExponent");
-            rsaPubReader.ThrowIfNotEmpty();
+            var rsaPub = ReadSequenceContent(pubKeyBits, out var inner);
+            if (!inner.IsEmpty)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSAPublicKey contains trailing bytes.");
+            }
+
+            var modulusSpan = ReadPositiveUnsignedInteger(rsaPub, out rsaPub, "modulus");
+            var exponentSpan = ReadPositiveUnsignedInteger(rsaPub, out rsaPub, "publicExponent");
+            if (!rsaPub.IsEmpty)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSAPublicKey SEQUENCE contains trailing bytes.");
+            }
 
             ValidateRsaModulusBitLength(modulusSpan);
 
@@ -667,12 +658,22 @@ internal static class Asn1KeyCodec
         }
         catch (AsnContentException ex)
         {
-            throw new CryptographicException("Invalid RSA SubjectPublicKeyInfo ASN.1 DER encoding.", ex);
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid RSA SubjectPublicKeyInfo ASN.1 DER encoding.",
+                ex);
         }
     }
 
-    private static RSAParameters ParseRsaPkcs8PrivateKeyCore(ReadOnlyMemory<byte> pkcs8, bool extractParameters)
+    private static RSAParameters ParseRsaPkcs8PrivateKeyCore(ReadOnlySpan<byte> pkcs8, bool extractParameters)
     {
+        if (pkcs8.IsEmpty)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "RSA PKCS#8 private key cannot be empty.");
+        }
+
         byte[]? d = null;
         byte[]? p = null;
         byte[]? q = null;
@@ -682,66 +683,101 @@ internal static class Asn1KeyCodec
 
         try
         {
-            var reader = new AsnReader(pkcs8, AsnEncodingRules.DER);
-            var seqReader = reader.ReadSequence();
-            if (reader.HasData)
+            var seq = ReadSequenceContent(pkcs8, out var outer);
+            if (!outer.IsEmpty)
             {
-                throw new CryptographicException("RSA PKCS#8 PrivateKeyInfo contains trailing bytes.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSA PKCS#8 PrivateKeyInfo contains trailing bytes.");
             }
 
-            if (!seqReader.TryReadInt32(out var version) || version != 0)
+            if (!AsnDecoder.TryReadInt32(seq, AsnEncodingRules.DER, out var version, out var verConsumed) || version != 0)
             {
-                throw new CryptographicException("RSA PKCS#8 PrivateKeyInfo version must be 0.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA PKCS#8 PrivateKeyInfo version must be 0.");
             }
 
-            var algReader = seqReader.ReadSequence();
-            var algOid = algReader.ReadObjectIdentifier();
-            if (!string.Equals(algOid, RsaEncryptionOid, StringComparison.Ordinal))
+            seq = seq.Slice(verConsumed);
+
+            var alg = ReadSequenceContent(seq, out seq);
+            var algOid = ReadOidContent(alg, out alg, "RSA AlgorithmIdentifier must start with an algorithm OID.");
+            if (!algOid.SequenceEqual(RsaEncryptionOidContent))
             {
-                throw new CryptographicException($"Expected RSA algorithm OID '{RsaEncryptionOid}', got '{algOid}'.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"Expected RSA algorithm OID '{RsaEncryptionOid}'.");
             }
 
-            if (!algReader.HasData)
+            if (alg.IsEmpty)
             {
-                throw new CryptographicException("RSA AlgorithmIdentifier is missing mandatory NULL parameter.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA AlgorithmIdentifier is missing mandatory NULL parameter.");
             }
 
-            algReader.ReadNull();
-            algReader.ThrowIfNotEmpty();
-
-            if (!seqReader.TryReadPrimitiveOctetString(out var keyOctets))
+            AsnDecoder.ReadNull(alg, AsnEncodingRules.DER, out var nullConsumed);
+            alg = alg.Slice(nullConsumed);
+            if (!alg.IsEmpty)
             {
-                throw new CryptographicException("RSA PKCS#8 privateKey OCTET STRING must be primitive DER.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA AlgorithmIdentifier contains unexpected extra parameters.");
             }
 
-            if (seqReader.HasData && seqReader.PeekTag() == Pkcs8AttributesTag)
+            if (!AsnDecoder.TryReadPrimitiveOctetString(seq, AsnEncodingRules.DER, out var keyOctets, out var octConsumed))
             {
-                _ = seqReader.ReadSetOf(Pkcs8AttributesTag);
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA PKCS#8 privateKey OCTET STRING must be primitive DER.");
             }
 
-            seqReader.ThrowIfNotEmpty();
+            seq = seq.Slice(octConsumed);
 
-            var innerReader = new AsnReader(keyOctets, AsnEncodingRules.DER);
-            var rsaReader = innerReader.ReadSequence();
-            if (innerReader.HasData)
+            if (!seq.IsEmpty && Asn1Tag.TryDecode(seq, out var nextTag, out _) && nextTag == Pkcs8AttributesTag)
             {
-                throw new CryptographicException("RSAPrivateKey contains trailing bytes.");
+                AsnDecoder.ReadSetOf(seq, AsnEncodingRules.DER, out _, out _, out var attrsConsumed, expectedTag: Pkcs8AttributesTag);
+                seq = seq.Slice(attrsConsumed);
             }
 
-            if (!rsaReader.TryReadInt32(out var rsaVersion) || rsaVersion != 0)
+            if (!seq.IsEmpty)
             {
-                throw new CryptographicException("PKCS#1 RSAPrivateKey version must be 0.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSA PKCS#8 PrivateKeyInfo SEQUENCE contains trailing bytes.");
             }
 
-            var modulusSpan = ReadPositiveUnsignedInteger(rsaReader, "modulus");
-            var exponentSpan = ReadPositiveUnsignedInteger(rsaReader, "publicExponent");
-            var dSpan = ReadPositiveUnsignedInteger(rsaReader, "privateExponent");
-            var pSpan = ReadPositiveUnsignedInteger(rsaReader, "prime1");
-            var qSpan = ReadPositiveUnsignedInteger(rsaReader, "prime2");
-            var dpSpan = ReadPositiveUnsignedInteger(rsaReader, "exponent1");
-            var dqSpan = ReadPositiveUnsignedInteger(rsaReader, "exponent2");
-            var inverseQSpan = ReadPositiveUnsignedInteger(rsaReader, "coefficient");
-            rsaReader.ThrowIfNotEmpty();
+            var rsa = ReadSequenceContent(keyOctets, out var inner);
+            if (!inner.IsEmpty)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSAPrivateKey contains trailing bytes.");
+            }
+
+            if (!AsnDecoder.TryReadInt32(rsa, AsnEncodingRules.DER, out var rsaVersion, out var rsaVerConsumed) || rsaVersion != 0)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "PKCS#1 RSAPrivateKey version must be 0.");
+            }
+
+            rsa = rsa.Slice(rsaVerConsumed);
+
+            var modulusSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "modulus");
+            var exponentSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "publicExponent");
+            var dSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "privateExponent");
+            var pSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "prime1");
+            var qSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "prime2");
+            var dpSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "exponent1");
+            var dqSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "exponent2");
+            var inverseQSpan = ReadPositiveUnsignedInteger(rsa, out rsa, "coefficient");
+            if (!rsa.IsEmpty)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSAPrivateKey SEQUENCE contains trailing bytes.");
+            }
 
             ValidateRsaModulusBitLength(modulusSpan);
 
@@ -750,13 +786,17 @@ internal static class Asn1KeyCodec
 
             if (dSpan.Length > modLen)
             {
-                throw new CryptographicException("RSA private exponent exceeds modulus length.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA private exponent exceeds modulus length.");
             }
 
             if (pSpan.Length > halfLen || qSpan.Length > halfLen ||
                 dpSpan.Length > halfLen || dqSpan.Length > halfLen || inverseQSpan.Length > halfLen)
             {
-                throw new CryptographicException("RSA CRT parameter exceeds half modulus length.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "RSA CRT parameter exceeds half modulus length.");
             }
 
             if (!extractParameters)
@@ -786,7 +826,10 @@ internal static class Asn1KeyCodec
         catch (AsnContentException ex)
         {
             ClearBuffers(d, p, q, dp, dq, inverseQ);
-            throw new CryptographicException("Invalid RSA PKCS#8 PrivateKeyInfo ASN.1 DER encoding.", ex);
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid RSA PKCS#8 PrivateKeyInfo ASN.1 DER encoding.",
+                ex);
         }
         catch
         {
@@ -795,252 +838,388 @@ internal static class Asn1KeyCodec
         }
     }
 
-    private static ECParameters ParseEcdsaSubjectPublicKeyInfoCore(
-        ReadOnlyMemory<byte> spki,
+    private static ReadOnlySpan<byte> ValidateAndExtractEcdsaSpkiPoint(
+        ReadOnlySpan<byte> spki,
         int expectedCurveSizeBits,
-        string expectedCurveOid,
-        int coordLen,
-        bool extractParameters)
+        out int coordLen)
     {
+        var expectedCurveOidContent = GetExpectedCurveOidContent(expectedCurveSizeBits);
+        coordLen = GetCurveCoordinateLength(expectedCurveSizeBits);
+
+        if (spki.IsEmpty)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "ECDSA SubjectPublicKeyInfo cannot be empty.");
+        }
+
         try
         {
-            var reader = new AsnReader(spki, AsnEncodingRules.DER);
-            var seqReader = reader.ReadSequence();
-            if (reader.HasData)
+            var seq = ReadSequenceContent(spki, out var outer);
+            if (!outer.IsEmpty)
             {
-                throw new CryptographicException("ECDSA SubjectPublicKeyInfo contains trailing bytes.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "ECDSA SubjectPublicKeyInfo contains trailing bytes.");
             }
 
-            var algReader = seqReader.ReadSequence();
-            var algOid = algReader.ReadObjectIdentifier();
-            if (!string.Equals(algOid, EcPublicKeyOid, StringComparison.Ordinal))
+            var alg = ReadSequenceContent(seq, out seq);
+            var algOid = ReadOidContent(alg, out alg, "ECDSA AlgorithmIdentifier must start with an algorithm OID.");
+            if (!algOid.SequenceEqual(EcPublicKeyOidContent))
             {
-                throw new CryptographicException($"Expected EC public key OID '{EcPublicKeyOid}', got '{algOid}'.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"Expected EC public key OID '{EcPublicKeyOid}'.");
             }
 
-            if (!algReader.HasData || algReader.PeekTag() != Asn1Tag.ObjectIdentifier)
+            if (alg.IsEmpty || !Asn1Tag.TryDecode(alg, out var paramTag, out _) || paramTag != Asn1Tag.ObjectIdentifier)
             {
-                throw new CryptographicException("ECDSA AlgorithmIdentifier must specify a named curve OID; explicit parameters are rejected.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "ECDSA AlgorithmIdentifier must specify a named curve OID; explicit parameters are rejected.");
             }
 
-            var curveOid = algReader.ReadObjectIdentifier();
-            algReader.ThrowIfNotEmpty();
-
-            if (!string.Equals(curveOid, expectedCurveOid, StringComparison.Ordinal))
+            var curveOid = ReadOidContent(
+                alg,
+                out alg,
+                "ECDSA AlgorithmIdentifier must specify a named curve OID; explicit parameters are rejected.");
+            if (!alg.IsEmpty)
             {
-                throw new CryptographicException(
-                    $"ECDSA curve OID mismatch: expected '{expectedCurveOid}' (P-{expectedCurveSizeBits}), got '{curveOid}'.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "ECDSA AlgorithmIdentifier contains unexpected extra parameters.");
             }
 
-            if (!seqReader.TryReadPrimitiveBitString(out var unusedBitCount, out var pointBits))
+            if (!curveOid.SequenceEqual(expectedCurveOidContent))
             {
-                throw new CryptographicException("ECDSA SubjectPublicKeyInfo BIT STRING must be primitive DER.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.CurveMismatch,
+                    $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').");
+            }
+
+            if (!AsnDecoder.TryReadPrimitiveBitString(
+                    seq,
+                    AsnEncodingRules.DER,
+                    out var unusedBitCount,
+                    out var pointBits,
+                    out var bitStringConsumed))
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "ECDSA SubjectPublicKeyInfo BIT STRING must be primitive DER.");
             }
 
             if (unusedBitCount != 0)
             {
-                throw new CryptographicException($"ECDSA SubjectPublicKeyInfo BIT STRING must have 0 unused bits, got {unusedBitCount}.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"ECDSA SubjectPublicKeyInfo BIT STRING must have 0 unused bits, got {unusedBitCount}.");
             }
 
-            seqReader.ThrowIfNotEmpty();
-
-            var pointSpan = pointBits.Span;
-            ValidateUncompressedPoint(pointSpan, coordLen);
-
-            if (!extractParameters)
+            seq = seq.Slice(bitStringConsumed);
+            if (!seq.IsEmpty)
             {
-                return default;
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "ECDSA SubjectPublicKeyInfo SEQUENCE contains trailing bytes.");
             }
 
-            return new ECParameters
-            {
-                Curve = EccCurveSelector.GetECCurve(expectedCurveSizeBits),
-                Q = new ECPoint
-                {
-                    X = pointSpan.Slice(1, coordLen).ToArray(),
-                    Y = pointSpan.Slice(1 + coordLen, coordLen).ToArray()
-                }
-            };
+            ValidateUncompressedPoint(pointBits, coordLen);
+            return pointBits;
         }
         catch (AsnContentException ex)
         {
-            throw new CryptographicException("Invalid ECDSA SubjectPublicKeyInfo ASN.1 DER encoding.", ex);
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid ECDSA SubjectPublicKeyInfo ASN.1 DER encoding.",
+                ex);
         }
     }
 
     private static ECParameters ParseEcdsaPrivateKeyCore(
-        ReadOnlyMemory<byte> privateKey,
+        ReadOnlySpan<byte> privateKey,
         int expectedCurveSizeBits,
-        string expectedCurveOid,
-        int coordLen,
         bool extractParameters,
         out EcPrivateKeyFormat format)
     {
+        var expectedCurveOidContent = GetExpectedCurveOidContent(expectedCurveSizeBits);
+        var coordLen = GetCurveCoordinateLength(expectedCurveSizeBits);
+
+        if (privateKey.IsEmpty)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "ECDSA private key cannot be empty.");
+        }
+
         try
         {
-            var reader = new AsnReader(privateKey, AsnEncodingRules.DER);
-            var seqReader = reader.ReadSequence();
-            if (reader.HasData)
+            var seq = ReadSequenceContent(privateKey, out var outer);
+            if (!outer.IsEmpty)
             {
-                throw new CryptographicException("ECDSA private key contains trailing bytes.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "ECDSA private key contains trailing bytes.");
             }
 
-            if (!seqReader.TryReadInt32(out var version))
+            if (!AsnDecoder.TryReadInt32(seq, AsnEncodingRules.DER, out var version, out var verConsumed))
             {
-                throw new CryptographicException("ECDSA private key has invalid version integer.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "ECDSA private key has invalid version integer.");
             }
+
+            seq = seq.Slice(verConsumed);
 
             if (version == 0)
             {
                 format = EcPrivateKeyFormat.Pkcs8;
-                return ParseEcdsaPkcs8Body(seqReader, expectedCurveSizeBits, expectedCurveOid, coordLen, extractParameters);
+                return ParseEcdsaPkcs8Body(seq, expectedCurveSizeBits, expectedCurveOidContent, coordLen, extractParameters);
             }
 
             if (version == 1)
             {
                 format = EcPrivateKeyFormat.Sec1;
-                return ParseSec1Body(seqReader, outerCurveOid: null, expectedCurveSizeBits, expectedCurveOid, coordLen, extractParameters);
+                return ParseSec1Body(
+                    seq,
+                    outerCurveOidContent: default,
+                    hasOuterCurveOid: false,
+                    expectedCurveSizeBits,
+                    expectedCurveOidContent,
+                    coordLen,
+                    extractParameters);
             }
 
-            throw new CryptographicException($"Unsupported ECDSA private key version: {version}. Expected 0 (PKCS#8) or 1 (SEC1).");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                $"Unsupported ECDSA private key version: {version}. Expected 0 (PKCS#8) or 1 (SEC1).");
         }
         catch (AsnContentException ex)
         {
-            throw new CryptographicException("Invalid ECDSA private key ASN.1 DER encoding.", ex);
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid ECDSA private key ASN.1 DER encoding.",
+                ex);
         }
     }
 
     private static ECParameters ParseEcdsaPkcs8Body(
-        AsnReader pkcs8SeqReader,
+        ReadOnlySpan<byte> pkcs8Seq,
         int expectedCurveSizeBits,
-        string expectedCurveOid,
+        ReadOnlySpan<byte> expectedCurveOidContent,
         int coordLen,
         bool extractParameters)
     {
-        var algReader = pkcs8SeqReader.ReadSequence();
-        var algOid = algReader.ReadObjectIdentifier();
-        if (!string.Equals(algOid, EcPublicKeyOid, StringComparison.Ordinal))
+        var alg = ReadSequenceContent(pkcs8Seq, out pkcs8Seq);
+        var algOid = ReadOidContent(alg, out alg, "ECDSA PKCS#8 AlgorithmIdentifier must start with an algorithm OID.");
+        if (!algOid.SequenceEqual(EcPublicKeyOidContent))
         {
-            throw new CryptographicException($"Expected EC private key algorithm OID '{EcPublicKeyOid}', got '{algOid}'.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                $"Expected EC private key algorithm OID '{EcPublicKeyOid}'.");
         }
 
-        if (!algReader.HasData || algReader.PeekTag() != Asn1Tag.ObjectIdentifier)
+        if (alg.IsEmpty || !Asn1Tag.TryDecode(alg, out var paramTag, out _) || paramTag != Asn1Tag.ObjectIdentifier)
         {
-            throw new CryptographicException("ECDSA PKCS#8 AlgorithmIdentifier must specify a named curve OID; explicit parameters are rejected.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "ECDSA PKCS#8 AlgorithmIdentifier must specify a named curve OID; explicit parameters are rejected.");
         }
 
-        var curveOid = algReader.ReadObjectIdentifier();
-        algReader.ThrowIfNotEmpty();
-
-        if (!string.Equals(curveOid, expectedCurveOid, StringComparison.Ordinal))
+        var curveOid = ReadOidContent(
+            alg,
+            out alg,
+            "ECDSA PKCS#8 AlgorithmIdentifier must specify a named curve OID; explicit parameters are rejected.");
+        if (!alg.IsEmpty)
         {
-            throw new CryptographicException(
-                $"ECDSA curve OID mismatch: expected '{expectedCurveOid}' (P-{expectedCurveSizeBits}), got '{curveOid}'.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "ECDSA PKCS#8 AlgorithmIdentifier contains unexpected extra parameters.");
         }
 
-        if (!pkcs8SeqReader.TryReadPrimitiveOctetString(out var keyOctets))
+        if (!curveOid.SequenceEqual(expectedCurveOidContent))
         {
-            throw new CryptographicException("ECDSA PKCS#8 privateKey OCTET STRING must be primitive DER.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.CurveMismatch,
+                $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').");
         }
 
-        if (pkcs8SeqReader.HasData && pkcs8SeqReader.PeekTag() == Pkcs8AttributesTag)
+        if (!AsnDecoder.TryReadPrimitiveOctetString(pkcs8Seq, AsnEncodingRules.DER, out var keyOctets, out var octConsumed))
         {
-            _ = pkcs8SeqReader.ReadSetOf(Pkcs8AttributesTag);
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "ECDSA PKCS#8 privateKey OCTET STRING must be primitive DER.");
         }
 
-        pkcs8SeqReader.ThrowIfNotEmpty();
+        pkcs8Seq = pkcs8Seq.Slice(octConsumed);
 
-        var innerReader = new AsnReader(keyOctets, AsnEncodingRules.DER);
-        var ecSeqReader = innerReader.ReadSequence();
-        if (innerReader.HasData)
+        if (!pkcs8Seq.IsEmpty && Asn1Tag.TryDecode(pkcs8Seq, out var nextTag, out _) && nextTag == Pkcs8AttributesTag)
         {
-            throw new CryptographicException("Inner RFC 5915 ECPrivateKey contains trailing bytes.");
+            AsnDecoder.ReadSetOf(pkcs8Seq, AsnEncodingRules.DER, out _, out _, out var attrsConsumed, expectedTag: Pkcs8AttributesTag);
+            pkcs8Seq = pkcs8Seq.Slice(attrsConsumed);
         }
 
-        if (!ecSeqReader.TryReadInt32(out var innerVersion) || innerVersion != 1)
+        if (!pkcs8Seq.IsEmpty)
         {
-            throw new CryptographicException("Inner RFC 5915 ECPrivateKey version must be 1.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "ECDSA PKCS#8 PrivateKeyInfo SEQUENCE contains trailing bytes.");
         }
 
-        return ParseSec1Body(ecSeqReader, curveOid, expectedCurveSizeBits, expectedCurveOid, coordLen, extractParameters);
+        var ecSeq = ReadSequenceContent(keyOctets, out var inner);
+        if (!inner.IsEmpty)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "Inner RFC 5915 ECPrivateKey contains trailing bytes.");
+        }
+
+        if (!AsnDecoder.TryReadInt32(ecSeq, AsnEncodingRules.DER, out var innerVersion, out var innerVerConsumed) || innerVersion != 1)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Inner RFC 5915 ECPrivateKey version must be 1.");
+        }
+
+        ecSeq = ecSeq.Slice(innerVerConsumed);
+
+        return ParseSec1Body(
+            ecSeq,
+            curveOid,
+            hasOuterCurveOid: true,
+            expectedCurveSizeBits,
+            expectedCurveOidContent,
+            coordLen,
+            extractParameters);
     }
 
     private static ECParameters ParseSec1Body(
-        AsnReader ecSeqReader,
-        string? outerCurveOid,
+        ReadOnlySpan<byte> ecSeq,
+        ReadOnlySpan<byte> outerCurveOidContent,
+        bool hasOuterCurveOid,
         int expectedCurveSizeBits,
-        string expectedCurveOid,
+        ReadOnlySpan<byte> expectedCurveOidContent,
         int coordLen,
         bool extractParameters)
     {
         byte[]? d = null;
         try
         {
-            if (!ecSeqReader.TryReadPrimitiveOctetString(out var rawDMemory))
+            if (!AsnDecoder.TryReadPrimitiveOctetString(ecSeq, AsnEncodingRules.DER, out var rawDSpan, out var dConsumed))
             {
-                throw new CryptographicException("ECPrivateKey privateKey OCTET STRING must be primitive DER.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    "ECPrivateKey privateKey OCTET STRING must be primitive DER.");
             }
 
-            var rawDSpan = rawDMemory.Span;
-            if (rawDSpan.Length == 0 || rawDSpan.Length > coordLen || IsAllZero(rawDSpan))
+            ecSeq = ecSeq.Slice(dConsumed);
+
+            if (rawDSpan.Length == 0 || IsAllZero(rawDSpan))
             {
-                throw new CryptographicException($"ECPrivateKey scalar length {rawDSpan.Length} is invalid for P-{expectedCurveSizeBits}.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"ECPrivateKey scalar length {rawDSpan.Length} is invalid for P-{expectedCurveSizeBits}.");
             }
 
-            string? innerCurveOid = null;
-            if (ecSeqReader.HasData && ecSeqReader.PeekTag() == EcParametersTag)
+            ReadOnlySpan<byte> innerCurveOid = default;
+            var hasInnerCurveOid = false;
+            if (!ecSeq.IsEmpty && Asn1Tag.TryDecode(ecSeq, out var paramWrapperTag, out _) && paramWrapperTag == EcParametersTag)
             {
-                var paramReader = ecSeqReader.ReadSequence(EcParametersTag);
-                if (!paramReader.HasData || paramReader.PeekTag() != Asn1Tag.ObjectIdentifier)
+                var paramContent = ReadSequenceContent(ecSeq, out ecSeq, EcParametersTag);
+                if (paramContent.IsEmpty || !Asn1Tag.TryDecode(paramContent, out var innerParamTag, out _) || innerParamTag != Asn1Tag.ObjectIdentifier)
                 {
-                    throw new CryptographicException("ECPrivateKey parameters must specify a named curve OID; explicit parameters are rejected.");
+                    throw new KeyFormatException(
+                        KeyValidationFailureReason.MalformedEncoding,
+                        "ECPrivateKey parameters must specify a named curve OID; explicit parameters are rejected.");
                 }
 
-                innerCurveOid = paramReader.ReadObjectIdentifier();
-                paramReader.ThrowIfNotEmpty();
-            }
-
-            if (outerCurveOid is null)
-            {
-                if (innerCurveOid is null)
+                innerCurveOid = ReadOidContent(
+                    paramContent,
+                    out paramContent,
+                    "ECPrivateKey parameters must specify a named curve OID; explicit parameters are rejected.");
+                if (!paramContent.IsEmpty)
                 {
-                    throw new CryptographicException("Standalone SEC1 ECPrivateKey must specify a named curve OID in [0] parameters.");
+                    throw new KeyFormatException(
+                        KeyValidationFailureReason.MalformedEncoding,
+                        "ECPrivateKey parameters contain unexpected extra data.");
                 }
 
-                if (!string.Equals(innerCurveOid, expectedCurveOid, StringComparison.Ordinal))
+                hasInnerCurveOid = true;
+            }
+
+            if (!hasOuterCurveOid)
+            {
+                if (!hasInnerCurveOid)
                 {
-                    throw new CryptographicException(
-                        $"ECDSA curve OID mismatch: expected '{expectedCurveOid}' (P-{expectedCurveSizeBits}), got '{innerCurveOid}'.");
+                    throw new KeyFormatException(
+                        KeyValidationFailureReason.MalformedEncoding,
+                        "Standalone SEC1 ECPrivateKey must specify a named curve OID in [0] parameters.");
+                }
+
+                if (!innerCurveOid.SequenceEqual(expectedCurveOidContent))
+                {
+                    throw new KeyFormatException(
+                        KeyValidationFailureReason.CurveMismatch,
+                        $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').");
                 }
             }
-            else if (innerCurveOid is not null && !string.Equals(innerCurveOid, outerCurveOid, StringComparison.Ordinal))
+            else if (hasInnerCurveOid && !innerCurveOid.SequenceEqual(outerCurveOidContent))
             {
-                throw new CryptographicException(
-                    $"ECDSA inner curve OID '{innerCurveOid}' does not match outer PKCS#8 curve OID '{outerCurveOid}'.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.CurveMismatch,
+                    "ECDSA inner curve OID does not match outer PKCS#8 curve OID.");
+            }
+
+            if (rawDSpan.Length > coordLen)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"ECPrivateKey scalar length {rawDSpan.Length} exceeds coordinate length {coordLen} for P-{expectedCurveSizeBits}.");
             }
 
             ReadOnlySpan<byte> pointSpan = default;
             var hasPublicKey = false;
-            if (ecSeqReader.HasData && ecSeqReader.PeekTag() == EcPublicKeyTag)
+            if (!ecSeq.IsEmpty && Asn1Tag.TryDecode(ecSeq, out var pubWrapperTag, out _) && pubWrapperTag == EcPublicKeyTag)
             {
-                var pubReader = ecSeqReader.ReadSequence(EcPublicKeyTag);
-                if (!pubReader.TryReadPrimitiveBitString(out var unusedBitCount, out var pubBits))
+                var pubContent = ReadSequenceContent(ecSeq, out ecSeq, EcPublicKeyTag);
+                if (!AsnDecoder.TryReadPrimitiveBitString(
+                        pubContent,
+                        AsnEncodingRules.DER,
+                        out var unusedBitCount,
+                        out var pubBits,
+                        out var pubBitsConsumed))
                 {
-                    throw new CryptographicException("ECPrivateKey publicKey BIT STRING must be primitive DER.");
+                    throw new KeyFormatException(
+                        KeyValidationFailureReason.MalformedEncoding,
+                        "ECPrivateKey publicKey BIT STRING must be primitive DER.");
                 }
 
                 if (unusedBitCount != 0)
                 {
-                    throw new CryptographicException($"ECPrivateKey publicKey BIT STRING must have 0 unused bits, got {unusedBitCount}.");
+                    throw new KeyFormatException(
+                        KeyValidationFailureReason.MalformedEncoding,
+                        $"ECPrivateKey publicKey BIT STRING must have 0 unused bits, got {unusedBitCount}.");
                 }
 
-                pubReader.ThrowIfNotEmpty();
-                pointSpan = pubBits.Span;
-                ValidateUncompressedPoint(pointSpan, coordLen);
+                pubContent = pubContent.Slice(pubBitsConsumed);
+                if (!pubContent.IsEmpty)
+                {
+                    throw new KeyFormatException(
+                        KeyValidationFailureReason.TrailingBytes,
+                        "ECPrivateKey publicKey wrapper contains trailing bytes.");
+                }
+
+                ValidateUncompressedPoint(pubBits, coordLen);
+                pointSpan = pubBits;
                 hasPublicKey = true;
             }
 
-            ecSeqReader.ThrowIfNotEmpty();
+            if (!ecSeq.IsEmpty)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "ECPrivateKey SEQUENCE contains trailing bytes.");
+            }
 
             if (!extractParameters)
             {
@@ -1077,24 +1256,99 @@ internal static class Asn1KeyCodec
         }
     }
 
-    private static ReadOnlySpan<byte> ReadPositiveUnsignedInteger(AsnReader reader, string fieldName)
+    private static ReadOnlySpan<byte> ReadSequenceContent(
+        ReadOnlySpan<byte> source,
+        out ReadOnlySpan<byte> remaining,
+        Asn1Tag? expectedTag = null)
     {
-        var raw = reader.ReadIntegerBytes().Span;
+        AsnDecoder.ReadSequence(source, AsnEncodingRules.DER, out var contentOffset, out var contentLength, out var bytesConsumed, expectedTag);
+        remaining = source.Slice(bytesConsumed);
+        return source.Slice(contentOffset, contentLength);
+    }
+
+    private static ReadOnlySpan<byte> ReadOidContent(
+        ReadOnlySpan<byte> source,
+        out ReadOnlySpan<byte> remaining,
+        string wrongTagMessage)
+    {
+        if (source.IsEmpty)
+        {
+            throw new KeyFormatException(KeyValidationFailureReason.MalformedEncoding, wrongTagMessage);
+        }
+
+        var tag = AsnDecoder.ReadEncodedValue(source, AsnEncodingRules.DER, out var contentOffset, out var contentLength, out var bytesConsumed);
+        if (tag != Asn1Tag.ObjectIdentifier)
+        {
+            throw new KeyFormatException(KeyValidationFailureReason.MalformedEncoding, wrongTagMessage);
+        }
+
+        var oidContent = source.Slice(contentOffset, contentLength);
+        if (!IsValidDerOidContent(oidContent))
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                "Invalid ASN.1 OBJECT IDENTIFIER DER encoding.");
+        }
+
+        remaining = source.Slice(bytesConsumed);
+        return oidContent;
+    }
+
+    private static bool IsValidDerOidContent(ReadOnlySpan<byte> content)
+    {
+        if (content.IsEmpty || (content[content.Length - 1] & 0x80) != 0)
+        {
+            return false;
+        }
+
+        var index = 0;
+        while (index < content.Length)
+        {
+            // X.690 §8.19.2: subidentifier must be encoded in the fewest possible octets (leading 0x80 is forbidden).
+            if (content[index] == 0x80)
+            {
+                return false;
+            }
+
+            while ((content[index] & 0x80) != 0)
+            {
+                index++;
+            }
+
+            index++;
+        }
+
+        return true;
+    }
+
+    private static ReadOnlySpan<byte> ReadPositiveUnsignedInteger(
+        ReadOnlySpan<byte> source,
+        out ReadOnlySpan<byte> remaining,
+        string fieldName)
+    {
+        var raw = AsnDecoder.ReadIntegerBytes(source, AsnEncodingRules.DER, out var bytesConsumed);
+        remaining = source.Slice(bytesConsumed);
         if (raw.Length == 0)
         {
-            throw new CryptographicException($"ASN.1 INTEGER '{fieldName}' is empty.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                $"ASN.1 INTEGER '{fieldName}' is empty.");
         }
 
         if ((raw[0] & 0x80) != 0)
         {
-            throw new CryptographicException($"ASN.1 INTEGER '{fieldName}' must be positive.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                $"ASN.1 INTEGER '{fieldName}' must be positive.");
         }
 
         if (raw[0] == 0)
         {
             if (raw.Length == 1)
             {
-                throw new CryptographicException($"ASN.1 INTEGER '{fieldName}' must be strictly positive.");
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.MalformedEncoding,
+                    $"ASN.1 INTEGER '{fieldName}' must be strictly positive.");
             }
 
             raw = raw.Slice(1);
@@ -1102,7 +1356,9 @@ internal static class Asn1KeyCodec
 
         if (raw.Length == 0 || IsAllZero(raw))
         {
-            throw new CryptographicException($"ASN.1 INTEGER '{fieldName}' must be strictly positive.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
+                $"ASN.1 INTEGER '{fieldName}' must be strictly positive.");
         }
 
         return raw;
@@ -1113,13 +1369,15 @@ internal static class Asn1KeyCodec
         var bitLength = GetUnsignedBitLength(modulus);
         if (bitLength < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.WeakKeySize,
                 $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
         }
 
         if (bitLength > InputValidator.MAX_KEY_SIZE_BITS)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
                 $"RSA key size {bitLength} bits exceeds the maximum supported {InputValidator.MAX_KEY_SIZE_BITS} bits.");
         }
     }
@@ -1127,9 +1385,17 @@ internal static class Asn1KeyCodec
     private static void ValidateUncompressedPoint(ReadOnlySpan<byte> point, int coordLen)
     {
         var expectedLength = 1 + (2 * coordLen);
+        if (point.Length > 0 && point[0] is 0x02 or 0x03 or 0x06 or 0x07)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.NonCanonicalPoint,
+                $"ECDSA public key uses compressed or hybrid point encoding (0x{point[0]:X2}); uncompressed point (0x04 || X || Y) of exact length {expectedLength} bytes is required.");
+        }
+
         if (point.Length != expectedLength || point[0] != 0x04)
         {
-            throw new CryptographicException(
+            throw new KeyFormatException(
+                KeyValidationFailureReason.MalformedEncoding,
                 $"ECDSA public key must be an uncompressed point (0x04 || X || Y) of exact length {expectedLength} bytes.");
         }
     }

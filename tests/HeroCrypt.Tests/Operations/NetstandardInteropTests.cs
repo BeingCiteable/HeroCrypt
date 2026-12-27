@@ -32,6 +32,9 @@ public class NetstandardInteropTests : IDisposable
     private delegate byte[] Ed25519SignDelegate(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data);
     private delegate bool Ed25519VerifyDelegate(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
 
+    private delegate (byte[] X, byte[] Y) ExtractEcdsaCoordsDelegate(ReadOnlySpan<byte> publicKeySpki, int expectedCurveSizeBits);
+    private delegate byte[] EncodeEcdsaSpkiDelegate(ReadOnlySpan<byte> x, ReadOnlySpan<byte> y, int curveSizeBits);
+
     private static readonly Lazy<string> NetstandardAssemblyPath = new(
         ResolveOrBuildNetstandardAssemblyPath,
         LazyThreadSafetyMode.ExecutionAndPublication);
@@ -40,6 +43,7 @@ public class NetstandardInteropTests : IDisposable
     private readonly Assembly nsAssembly;
     private readonly Type nsCryptoSignatures;
     private readonly Type nsCryptoKeyGenerator;
+    private readonly Type nsCryptoKeyConverter;
 
     public NetstandardInteropTests()
     {
@@ -55,6 +59,7 @@ public class NetstandardInteropTests : IDisposable
 
         nsCryptoSignatures = nsAssembly.GetType("HeroCrypt.Operations.CryptoSignatures", throwOnError: true)!;
         nsCryptoKeyGenerator = nsAssembly.GetType("HeroCrypt.Operations.CryptoKeyGenerator", throwOnError: true)!;
+        nsCryptoKeyConverter = nsAssembly.GetType("HeroCrypt.Operations.CryptoKeyConverter", throwOnError: true)!;
     }
 
     public void Dispose()
@@ -148,12 +153,14 @@ public class NetstandardInteropTests : IDisposable
         // 4. Negative security checks on netstandard2.0: trailing bytes and 1024-bit RSA rejected
         var spkiTrailing = new byte[hostSpki.Length + 1];
         Buffer.BlockCopy(hostSpki, 0, spkiTrailing, 0, hostSpki.Length);
-        Assert.Throws<CryptographicException>(() =>
+        var trailingEx = Assert.ThrowsAny<CryptographicException>(() =>
             nsVerifyRsa(spkiTrailing, SamplePayload, new byte[256], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal("TrailingBytes", trailingEx.GetType().GetProperty("FailureReason")?.GetValue(trailingEx)?.ToString());
 
         using var rsa1024 = RSA.Create(1024);
-        Assert.Throws<CryptographicException>(() =>
+        var weakEx = Assert.ThrowsAny<CryptographicException>(() =>
             nsSignRsa(rsa1024.ExportPkcs8PrivateKey(), SamplePayload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal("WeakKeySize", weakEx.GetType().GetProperty("FailureReason")?.GetValue(weakEx)?.ToString());
     }
 
     [Theory]
@@ -211,8 +218,23 @@ public class NetstandardInteropTests : IDisposable
 
         // 6. Cross-curve mismatch throws on netstandard2.0
         var wrongCurve = curveSizeBits == 256 ? 384 : 256;
-        Assert.Throws<CryptographicException>(() => nsSignEc(hostPkcs8, SamplePayload, wrongCurve));
-        Assert.Throws<CryptographicException>(() => nsVerifyEc(hostSpki, SamplePayload, nsSig, wrongCurve));
+        var signMismatchEx = Assert.ThrowsAny<CryptographicException>(() => nsSignEc(hostPkcs8, SamplePayload, wrongCurve));
+        Assert.Equal("CurveMismatch", signMismatchEx.GetType().GetProperty("FailureReason")?.GetValue(signMismatchEx)?.ToString());
+        var verifyMismatchEx = Assert.ThrowsAny<CryptographicException>(() => nsVerifyEc(hostSpki, SamplePayload, nsSig, wrongCurve));
+        Assert.Equal("CurveMismatch", verifyMismatchEx.GetType().GetProperty("FailureReason")?.GetValue(verifyMismatchEx)?.ToString());
+
+        // 7. CryptoKeyConverter ECDSA SPKI <-> (X, Y) round-trip across netstandard2.0 and host
+        var nsExtractCoords = (ExtractEcdsaCoordsDelegate)Delegate.CreateDelegate(
+            typeof(ExtractEcdsaCoordsDelegate),
+            nsCryptoKeyConverter.GetMethod("ExtractEcdsaPublicKeyCoordinates", [typeof(ReadOnlySpan<byte>), typeof(int)])!);
+        var nsEncodeSpki = (EncodeEcdsaSpkiDelegate)Delegate.CreateDelegate(
+            typeof(EncodeEcdsaSpkiDelegate),
+            nsCryptoKeyConverter.GetMethod("EncodeEcdsaSubjectPublicKeyInfo", [typeof(ReadOnlySpan<byte>), typeof(ReadOnlySpan<byte>), typeof(int)])!);
+
+        var (nsX, nsY) = nsExtractCoords(hostSpki, curveSizeBits);
+        var (hostX, hostY) = CryptoKeyConverter.ExtractEcdsaPublicKeyCoordinates(nsSpki, curveSizeBits);
+        Assert.Equal(hostSpki, nsEncodeSpki(nsX, nsY, curveSizeBits));
+        Assert.Equal(nsSpki, CryptoKeyConverter.EncodeEcdsaSubjectPublicKeyInfo(hostX, hostY, curveSizeBits));
     }
 
     [Fact]

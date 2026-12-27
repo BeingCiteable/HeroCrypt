@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using HeroCrypt.Operations;
 using HeroCrypt.Primitives.Ed25519;
 using HeroCrypt.Tests.Infrastructure;
 
@@ -366,8 +366,9 @@ public class Ed25519CoreTests
             nonCanonicalY[0] = 0xED;
             nonCanonicalY[31] = 0x7F;
 
-            // P1.2: invalid/non-canonical public key MUST throw.
-            Assert.Throws<CryptographicException>(() => core.Verify(message, signature, nonCanonicalY));
+            // P1.2: invalid/non-canonical public key MUST throw KeyFormatException(NonCanonicalPoint).
+            var nonCanonicalEx = Assert.Throws<KeyFormatException>(() => core.Verify(message, signature, nonCanonicalY));
+            Assert.Equal(KeyValidationFailureReason.NonCanonicalPoint, nonCanonicalEx.FailureReason);
 
             // P1.2: invalid/non-canonical signature R MUST return false.
             var nonCanonicalR = (byte[])signature.Clone();
@@ -391,11 +392,12 @@ public class Ed25519CoreTests
             var (_, publicKey) = core.GenerateKeyPair();
             Assert.False(core.Verify(message, signature, publicKey));
 
-            // P1.2: non-canonical sign-bit=1 encoding of identity point (0, 1) throws as malformed public key.
+            // P1.2: non-canonical sign-bit=1 encoding of identity point (0, 1) throws KeyFormatException(NonCanonicalPoint).
             var negZeroIdentity = new byte[32];
             negZeroIdentity[0] = 1;
             negZeroIdentity[31] = 0x80;
-            Assert.Throws<CryptographicException>(() => core.Verify(message, signature, negZeroIdentity));
+            var negZeroEx = Assert.Throws<KeyFormatException>(() => core.Verify(message, signature, negZeroIdentity));
+            Assert.Equal(KeyValidationFailureReason.NonCanonicalPoint, negZeroEx.FailureReason);
         }
     }
 
@@ -651,24 +653,30 @@ public class Ed25519CoreTests
             // Trailing byte on PKCS#8 & SPKI
             byte[] pkcs8Trailing = [.. pkcs8, 0x00];
             byte[] spkiTrailing = [.. spki, 0x00];
-            Assert.Throws<CryptographicException>(() => core.Sign(message, pkcs8Trailing));
-            Assert.Throws<CryptographicException>(() => core.DerivePublicKey(pkcs8Trailing));
-            Assert.Throws<CryptographicException>(() => core.Verify(message, sig, spkiTrailing));
+            Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+                Assert.Throws<KeyFormatException>(() => core.Sign(message, pkcs8Trailing)).FailureReason);
+            Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+                Assert.Throws<KeyFormatException>(() => core.DerivePublicKey(pkcs8Trailing)).FailureReason);
+            Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+                Assert.Throws<KeyFormatException>(() => core.Verify(message, sig, spkiTrailing)).FailureReason);
 
             // RFC 8410 PKCS#8 with forbidden NULL (05 00) algorithm parameter
             var pkcs8WithNull = TestHelpers.HexToBytes(
                 "3030020100300706032b6570050004220420");
             pkcs8WithNull = [.. pkcs8WithNull, .. seed];
-            Assert.Throws<CryptographicException>(() => core.Sign(message, pkcs8WithNull));
+            Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+                Assert.Throws<KeyFormatException>(() => core.Sign(message, pkcs8WithNull)).FailureReason);
 
             // Wrong OID (1.3.101.113 = Ed448) in SPKI & PKCS#8
             var spkiWrongOid = (byte[])spki.Clone();
             spkiWrongOid[8] = 0x71;
-            Assert.Throws<CryptographicException>(() => core.Verify(message, sig, spkiWrongOid));
+            Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+                Assert.Throws<KeyFormatException>(() => core.Verify(message, sig, spkiWrongOid)).FailureReason);
 
             var pkcs8WrongOid = (byte[])pkcs8.Clone();
             pkcs8WrongOid[11] = 0x71;
-            Assert.Throws<CryptographicException>(() => core.Sign(message, pkcs8WrongOid));
+            Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+                Assert.Throws<KeyFormatException>(() => core.Sign(message, pkcs8WrongOid)).FailureReason);
 
             // Wrong length (not 32/64/DER)
             Assert.Throws<ArgumentException>(() => core.Verify(message, sig, new byte[16]));
@@ -677,17 +685,20 @@ public class Ed25519CoreTests
             // Invalid PKCS#8 inner OCTET STRING length (31 bytes)
             byte[] pkcs8ShortInner = TestHelpers.HexToBytes("302d020100300506032b65700421041f");
             pkcs8ShortInner = [.. pkcs8ShortInner, .. seed[..31]];
-            Assert.Throws<CryptographicException>(() => core.Sign(message, pkcs8ShortInner));
+            Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+                Assert.Throws<KeyFormatException>(() => core.Sign(message, pkcs8ShortInner)).FailureReason);
 
             // Trailing byte inside outer privateKey OCTET STRING
             byte[] pkcs8InnerTrailing = TestHelpers.HexToBytes("302f020100300506032b657004230420");
             pkcs8InnerTrailing = [.. pkcs8InnerTrailing, .. seed, 0x00];
-            Assert.Throws<CryptographicException>(() => core.Sign(message, pkcs8InnerTrailing));
+            Assert.Equal(KeyValidationFailureReason.TrailingBytes,
+                Assert.Throws<KeyFormatException>(() => core.Sign(message, pkcs8InnerTrailing)).FailureReason);
 
             // Wrong version (1 instead of 0)
             var pkcs8BadVersion = (byte[])pkcs8.Clone();
             pkcs8BadVersion[4] = 0x01;
-            Assert.Throws<CryptographicException>(() => core.Sign(message, pkcs8BadVersion));
+            Assert.Equal(KeyValidationFailureReason.MalformedEncoding,
+                Assert.Throws<KeyFormatException>(() => core.Sign(message, pkcs8BadVersion)).FailureReason);
         }
     }
 
