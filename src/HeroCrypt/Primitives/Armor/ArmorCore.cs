@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Primitives.Crc24;
@@ -25,7 +26,6 @@ internal sealed class ArmorCore
         this.policy = policy ?? SecurityPolicy.CurrentPolicy;
     }
 
-
     /// <summary>
     /// Maximum line length for Base64 data (RFC 4880 recommends 76 characters).
     /// </summary>
@@ -35,7 +35,15 @@ internal sealed class ArmorCore
     private const string ARMOR_END = "-----END PGP ";
     private const string ARMOR_SUFFIX = "-----";
 
-    private static readonly string[] LineSeparators = ["\r\n", "\n", "\r"];
+#if NET8_0_OR_GREATER
+    private static readonly SearchValues<char> LineBreakChars = SearchValues.Create("\r\n");
+
+    private static readonly SearchValues<char> Base64Chars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=");
+
+    private static readonly SearchValues<char> Base64BodyChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \t");
+#endif
 
     /// <summary>
     /// Encodes binary data into ASCII Armor format.
@@ -65,21 +73,41 @@ internal sealed class ArmorCore
         sb.AppendLine();
 
         // Base64-encoded data with line wrapping
+#if NET8_0_OR_GREATER
+        var base64 = Convert.ToBase64String(data);
+#else
         var base64 = Convert.ToBase64String(data.ToArray());
+#endif
         for (var i = 0; i < base64.Length; i += MAX_LINE_LENGTH)
         {
             var lineLength = Math.Min(MAX_LINE_LENGTH, base64.Length - i);
+#if NET8_0_OR_GREATER
+            sb.Append(base64.AsSpan(i, lineLength)).AppendLine();
+#else
             sb.AppendLine(base64.Substring(i, lineLength));
+#endif
         }
 
         // CRC24 checksum
         var crc24Core = new Crc24Core(policy);
         var crc = crc24Core.Compute(data);
+#if NET8_0_OR_GREATER
+        Span<byte> crcBytes =
+        [
+            (byte)((crc >> 16) & 0xFF),
+            (byte)((crc >> 8) & 0xFF),
+            (byte)(crc & 0xFF)
+        ];
+        Span<char> crcChars = stackalloc char[4];
+        Convert.TryToBase64Chars(crcBytes, crcChars, out _);
+        sb.Append('=').Append(crcChars).AppendLine();
+#else
         var crcBytes = new byte[3];
         crcBytes[0] = (byte)((crc >> 16) & 0xFF);
         crcBytes[1] = (byte)((crc >> 8) & 0xFF);
         crcBytes[2] = (byte)(crc & 0xFF);
         sb.Append('=').AppendLine(Convert.ToBase64String(crcBytes));
+#endif
 
         // Tail line
         sb.Append(ARMOR_END).Append(typeName).Append(ARMOR_SUFFIX);
@@ -102,45 +130,52 @@ internal sealed class ArmorCore
     {
         ArgumentHelper.ThrowIfNull(armoredText);
 
-        var lines = armoredText.Split(LineSeparators, StringSplitOptions.None);
-        var lineIndex = 0;
+        var lines = new LineReader(armoredText.AsSpan());
 
         // Skip leading empty lines
-        while (lineIndex < lines.Length && string.IsNullOrWhiteSpace(lines[lineIndex]))
+        ReadOnlySpan<char> headerLine = default;
+        var foundHeader = false;
+        while (lines.TryReadLine(out var rawLine))
         {
-            lineIndex++;
+            var trimmed = rawLine.Trim();
+            if (!trimmed.IsEmpty)
+            {
+                headerLine = trimmed;
+                foundHeader = true;
+                break;
+            }
         }
 
-        if (lineIndex >= lines.Length)
+        if (!foundHeader)
         {
             throw new FormatException("No armor header found.");
         }
 
         // Parse header line
-        var headerLine = lines[lineIndex].Trim();
-        if (!headerLine.StartsWith(ARMOR_BEGIN, StringComparison.Ordinal) || !headerLine.EndsWith(ARMOR_SUFFIX, StringComparison.Ordinal))
+        if (!headerLine.StartsWith(ARMOR_BEGIN.AsSpan(), StringComparison.Ordinal) ||
+            !headerLine.EndsWith(ARMOR_SUFFIX.AsSpan(), StringComparison.Ordinal))
         {
-            throw new FormatException($"Invalid armor header: {headerLine}");
+            throw new FormatException("Invalid armor header: " + headerLine.ToString());
         }
 
-        var typeName = headerLine.Substring(ARMOR_BEGIN.Length, headerLine.Length - ARMOR_BEGIN.Length - ARMOR_SUFFIX.Length);
-        var armorType = ParseArmorType(typeName);
-        lineIndex++;
+        var typeNameSpan = headerLine.Slice(
+            ARMOR_BEGIN.Length,
+            headerLine.Length - ARMOR_BEGIN.Length - ARMOR_SUFFIX.Length);
+        var armorType = ParseArmorType(typeNameSpan);
 
         // Parse optional headers
         var headers = new Dictionary<string, string>();
         var foundBlankSeparator = false;
-        while (lineIndex < lines.Length)
+        while (lines.TryReadLine(out var rawLine))
         {
-            var line = lines[lineIndex].Trim();
-            if (string.IsNullOrEmpty(line))
+            var line = rawLine.Trim();
+            if (line.IsEmpty)
             {
                 foundBlankSeparator = true;
-                lineIndex++;
                 break;
             }
 
-            if (line.StartsWith(ARMOR_END, StringComparison.Ordinal))
+            if (line.StartsWith(ARMOR_END.AsSpan(), StringComparison.Ordinal))
             {
                 throw new FormatException("Missing blank line separator before armor end marker.");
             }
@@ -148,18 +183,17 @@ internal sealed class ArmorCore
             var colonIndex = line.IndexOf(':');
             if (colonIndex <= 0)
             {
-                throw new FormatException($"Invalid armor header line: {line}");
+                throw new FormatException("Invalid armor header line: " + line.ToString());
             }
 
-            var key = line.Substring(0, colonIndex).Trim();
-            var value = line.Substring(colonIndex + 1).Trim();
-            if (string.IsNullOrEmpty(key))
+            var keySpan = line.Slice(0, colonIndex).Trim();
+            var valueSpan = line.Slice(colonIndex + 1).Trim();
+            if (keySpan.IsEmpty)
             {
-                throw new FormatException($"Invalid armor header line: {line}");
+                throw new FormatException("Invalid armor header line: " + line.ToString());
             }
 
-            headers[key] = value;
-            lineIndex++;
+            headers[keySpan.ToString()] = valueSpan.ToString();
         }
 
         if (!foundBlankSeparator)
@@ -169,74 +203,97 @@ internal sealed class ArmorCore
 
         // Parse Base64 data and optional CRC24 (RFC 9580 Section 6.2 omits CRC24 for v6)
         var base64Builder = new StringBuilder();
-        byte[]? crcBytes = null;
+        Span<byte> crcBytes = stackalloc byte[3];
+        var hasCrc = false;
         var foundEnd = false;
 
-        while (lineIndex < lines.Length)
+        while (lines.TryReadLine(out var rawLine))
         {
-            var line = lines[lineIndex].Trim();
+            var line = rawLine.Trim();
 
             // Check for tail line
-            if (line.StartsWith(ARMOR_END, StringComparison.Ordinal))
+            if (line.StartsWith(ARMOR_END.AsSpan(), StringComparison.Ordinal))
             {
-                if (!line.EndsWith(ARMOR_SUFFIX, StringComparison.Ordinal))
+                if (!line.EndsWith(ARMOR_SUFFIX.AsSpan(), StringComparison.Ordinal))
                 {
-                    throw new FormatException($"Malformed armor end marker: {line}");
+                    throw new FormatException("Malformed armor end marker: " + line.ToString());
                 }
 
-                var endTypeName = line.Substring(ARMOR_END.Length, line.Length - ARMOR_END.Length - ARMOR_SUFFIX.Length);
-                if (!string.Equals(typeName, endTypeName, StringComparison.Ordinal))
+                var endTypeName = line.Slice(
+                    ARMOR_END.Length,
+                    line.Length - ARMOR_END.Length - ARMOR_SUFFIX.Length);
+                if (!typeNameSpan.Equals(endTypeName, StringComparison.Ordinal))
                 {
-                    throw new FormatException($"Mismatched armor end marker: expected '{typeName}', found '{endTypeName}'.");
+                    throw new FormatException("Mismatched armor end marker: expected '" + typeNameSpan.ToString() + "', found '" + endTypeName.ToString() + "'.");
                 }
 
                 foundEnd = true;
-                lineIndex++;
                 break;
             }
 
             // Check for CRC line (must be exactly '=' + 4 Base64 chars decoding to 3 bytes, at most once)
-            if (line.StartsWith('='))
+            if (!line.IsEmpty && line[0] == '=')
             {
-                if (crcBytes != null)
+                if (hasCrc)
                 {
                     throw new FormatException("Duplicate CRC24 line in armor.");
                 }
 
                 if (line.Length != 5)
                 {
-                    throw new FormatException($"Invalid CRC24 line: {line}");
+                    throw new FormatException("Invalid CRC24 line: " + line.ToString());
                 }
 
+                var crcPayload = line.Slice(1);
+#if NET8_0_OR_GREATER
+                if (crcPayload.IndexOfAnyExcept(Base64Chars) >= 0 ||
+                    !Convert.TryFromBase64Chars(crcPayload, crcBytes, out var crcLen) ||
+                    crcLen != 3)
+                {
+                    throw new FormatException("Invalid CRC24 line: " + line.ToString());
+                }
+#else
+                byte[] decodedCrc;
                 try
                 {
-                    crcBytes = Convert.FromBase64String(line.Substring(1));
+                    decodedCrc = Convert.FromBase64String(crcPayload.ToString());
                 }
                 catch (FormatException)
                 {
-                    throw new FormatException($"Invalid CRC24 line: {line}");
+                    throw new FormatException($"Invalid CRC24 line: {line.ToString()}");
                 }
 
-                if (crcBytes.Length != 3)
+                if (decodedCrc.Length != 3)
                 {
-                    throw new FormatException($"Invalid CRC24 line: {line}");
+                    throw new FormatException($"Invalid CRC24 line: {line.ToString()}");
                 }
 
-                lineIndex++;
+                decodedCrc.CopyTo(crcBytes);
+#endif
+                hasCrc = true;
                 continue;
             }
 
             // Skip empty lines in data section
-            if (!string.IsNullOrWhiteSpace(line))
+            if (!line.IsEmpty)
             {
-                if (crcBytes != null)
+                if (hasCrc)
                 {
                     throw new FormatException("Unexpected data after CRC24 line in armor.");
                 }
 
+#if NET8_0_OR_GREATER
+                if (line.IndexOfAnyExcept(Base64BodyChars) >= 0)
+                {
+                    throw new FormatException("Invalid Base64 data in armor.");
+                }
+#endif
+#if NET8_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
                 base64Builder.Append(line);
+#else
+                base64Builder.Append(line.ToString());
+#endif
             }
-            lineIndex++;
         }
 
         if (!foundEnd)
@@ -245,13 +302,12 @@ internal sealed class ArmorCore
         }
 
         // Reject trailing non-whitespace content after the end marker
-        while (lineIndex < lines.Length)
+        while (lines.TryReadLine(out var trailingLine))
         {
-            if (!string.IsNullOrWhiteSpace(lines[lineIndex]))
+            if (!trailingLine.Trim().IsEmpty)
             {
                 throw new FormatException("Unexpected trailing data after armor end marker.");
             }
-            lineIndex++;
         }
 
         // Decode Base64 data
@@ -266,7 +322,7 @@ internal sealed class ArmorCore
         }
 
         // Verify CRC24 if present (or required)
-        if (crcBytes == null)
+        if (!hasCrc)
         {
             if (requireChecksum)
             {
@@ -290,6 +346,45 @@ internal sealed class ArmorCore
         };
     }
 
+    private ref struct LineReader
+    {
+        private ReadOnlySpan<char> remaining;
+        private bool finished;
+
+        internal LineReader(ReadOnlySpan<char> text)
+        {
+            remaining = text;
+            finished = false;
+        }
+
+        internal bool TryReadLine(out ReadOnlySpan<char> line)
+        {
+            if (finished)
+            {
+                line = default;
+                return false;
+            }
+
+#if NET8_0_OR_GREATER
+            var idx = remaining.IndexOfAny(LineBreakChars);
+#else
+            var idx = remaining.IndexOfAny('\r', '\n');
+#endif
+            if (idx < 0)
+            {
+                line = remaining;
+                remaining = default;
+                finished = true;
+                return true;
+            }
+
+            line = remaining.Slice(0, idx);
+            var advance = (remaining[idx] == '\r' && idx + 1 < remaining.Length && remaining[idx + 1] == '\n') ? 2 : 1;
+            remaining = remaining.Slice(idx + advance);
+            return true;
+        }
+    }
+
     /// <summary>
     /// Verifies that the armored text is well-formed and contains a valid CRC24 checksum.
     /// </summary>
@@ -311,7 +406,7 @@ internal sealed class ArmorCore
     /// <summary>
     /// Gets the armor type name string for encoding.
     /// </summary>
-    private string GetArmorTypeName(ArmorType type) => type switch
+    private static string GetArmorTypeName(ArmorType type) => type switch
     {
         ArmorType.Message => "MESSAGE",
         ArmorType.PublicKey => "PUBLIC KEY BLOCK",
@@ -322,18 +417,38 @@ internal sealed class ArmorCore
     };
 
     /// <summary>
-    /// Parses the armor type name string.
+    /// Parses the armor type name span.
     /// </summary>
-    private ArmorType ParseArmorType(string typeName) => typeName.ToUpperInvariant() switch
+    private static ArmorType ParseArmorType(ReadOnlySpan<char> typeName)
     {
-        "MESSAGE" => ArmorType.Message,
-        "PUBLIC KEY BLOCK" => ArmorType.PublicKey,
-        "PRIVATE KEY BLOCK" => ArmorType.PrivateKey,
-        "SECRET KEY BLOCK" => ArmorType.PrivateKey, // Alias
-        "SIGNATURE" => ArmorType.Signature,
-        "SIGNED MESSAGE" => ArmorType.SignedMessage,
-        _ => throw new FormatException($"Unknown armor type: {typeName}")
-    };
+        if (typeName.Equals("MESSAGE".AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            return ArmorType.Message;
+        }
+
+        if (typeName.Equals("PUBLIC KEY BLOCK".AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            return ArmorType.PublicKey;
+        }
+
+        if (typeName.Equals("PRIVATE KEY BLOCK".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            typeName.Equals("SECRET KEY BLOCK".AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            return ArmorType.PrivateKey;
+        }
+
+        if (typeName.Equals("SIGNATURE".AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            return ArmorType.Signature;
+        }
+
+        if (typeName.Equals("SIGNED MESSAGE".AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            return ArmorType.SignedMessage;
+        }
+
+        throw new FormatException("Unknown armor type: " + typeName.ToString());
+    }
 }
 
 /// <summary>

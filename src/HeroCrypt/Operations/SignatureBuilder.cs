@@ -55,7 +55,7 @@ namespace HeroCrypt.Operations;
 /// </remarks>
 public sealed class SignatureBuilder : IDisposable
 {
-    private readonly SyncLock syncLock = new();
+    private readonly SyncLock syncLock = SyncLock.Create();
     private SignatureAlgorithm algorithm = SignatureAlgorithm.Ed25519;
     private SecurityPolicyOptions? securityPolicy;
     private byte[]? privateKey;

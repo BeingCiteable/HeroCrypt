@@ -58,7 +58,7 @@ namespace HeroCrypt.Operations;
 /// </remarks>
 public sealed class KeyDerivationBuilder : IDisposable
 {
-    private readonly SyncLock syncLock = new();
+    private readonly SyncLock syncLock = SyncLock.Create();
     private KeyDerivationAlgorithm algorithm = KeyDerivationAlgorithm.Argon2id;
     private byte[]? password;
     private byte[]? salt;
