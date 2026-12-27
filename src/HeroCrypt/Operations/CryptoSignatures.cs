@@ -3,9 +3,7 @@ using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Ecdsa;
 using HeroCrypt.Primitives.Ed25519;
 using HeroCrypt.Primitives.Rsa;
-#if NETSTANDARD
 using HeroCrypt.Security;
-#endif
 
 namespace HeroCrypt.Operations;
 
@@ -27,11 +25,9 @@ namespace HeroCrypt.Operations;
 /// </remarks>
 public static class CryptoSignatures
 {
-#if !NETSTANDARD2_0
     private const int Sha256MacSize = 32;
     private const int Sha384MacSize = 48;
     private const int Sha512MacSize = 64;
-#endif
 
     /// <summary>
     /// Computes an HMAC-SHA256 authentication tag (JOSE HS256).
@@ -109,6 +105,174 @@ public static class CryptoSignatures
     }
 
     /// <summary>
+    /// Computes an HMAC-SHA256 authentication tag into a caller-provided buffer (JOSE HS256).
+    /// Zero-allocation on .NET 8+.
+    /// </summary>
+    /// <param name="key">The shared secret key (must be non-empty).</param>
+    /// <param name="data">The message bytes to authenticate.</param>
+    /// <param name="destination">The destination buffer (must be at least 32 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of bytes written (32 on success, 0 on failure).</param>
+    /// <returns><c>true</c> if the tag was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    public static bool TryComputeHmacSha256(
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> data,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        ValidateHmacKey(key);
+        if (destination.Length < Sha256MacSize)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+#if NETSTANDARD2_0
+        var keyArray = key.ToArray();
+        byte[]? hash = null;
+        try
+        {
+            using var hmac = new HMACSHA256(keyArray);
+            hash = hmac.ComputeHash(data.ToArray());
+            hash.CopyTo(destination);
+            bytesWritten = Sha256MacSize;
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+            if (hash is not null)
+            {
+                SecureMemoryOperations.SecureClear(hash);
+            }
+        }
+#elif NETSTANDARD2_1
+        var keyArray = key.ToArray();
+        try
+        {
+            using var hmac = new HMACSHA256(keyArray);
+            return hmac.TryComputeHash(data, destination, out bytesWritten);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+        }
+#else
+        return HMACSHA256.TryHashData(key, data, destination, out bytesWritten);
+#endif
+    }
+
+    /// <summary>
+    /// Computes an HMAC-SHA384 authentication tag into a caller-provided buffer (JOSE HS384).
+    /// Zero-allocation on .NET 8+.
+    /// </summary>
+    /// <param name="key">The shared secret key (must be non-empty).</param>
+    /// <param name="data">The message bytes to authenticate.</param>
+    /// <param name="destination">The destination buffer (must be at least 48 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of bytes written (48 on success, 0 on failure).</param>
+    /// <returns><c>true</c> if the tag was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    public static bool TryComputeHmacSha384(
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> data,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        ValidateHmacKey(key);
+        if (destination.Length < Sha384MacSize)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+#if NETSTANDARD2_0
+        var keyArray = key.ToArray();
+        byte[]? hash = null;
+        try
+        {
+            using var hmac = new HMACSHA384(keyArray);
+            hash = hmac.ComputeHash(data.ToArray());
+            hash.CopyTo(destination);
+            bytesWritten = Sha384MacSize;
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+            if (hash is not null)
+            {
+                SecureMemoryOperations.SecureClear(hash);
+            }
+        }
+#elif NETSTANDARD2_1
+        var keyArray = key.ToArray();
+        try
+        {
+            using var hmac = new HMACSHA384(keyArray);
+            return hmac.TryComputeHash(data, destination, out bytesWritten);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+        }
+#else
+        return HMACSHA384.TryHashData(key, data, destination, out bytesWritten);
+#endif
+    }
+
+    /// <summary>
+    /// Computes an HMAC-SHA512 authentication tag into a caller-provided buffer (JOSE HS512).
+    /// Zero-allocation on .NET 8+.
+    /// </summary>
+    /// <param name="key">The shared secret key (must be non-empty).</param>
+    /// <param name="data">The message bytes to authenticate.</param>
+    /// <param name="destination">The destination buffer (must be at least 64 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of bytes written (64 on success, 0 on failure).</param>
+    /// <returns><c>true</c> if the tag was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    public static bool TryComputeHmacSha512(
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> data,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        ValidateHmacKey(key);
+        if (destination.Length < Sha512MacSize)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+#if NETSTANDARD2_0
+        var keyArray = key.ToArray();
+        byte[]? hash = null;
+        try
+        {
+            using var hmac = new HMACSHA512(keyArray);
+            hash = hmac.ComputeHash(data.ToArray());
+            hash.CopyTo(destination);
+            bytesWritten = Sha512MacSize;
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+            if (hash is not null)
+            {
+                SecureMemoryOperations.SecureClear(hash);
+            }
+        }
+#elif NETSTANDARD2_1
+        var keyArray = key.ToArray();
+        try
+        {
+            using var hmac = new HMACSHA512(keyArray);
+            return hmac.TryComputeHash(data, destination, out bytesWritten);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+        }
+#else
+        return HMACSHA512.TryHashData(key, data, destination, out bytesWritten);
+#endif
+    }
+
+    /// <summary>
     /// Verifies an HMAC-SHA256 authentication tag in constant time (JOSE HS256).
     /// </summary>
     /// <param name="key">The shared secret key (must be non-empty).</param>
@@ -153,7 +317,7 @@ public static class CryptoSignatures
         Span<byte> computed = stackalloc byte[Sha256MacSize];
         try
         {
-            HMACSHA256.HashData(key, data, computed);
+            HMACSHA256.TryHashData(key, data, computed, out _);
             return CryptographicOperations.FixedTimeEquals(computed, expectedMac);
         }
         finally
@@ -208,7 +372,7 @@ public static class CryptoSignatures
         Span<byte> computed = stackalloc byte[Sha384MacSize];
         try
         {
-            HMACSHA384.HashData(key, data, computed);
+            HMACSHA384.TryHashData(key, data, computed, out _);
             return CryptographicOperations.FixedTimeEquals(computed, expectedMac);
         }
         finally
@@ -263,7 +427,7 @@ public static class CryptoSignatures
         Span<byte> computed = stackalloc byte[Sha512MacSize];
         try
         {
-            HMACSHA512.HashData(key, data, computed);
+            HMACSHA512.TryHashData(key, data, computed, out _);
             return CryptographicOperations.FixedTimeEquals(computed, expectedMac);
         }
         finally
@@ -288,6 +452,74 @@ public static class CryptoSignatures
         RSASignaturePadding padding)
     {
         return RsaCore.SignPkcs8(data, privateKeyPkcs8, hashAlgorithm, padding);
+    }
+
+    /// <summary>
+    /// Signs data using an RSA PKCS#8 DER private key into a caller-provided buffer (JOSE RS256/384/512 and PS256/384/512).
+    /// </summary>
+    /// <param name="privateKeyPkcs8">The RFC 5208 DER-encoded PKCS#8 RSA private key (minimum 2048 bits).</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="padding">The signature padding (<see cref="RSASignaturePadding.Pkcs1"/> or <see cref="RSASignaturePadding.Pss"/>).</param>
+    /// <param name="destination">The destination buffer for the signature bytes.</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><c>true</c> if the signature was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    public static bool TrySignRsa(
+        ReadOnlySpan<byte> privateKeyPkcs8,
+        ReadOnlySpan<byte> data,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        ValidateRsaSignParameters(hashAlgorithm, padding);
+
+        if (privateKeyPkcs8.IsEmpty)
+        {
+            throw new ArgumentException("RSA private key cannot be empty.", nameof(privateKeyPkcs8));
+        }
+
+#if NETSTANDARD
+        var parameters = Asn1KeyCodec.DecodeRsaPkcs8PrivateKey(privateKeyPkcs8);
+        try
+        {
+            using var rsa = RSA.Create();
+            rsa.ImportParameters(parameters);
+            ValidateMinimumRsaKeySize(rsa.KeySize);
+
+            var signatureSize = rsa.KeySize / 8;
+            if (destination.Length < signatureSize)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+#if NETSTANDARD2_1
+            return rsa.TrySignData(data, destination, hashAlgorithm, padding, out bytesWritten);
+#else
+            var signature = rsa.SignData(data.ToArray(), hashAlgorithm, padding);
+            signature.CopyTo(destination);
+            bytesWritten = signature.Length;
+            return true;
+#endif
+        }
+        finally
+        {
+            Asn1KeyCodec.ClearRsaParameters(ref parameters);
+        }
+#else
+        Asn1KeyCodec.ValidateRsaPkcs8PrivateKey(privateKeyPkcs8);
+        using var rsa = RSA.Create();
+        rsa.ImportPkcs8PrivateKey(privateKeyPkcs8, out var bytesRead);
+        if (bytesRead != privateKeyPkcs8.Length)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "RSA PKCS#8 private key contains trailing bytes.");
+        }
+
+        ValidateMinimumRsaKeySize(rsa.KeySize);
+        return rsa.TrySignData(data, destination, hashAlgorithm, padding, out bytesWritten);
+#endif
     }
 
     /// <summary>
@@ -340,6 +572,98 @@ public static class CryptoSignatures
         HashAlgorithmName hashAlgorithm)
     {
         return EcdsaCore.SignDer(data, privateKeyDer, hashAlgorithm, curveSizeBits);
+    }
+
+    /// <summary>
+    /// Signs data using an ECDSA PKCS#8 or SEC1 DER private key into a caller-provided buffer in IEEE P1363 (r || s) format.
+    /// </summary>
+    /// <param name="privateKey">The DER-encoded PKCS#8 or SEC1 ECDSA private key.</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="destination">The destination buffer (at least 64, 96, or 132 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><c>true</c> if the signature was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    public static bool TrySignEcdsa(
+        ReadOnlySpan<byte> privateKey,
+        ReadOnlySpan<byte> data,
+        int curveSizeBits,
+        HashAlgorithmName hashAlgorithm,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        ValidateSha2HashAlgorithm(hashAlgorithm);
+        var expectedSignatureLength = Asn1KeyCodec.GetEcdsaSignatureLength(curveSizeBits);
+
+        if (privateKey.IsEmpty)
+        {
+            throw new ArgumentException("ECDSA private key cannot be empty.", nameof(privateKey));
+        }
+
+#if NETSTANDARD
+        var parameters = Asn1KeyCodec.DecodeEcdsaPrivateKey(privateKey, curveSizeBits);
+        try
+        {
+            using var ecdsa = ECDsa.Create(parameters);
+            if (destination.Length < expectedSignatureLength)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+#if NETSTANDARD2_1
+            return ecdsa.TrySignData(data, destination, hashAlgorithm, out bytesWritten);
+#else
+            var signature = ecdsa.SignData(data.ToArray(), hashAlgorithm);
+            if (signature.Length != expectedSignatureLength)
+            {
+                throw new CryptographicException(
+                    $"Unexpected ECDSA signature length {signature.Length}; expected {expectedSignatureLength} bytes (IEEE P1363).");
+            }
+
+            signature.CopyTo(destination);
+            bytesWritten = signature.Length;
+            return true;
+#endif
+        }
+        finally
+        {
+            Asn1KeyCodec.ClearEcParameters(ref parameters);
+        }
+#else
+        var format = Asn1KeyCodec.InspectEcdsaPrivateKey(privateKey, curveSizeBits);
+        using var ecdsa = ECDsa.Create();
+        int bytesRead;
+        if (format == EcPrivateKeyFormat.Pkcs8)
+        {
+            ecdsa.ImportPkcs8PrivateKey(privateKey, out bytesRead);
+        }
+        else
+        {
+            ecdsa.ImportECPrivateKey(privateKey, out bytesRead);
+        }
+
+        if (bytesRead != privateKey.Length)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.TrailingBytes,
+                "ECDSA private key contains trailing bytes.");
+        }
+
+        if (ecdsa.KeySize != curveSizeBits)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.CurveMismatch,
+                $"ECDSA key curve size mismatch: expected P-{curveSizeBits}, got {ecdsa.KeySize}-bit key.");
+        }
+
+        if (destination.Length < expectedSignatureLength)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        return ecdsa.TrySignData(data, destination, hashAlgorithm, DSASignatureFormat.IeeeP1363FixedFieldConcatenation, out bytesWritten);
+#endif
     }
 
     /// <summary>
@@ -399,6 +723,35 @@ public static class CryptoSignatures
     }
 
     /// <summary>
+    /// Signs data using an Ed25519 private key into a caller-provided buffer without heap allocations (JOSE EdDSA).
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed25519 private key: a 32-byte raw seed, a 64-byte expanded key (deriving the signing nonce
+    /// solely from the first 32-byte seed), or a canonical RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <param name="message">The message bytes to sign.</param>
+    /// <param name="destination">The destination buffer (must be at least 64 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains 64 on success or 0 if <paramref name="destination"/> is too small.</param>
+    /// <returns><c>true</c> if the 64-byte signature was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    public static bool TrySignEd25519(
+        ReadOnlySpan<byte> privateKey,
+        ReadOnlySpan<byte> message,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        if (!Ed25519Core.TrySign(message, privateKey, destination))
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        bytesWritten = Ed25519Core.SIGNATURE_SIZE;
+        return true;
+    }
+
+    /// <summary>
     /// Verifies an Ed25519 signature (JOSE EdDSA).
     /// </summary>
     /// <param name="publicKey">
@@ -428,6 +781,47 @@ public static class CryptoSignatures
         if (key.IsEmpty)
         {
             throw new ArgumentException("HMAC key cannot be empty.", nameof(key));
+        }
+    }
+
+    private static void ValidateSha2HashAlgorithm(HashAlgorithmName hashAlgorithm)
+    {
+        if (hashAlgorithm != HashAlgorithmName.SHA256 &&
+            hashAlgorithm != HashAlgorithmName.SHA384 &&
+            hashAlgorithm != HashAlgorithmName.SHA512)
+        {
+            throw new ArgumentException(
+                $"Unsupported hash algorithm '{hashAlgorithm.Name}'. Supported algorithms are SHA256, SHA384, and SHA512.",
+                nameof(hashAlgorithm));
+        }
+    }
+
+    private static void ValidateRsaSignParameters(HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+    {
+#if NETSTANDARD
+        if (padding is null)
+        {
+            throw new ArgumentNullException(nameof(padding));
+        }
+#else
+        ArgumentNullException.ThrowIfNull(padding);
+#endif
+
+        if (padding != RSASignaturePadding.Pkcs1 && padding != RSASignaturePadding.Pss)
+        {
+            throw new ArgumentException("Only PKCS#1 v1.5 and PSS RSA signature paddings are supported.", nameof(padding));
+        }
+
+        ValidateSha2HashAlgorithm(hashAlgorithm);
+    }
+
+    private static void ValidateMinimumRsaKeySize(int keySizeBits)
+    {
+        if (keySizeBits < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.WeakKeySize,
+                $"RSA key size {keySizeBits} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
         }
     }
 }
