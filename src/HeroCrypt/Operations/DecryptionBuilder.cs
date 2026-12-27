@@ -896,21 +896,20 @@ public sealed class DecryptionBuilder : IDisposable
 #endif
 
 #if NET10_0_OR_GREATER
-#pragma warning disable SYSLIB5006
     private byte[] DecryptMLKemAesGcm(byte[] ciphertext, byte[] secretKeyPemBytes, byte[] nonce, byte[] aad, byte[]? encapsulatedKey, MLKemCore.SecurityLevel level)
     {
         if (encapsulatedKey == null)
             throw new InvalidOperationException("Encapsulated key must be set using WithEncapsulatedKey() or FromEncryptionResult()");
 
+        var activePolicy = securityPolicy ?? SecurityPolicy.CurrentPolicy;
         var secretKeyPem = System.Text.Encoding.UTF8.GetString(secretKeyPemBytes);
 
-        using var importedKey = MLKem.ImportFromPem(secretKeyPem);
-        MLKemCore.ValidateLevel(importedKey, level);
+        using var importedKey = new MLKemCore(activePolicy).ImportPrivateKey(secretKeyPem, level);
         var sharedSecret = importedKey.Decapsulate(encapsulatedKey);
 
         try
         {
-            return new AesGcmCore((securityPolicy ?? SecurityPolicy.CurrentPolicy)).Decrypt(ciphertext, sharedSecret, nonce, aad);
+            return new AesGcmCore(activePolicy).Decrypt(ciphertext, sharedSecret, nonce, aad);
         }
         finally
         {
@@ -923,21 +922,20 @@ public sealed class DecryptionBuilder : IDisposable
         if (encapsulatedKey == null)
             throw new InvalidOperationException("Encapsulated key must be set using WithEncapsulatedKey() or FromEncryptionResult()");
 
+        var activePolicy = securityPolicy ?? SecurityPolicy.CurrentPolicy;
         var secretKeyPem = System.Text.Encoding.UTF8.GetString(secretKeyPemBytes);
 
-        using var importedKey = MLKem.ImportFromPem(secretKeyPem);
-        MLKemCore.ValidateLevel(importedKey, level);
+        using var importedKey = new MLKemCore(activePolicy).ImportPrivateKey(secretKeyPem, level);
         var sharedSecret = importedKey.Decapsulate(encapsulatedKey);
 
         try
         {
-            return new ChaCha20Poly1305Core((securityPolicy ?? SecurityPolicy.CurrentPolicy)).Decrypt(ciphertext, sharedSecret, nonce, aad);
+            return new ChaCha20Poly1305Core(activePolicy).Decrypt(ciphertext, sharedSecret, nonce, aad);
         }
         finally
         {
             SecureMemoryOperations.SecureClear(sharedSecret);
         }
     }
-#pragma warning restore SYSLIB5006
 #endif
 }
