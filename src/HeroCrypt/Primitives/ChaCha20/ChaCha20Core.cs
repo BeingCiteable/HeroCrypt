@@ -66,6 +66,20 @@ internal sealed class ChaCha20Core
     public void Transform(Span<byte> output, ReadOnlySpan<byte> input, ReadOnlySpan<byte> key,
         ReadOnlySpan<byte> nonce, uint counter = 0)
     {
+        TransformStatic(output, input, key, nonce, counter);
+    }
+
+    /// <summary>
+    /// Stateless zero-allocation ChaCha20 stream transform.
+    /// </summary>
+    /// <param name="output">Output buffer</param>
+    /// <param name="input">Input buffer</param>
+    /// <param name="key">32-byte key</param>
+    /// <param name="nonce">12-byte nonce</param>
+    /// <param name="counter">Initial counter value</param>
+    internal static void TransformStatic(Span<byte> output, ReadOnlySpan<byte> input, ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce, uint counter = 0)
+    {
         if (key.Length != KEY_SIZE)
         {
             throw new ArgumentException($"Key must be {KEY_SIZE} bytes", nameof(key));
@@ -87,8 +101,10 @@ internal sealed class ChaCha20Core
             throw new CryptographicException("ChaCha20 counter overflow: requested input exceeds the remaining counter space.");
         }
 
-        // Wipe owned key-derived state on normal and exceptional exits.
+        // Hoist all stackalloc buffers outside loops and wipe on normal and exceptional exits.
         Span<uint> state = stackalloc uint[16];
+        Span<uint> workingState = stackalloc uint[16];
+        Span<byte> keystream = stackalloc byte[BLOCK_SIZE];
         try
         {
             InitializeState(state, key, nonce, counter);
@@ -97,62 +113,77 @@ internal sealed class ChaCha20Core
             int outputOffset = 0;
             int remaining = input.Length;
 
-            // Process full blocks
+            // Process full 64-byte blocks
             while (remaining >= BLOCK_SIZE)
             {
-                if (IsHardwareAccelerated && remaining >= BLOCK_SIZE * 4 && state[12] <= uint.MaxValue - 4)
-                {
-                    // Process 4 blocks in parallel using SIMD
-                    ProcessFourBlocksSIMD(
-                        output.Slice(outputOffset, BLOCK_SIZE * 4),
-                        input.Slice(inputOffset, BLOCK_SIZE * 4),
-                        state);
+                GenerateKeystreamCore(keystream, state, workingState);
 
-                    inputOffset += BLOCK_SIZE * 4;
-                    outputOffset += BLOCK_SIZE * 4;
-                    remaining -= BLOCK_SIZE * 4;
-                    // Counter already incremented by ProcessFourBlocksSIMD
+                var inSlice = input.Slice(inputOffset, BLOCK_SIZE);
+                var outSlice = output.Slice(outputOffset, BLOCK_SIZE);
+                for (int i = 0; i < BLOCK_SIZE; i++)
+                {
+                    outSlice[i] = (byte)(inSlice[i] ^ keystream[i]);
                 }
-                else
-                {
-                    // Process single block
-                    ProcessSingleBlock(
-                        output.Slice(outputOffset, BLOCK_SIZE),
-                        input.Slice(inputOffset, BLOCK_SIZE),
-                        state);
 
-                    inputOffset += BLOCK_SIZE;
-                    outputOffset += BLOCK_SIZE;
-                    remaining -= BLOCK_SIZE;
-                    // The last counter value is valid for the final block. Only
-                    // advance when another block still needs processing.
-                    if (remaining > 0)
-                    {
-                        IncrementCounter(state, 1);
-                    }
+                inputOffset += BLOCK_SIZE;
+                outputOffset += BLOCK_SIZE;
+                remaining -= BLOCK_SIZE;
+
+                // The last counter value is valid for the final block. Only
+                // advance when another block still needs processing.
+                if (remaining > 0)
+                {
+                    IncrementCounter(state, 1);
                 }
             }
 
             // Process final partial block
             if (remaining > 0)
             {
-                Span<byte> keystream = stackalloc byte[BLOCK_SIZE];
-                try
+                GenerateKeystreamCore(keystream, state, workingState);
+                for (int i = 0; i < remaining; i++)
                 {
-                    GenerateKeystream(keystream, state);
-                    for (int i = 0; i < remaining; i++)
-                    {
-                        output[outputOffset + i] = (byte)(input[inputOffset + i] ^ keystream[i]);
-                    }
-                }
-                finally
-                {
-                    SecureMemoryOperations.SecureClear(keystream);
+                    output[outputOffset + i] = (byte)(input[inputOffset + i] ^ keystream[i]);
                 }
             }
         }
         finally
         {
+            SecureMemoryOperations.SecureClear(keystream);
+            SecureMemoryOperations.SecureClear(workingState);
+            SecureMemoryOperations.SecureClear(state);
+        }
+    }
+
+    /// <summary>
+    /// Generates a single 64-byte ChaCha20 keystream block for the given key, nonce, and counter.
+    /// Used for RFC 8439 Poly1305 one-time key derivation (counter = 0).
+    /// </summary>
+    internal static void GenerateBlock(Span<byte> output, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, uint counter = 0)
+    {
+        if (output.Length < BLOCK_SIZE)
+        {
+            throw new ArgumentException($"Output must be at least {BLOCK_SIZE} bytes", nameof(output));
+        }
+        if (key.Length != KEY_SIZE)
+        {
+            throw new ArgumentException($"Key must be {KEY_SIZE} bytes", nameof(key));
+        }
+        if (nonce.Length != NONCE_SIZE)
+        {
+            throw new ArgumentException($"Nonce must be {NONCE_SIZE} bytes", nameof(nonce));
+        }
+
+        Span<uint> state = stackalloc uint[16];
+        Span<uint> workingState = stackalloc uint[16];
+        try
+        {
+            InitializeState(state, key, nonce, counter);
+            GenerateKeystreamCore(output, state, workingState);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(workingState);
             SecureMemoryOperations.SecureClear(state);
         }
     }
@@ -178,26 +209,7 @@ internal sealed class ChaCha20Core
         Span<uint> workingState = stackalloc uint[16];
         try
         {
-            state.CopyTo(workingState);
-
-            // Perform 20 rounds (10 double rounds)
-            ChaCha20Round(workingState);
-
-            // Add initial state
-            for (int i = 0; i < 16; i++)
-            {
-                workingState[i] += state[i];
-            }
-
-            // Convert to bytes
-            for (int i = 0; i < 16; i++)
-            {
-                uint value = workingState[i];
-                output[i * 4] = (byte)value;
-                output[(i * 4) + 1] = (byte)(value >> 8);
-                output[(i * 4) + 2] = (byte)(value >> 16);
-                output[(i * 4) + 3] = (byte)(value >> 24);
-            }
+            GenerateKeystreamCore(output, state, workingState);
         }
         finally
         {
@@ -205,11 +217,36 @@ internal sealed class ChaCha20Core
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void GenerateKeystreamCore(Span<byte> output, ReadOnlySpan<uint> state, Span<uint> workingState)
+    {
+        state.CopyTo(workingState);
+
+        // Perform 20 rounds (10 double rounds)
+        ChaChaUtils.DoubleRound(workingState);
+
+        // Add initial state
+        for (int i = 0; i < 16; i++)
+        {
+            workingState[i] += state[i];
+        }
+
+        // Convert to bytes
+        for (int i = 0; i < 16; i++)
+        {
+            uint value = workingState[i];
+            output[i * 4] = (byte)value;
+            output[(i * 4) + 1] = (byte)(value >> 8);
+            output[(i * 4) + 2] = (byte)(value >> 16);
+            output[(i * 4) + 3] = (byte)(value >> 24);
+        }
+    }
+
     /// <summary>
     /// Initializes ChaCha20 state
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void InitializeState(Span<uint> state, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, uint counter)
+    private static void InitializeState(Span<uint> state, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, uint counter)
     {
         // constants
         state[0] = Constants[0];
@@ -242,20 +279,11 @@ internal sealed class ChaCha20Core
     }
 
     /// <summary>
-    /// Performs ChaCha20 round function (20 rounds)
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ChaCha20Round(Span<uint> state)
-    {
-        ChaChaUtils.DoubleRound(state);
-    }
-
-    /// <summary>
     /// Increments the counter in the state with overflow detection
     /// </summary>
     /// <exception cref="CryptographicException">Thrown when counter would overflow and cause keystream reuse</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void IncrementCounter(Span<uint> state, uint increment)
+    private static void IncrementCounter(Span<uint> state, uint increment)
     {
         // Check for counter overflow to prevent keystream reuse (catastrophic security failure)
         // ChaCha20 counter is 32-bit, wrapping would cause same keystream to be generated
@@ -266,62 +294,6 @@ internal sealed class ChaCha20Core
                 "ChaCha20 counter overflow: cannot encrypt more than 256GB with a single key/nonce pair.");
         }
         state[12] = currentCounter + increment;
-    }
-
-    /// <summary>
-    /// Processes a single 64-byte block
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ProcessSingleBlock(Span<byte> output, ReadOnlySpan<byte> input, ReadOnlySpan<uint> state)
-    {
-        Span<byte> keystream = stackalloc byte[BLOCK_SIZE];
-        try
-        {
-            GenerateKeystream(keystream, state);
-
-            // XOR input with keystream.
-            for (int i = 0; i < BLOCK_SIZE; i++)
-            {
-                output[i] = (byte)(input[i] ^ keystream[i]);
-            }
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(keystream);
-        }
-    }
-
-    /// <summary>
-    /// Processes four blocks in parallel using SIMD.
-    /// NOTE: This method increments the counter internally by 4 after processing.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ProcessFourBlocksSIMD(Span<byte> output, ReadOnlySpan<byte> input, Span<uint> state)
-    {
-        if (!IsHardwareAccelerated)
-        {
-            // Fallback to sequential processing
-            for (int i = 0; i < 4; i++)
-            {
-                ProcessSingleBlock(
-                    output.Slice(i * BLOCK_SIZE, BLOCK_SIZE),
-                    input.Slice(i * BLOCK_SIZE, BLOCK_SIZE),
-                    state);
-                IncrementCounter(state, 1);
-            }
-            return;
-        }
-
-        // SIMD implementation would go here
-        // For now, use sequential fallback
-        for (int i = 0; i < 4; i++)
-        {
-            ProcessSingleBlock(
-                output.Slice(i * BLOCK_SIZE, BLOCK_SIZE),
-                input.Slice(i * BLOCK_SIZE, BLOCK_SIZE),
-                state);
-            IncrementCounter(state, 1);
-        }
     }
 
     /// <summary>

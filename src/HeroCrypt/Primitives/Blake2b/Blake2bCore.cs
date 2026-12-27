@@ -193,8 +193,105 @@ internal sealed class Blake2bCore
         ReadOnlySpan<byte> salt = default,
         ReadOnlySpan<byte> personalization = default)
     {
-        // Validate hash algorithm against security policy
-        policy.ValidateHash("BLAKE2b");
+        return ComputeHashStatic(input, outputLength, key, salt, personalization, policy);
+    }
+
+    /// <summary>
+    /// Computes a Blake2b hash directly into a caller-provided destination span with zero heap allocations.
+    /// </summary>
+    /// <param name="data">Input data to hash.</param>
+    /// <param name="destination">Destination span whose length (1-64 bytes) determines the digest size.</param>
+    /// <param name="key">Optional key for keyed hashing (max 64 bytes).</param>
+    /// <param name="salt">Optional salt value (must be empty or exactly 16 bytes).</param>
+    /// <param name="personalization">Optional personalization value (must be empty or exactly 16 bytes).</param>
+    /// <exception cref="ArgumentException">Thrown when parameters are invalid.</exception>
+    public void ComputeHash(
+        ReadOnlySpan<byte> data,
+        Span<byte> destination,
+        ReadOnlySpan<byte> key = default,
+        ReadOnlySpan<byte> salt = default,
+        ReadOnlySpan<byte> personalization = default)
+    {
+        TryComputeHashStatic(data, destination, out _, destination.Length, key, salt, personalization, policy);
+    }
+
+    /// <summary>
+    /// Attempts to compute a Blake2b hash directly into a caller-provided destination span with zero heap allocations.
+    /// </summary>
+    /// <param name="data">Input data to hash.</param>
+    /// <param name="destination">Destination span to receive the digest.</param>
+    /// <param name="bytesWritten">Number of bytes written to <paramref name="destination"/>, or 0 if it was too small.</param>
+    /// <param name="outputLength">Output hash length in bytes (1-64, default: 64).</param>
+    /// <param name="key">Optional key for keyed hashing (max 64 bytes).</param>
+    /// <param name="salt">Optional salt value (must be empty or exactly 16 bytes).</param>
+    /// <param name="personalization">Optional personalization value (must be empty or exactly 16 bytes).</param>
+    /// <returns><c>true</c> if the hash was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentException">Thrown when parameters are invalid.</exception>
+    public bool TryComputeHash(
+        ReadOnlySpan<byte> data,
+        Span<byte> destination,
+        out int bytesWritten,
+        int outputLength = 64,
+        ReadOnlySpan<byte> key = default,
+        ReadOnlySpan<byte> salt = default,
+        ReadOnlySpan<byte> personalization = default)
+    {
+        return TryComputeHashStatic(data, destination, out bytesWritten, outputLength, key, salt, personalization, policy);
+    }
+
+    /// <summary>
+    /// Stateless helper that validates parameters and allocates only the output digest array.
+    /// </summary>
+    internal static byte[] ComputeHashStatic(
+        ReadOnlySpan<byte> input,
+        int outputLength = 64,
+        ReadOnlySpan<byte> key = default,
+        ReadOnlySpan<byte> salt = default,
+        ReadOnlySpan<byte> personalization = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        ValidateParameters(outputLength, key, salt, personalization, policy);
+
+        byte[] output = new byte[outputLength];
+        ComputeHashZeroAlloc(input, output, outputLength, key, salt, personalization);
+        return output;
+    }
+
+    /// <summary>
+    /// Stateless zero-allocation BLAKE2b computation into a caller-provided span.
+    /// </summary>
+    internal static bool TryComputeHashStatic(
+        ReadOnlySpan<byte> data,
+        Span<byte> destination,
+        out int bytesWritten,
+        int outputLength = 64,
+        ReadOnlySpan<byte> key = default,
+        ReadOnlySpan<byte> salt = default,
+        ReadOnlySpan<byte> personalization = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        ValidateParameters(outputLength, key, salt, personalization, policy);
+
+        if (destination.Length < outputLength)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        ComputeHashZeroAlloc(data, destination[..outputLength], outputLength, key, salt, personalization);
+        bytesWritten = outputLength;
+        return true;
+    }
+
+    private static void ValidateParameters(
+        int outputLength,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> salt,
+        ReadOnlySpan<byte> personalization,
+        SecurityPolicyOptions? policy)
+    {
+        // Validate hash algorithm against security policy using pre-uppercased name to avoid string allocations
+        SecurityPolicy.GetEffective(policy).ValidateHash("BLAKE2B");
 
         if (outputLength is < 1 or > 64)
         {
@@ -206,30 +303,15 @@ internal sealed class Blake2bCore
             throw new ArgumentException("Key length must not exceed 64 bytes", nameof(key));
         }
 
-        Blake2bParams parameters = Blake2bParams.Default(outputLength);
-        parameters.KeyLength = (byte)key.Length;
-
-        if (!salt.IsEmpty)
+        if (!salt.IsEmpty && salt.Length != 16)
         {
-            if (salt.Length != 16)
-            {
-                throw new ArgumentException("Salt must be exactly 16 bytes", nameof(salt));
-            }
-
-            parameters.Salt = salt.ToArray();
+            throw new ArgumentException("Salt must be exactly 16 bytes", nameof(salt));
         }
 
-        if (!personalization.IsEmpty)
+        if (!personalization.IsEmpty && personalization.Length != 16)
         {
-            if (personalization.Length != 16)
-            {
-                throw new ArgumentException("Personalization must be exactly 16 bytes", nameof(personalization));
-            }
-
-            parameters.Personalization = personalization.ToArray();
+            throw new ArgumentException("Personalization must be exactly 16 bytes", nameof(personalization));
         }
-
-        return ComputeHashInternal(input, parameters, key);
     }
 
     /// <summary>
@@ -243,7 +325,7 @@ internal sealed class Blake2bCore
     public byte[] ComputeLongHash(ReadOnlySpan<byte> input, int outputLength)
     {
         // Validate hash algorithm against security policy
-        policy.ValidateHash("BLAKE2b");
+        policy.ValidateHash("BLAKE2B");
 
         if (outputLength < 1)
         {
@@ -269,22 +351,24 @@ internal sealed class Blake2bCore
                 int r = ((outputLength + 31) / 32) - 2;
 
                 // V_1 = H^(64)(LE32(T) || A)
-                byte[] v = ComputeHash(inputWithLength, 64);
+                Span<byte> v = stackalloc byte[64];
+                Span<byte> nextV = stackalloc byte[64];
 
                 try
                 {
+                    ComputeHashZeroAlloc(inputWithLength, v, 64, default, default, default);
+
                     // W_1: first 32 bytes of V_1
-                    Array.Copy(v, 0, output, 0, 32);
+                    v[..32].CopyTo(output.AsSpan(0, 32));
                     int position = 32;
 
                     // Generate V_2, V_3, ..., V_r
                     for (int i = 1; i < r; i++)
                     {
-                        var oldV = v;
-                        v = ComputeHash(oldV, 64);
-                        SecureMemoryOperations.SecureClear(oldV);
+                        ComputeHashZeroAlloc(v, nextV, 64, default, default, default);
+                        nextV.CopyTo(v);
 
-                        Array.Copy(v, 0, output, position, 32);
+                        v[..32].CopyTo(output.AsSpan(position, 32));
                         position += 32;
                     }
 
@@ -292,14 +376,13 @@ internal sealed class Blake2bCore
                     int finalLength = outputLength - (32 * r);
                     if (finalLength > 0)
                     {
-                        byte[] finalBlock = ComputeHash(v, finalLength);
-                        Array.Copy(finalBlock, 0, output, position, finalLength);
-                        SecureMemoryOperations.SecureClear(finalBlock);
+                        ComputeHashZeroAlloc(v, output.AsSpan(position, finalLength), finalLength, default, default, default);
                     }
                 }
                 finally
                 {
                     SecureMemoryOperations.SecureClear(v);
+                    SecureMemoryOperations.SecureClear(nextV);
                 }
 
                 return output;
@@ -311,78 +394,119 @@ internal sealed class Blake2bCore
         }
     }
 
-    private byte[] ComputeHashInternal(ReadOnlySpan<byte> input, Blake2bParams parameters, ReadOnlySpan<byte> key)
+    private static void ComputeHashZeroAlloc(
+        ReadOnlySpan<byte> input,
+        Span<byte> destination,
+        int outputLength,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> salt,
+        ReadOnlySpan<byte> personalization)
     {
-        // Initialize hash state with parameter block
-        ulong[] h = new ulong[8];
-        Array.Copy(Blake2bIv, h, 8);
-        ulong[] paramWords = parameters.ToWords();
-        for (int i = 0; i < 8; i++)
-        {
-            h[i] ^= paramWords[i];
-        }
-
-        int bytesCompressed = 0;
-        byte[] buffer = new byte[128];
-        int bufferLength = 0;
-
-        ulong[] m = new ulong[16];
-        ulong[] v = new ulong[16];
+        Span<ulong> h = stackalloc ulong[8];
+        Span<byte> paramBytes = stackalloc byte[64];
+        Span<byte> buffer = stackalloc byte[128];
+        Span<ulong> m = stackalloc ulong[16];
+        Span<ulong> v = stackalloc ulong[16];
+        Span<byte> lastBytes = stackalloc byte[8];
 
         try
         {
-            // If keyed, process the key as the first block
-            if (key.Length > 0)
+            // Build parameter block in stackalloc storage (sequential: fanout=1, depth=1)
+            paramBytes.Clear();
+            paramBytes[0] = (byte)outputLength;
+            paramBytes[1] = (byte)key.Length;
+            paramBytes[2] = 1; // FanOut
+            paramBytes[3] = 1; // Depth
+
+            if (!salt.IsEmpty)
             {
+                salt.CopyTo(paramBytes.Slice(32, 16));
+            }
+
+            if (!personalization.IsEmpty)
+            {
+                personalization.CopyTo(paramBytes.Slice(48, 16));
+            }
+
+            // Initialize hash state with IV XOR parameter block words
+            for (int i = 0; i < 8; i++)
+            {
+                h[i] = Blake2bIv[i] ^ BinaryHelpers.ReadUInt64LittleEndian(paramBytes, i * 8);
+            }
+
+            ulong bytesCompressed = 0;
+
+            // If keyed, process the key as the first 128-byte zero-padded block
+            if (!key.IsEmpty)
+            {
+                buffer.Clear();
                 key.CopyTo(buffer);
-                bufferLength = 128; // Key block is always padded to 128 bytes
-            }
 
-            // Process input
-            for (int i = 0; i < input.Length; i++)
-            {
-                if (bufferLength == 128)
+                if (input.IsEmpty)
                 {
-                    bytesCompressed += 128;
-                    Compress(h, buffer, bytesCompressed, false, m, v);
-                    bufferLength = 0;
-                    SecureMemoryOperations.SecureClear(buffer);
+                    // Key block is the sole (final) block
+                    bytesCompressed = 128;
+                    Compress(h, buffer, bytesCompressed, isLastBlock: true, m, v);
+                    WriteOutput(h, destination, outputLength, lastBytes);
+                    return;
                 }
-                buffer[bufferLength++] = input[i];
+
+                bytesCompressed = 128;
+                Compress(h, buffer, bytesCompressed, isLastBlock: false, m, v);
             }
 
-            // Process final block
-            bytesCompressed += bufferLength;
-            Compress(h, buffer, bytesCompressed, true, m, v);
-
-            // Output hash bytes
-            byte[] output = new byte[parameters.DigestSize];
-            for (int i = 0; i < parameters.DigestSize / 8; i++)
+            // Process all strictly non-final 128-byte blocks directly from input without copying
+            int offset = 0;
+            int remaining = input.Length;
+            while (remaining > 128)
             {
-                BinaryHelpers.WriteUInt64LittleEndian(output, i * 8, h[i]);
+                bytesCompressed += 128;
+                Compress(h, input.Slice(offset, 128), bytesCompressed, isLastBlock: false, m, v);
+                offset += 128;
+                remaining -= 128;
             }
 
-            // Handle remaining bytes
-            if (parameters.DigestSize % 8 != 0)
+            // Process final block (0..128 bytes), zero-padded to 128 bytes
+            buffer.Clear();
+            if (remaining > 0)
             {
-                byte[] lastBytes = new byte[8];
-                BinaryHelpers.WriteUInt64LittleEndian(lastBytes, 0, h[parameters.DigestSize / 8]);
-                Array.Copy(lastBytes, 0, output, parameters.DigestSize / 8 * 8, parameters.DigestSize % 8);
+                input.Slice(offset, remaining).CopyTo(buffer);
             }
 
-            return output;
+            bytesCompressed += (ulong)remaining;
+            Compress(h, buffer, bytesCompressed, isLastBlock: true, m, v);
+
+            WriteOutput(h, destination, outputLength, lastBytes);
         }
         finally
         {
             SecureMemoryOperations.SecureClear(h);
+            SecureMemoryOperations.SecureClear(paramBytes);
             SecureMemoryOperations.SecureClear(buffer);
             SecureMemoryOperations.SecureClear(m);
             SecureMemoryOperations.SecureClear(v);
-            SecureMemoryOperations.SecureClear(paramWords);
+            SecureMemoryOperations.SecureClear(lastBytes);
         }
     }
 
-    private static void Compress(ulong[] h, byte[] messageBlock, int bytesCompressed, bool isLastBlock, ulong[] m, ulong[] v)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteOutput(ReadOnlySpan<ulong> h, Span<byte> destination, int outputLength, Span<byte> lastBytes)
+    {
+        int fullWords = outputLength / 8;
+        for (int i = 0; i < fullWords; i++)
+        {
+            BinaryHelpers.WriteUInt64LittleEndian(destination, i * 8, h[i]);
+        }
+
+        int remainder = outputLength % 8;
+        if (remainder != 0)
+        {
+            BinaryHelpers.WriteUInt64LittleEndian(lastBytes, 0, h[fullWords]);
+            lastBytes[..remainder].CopyTo(destination.Slice(fullWords * 8, remainder));
+        }
+    }
+
+    private static void Compress(Span<ulong> h, ReadOnlySpan<byte> messageBlock, ulong bytesCompressed, bool isLastBlock, Span<ulong> m, Span<ulong> v)
     {
         // Convert message block to 16 64-bit words
         for (int i = 0; i < 16; i++)
@@ -391,11 +515,11 @@ internal sealed class Blake2bCore
         }
 
         // Initialize working vector
-        Array.Copy(h, v, 8);
-        Array.Copy(Blake2bIv, 0, v, 8, 8);
+        h.CopyTo(v);
+        Blake2bIv.AsSpan().CopyTo(v.Slice(8, 8));
 
         // XOR in counter and final block flag
-        v[12] ^= (ulong)bytesCompressed;
+        v[12] ^= bytesCompressed;
         v[13] ^= 0; // High 64 bits of counter
         if (isLastBlock)
         {
@@ -405,17 +529,19 @@ internal sealed class Blake2bCore
         // 12 rounds of mixing
         for (int round = 0; round < 12; round++)
         {
+            int sigmaRow = round % 10;
+
             // Column step
-            G(v, 0, 4, 8, 12, m[Blake2bSigma[round % 10, 0]], m[Blake2bSigma[round % 10, 1]]);
-            G(v, 1, 5, 9, 13, m[Blake2bSigma[round % 10, 2]], m[Blake2bSigma[round % 10, 3]]);
-            G(v, 2, 6, 10, 14, m[Blake2bSigma[round % 10, 4]], m[Blake2bSigma[round % 10, 5]]);
-            G(v, 3, 7, 11, 15, m[Blake2bSigma[round % 10, 6]], m[Blake2bSigma[round % 10, 7]]);
+            G(v, 0, 4, 8, 12, m[Blake2bSigma[sigmaRow, 0]], m[Blake2bSigma[sigmaRow, 1]]);
+            G(v, 1, 5, 9, 13, m[Blake2bSigma[sigmaRow, 2]], m[Blake2bSigma[sigmaRow, 3]]);
+            G(v, 2, 6, 10, 14, m[Blake2bSigma[sigmaRow, 4]], m[Blake2bSigma[sigmaRow, 5]]);
+            G(v, 3, 7, 11, 15, m[Blake2bSigma[sigmaRow, 6]], m[Blake2bSigma[sigmaRow, 7]]);
 
             // Diagonal step
-            G(v, 0, 5, 10, 15, m[Blake2bSigma[round % 10, 8]], m[Blake2bSigma[round % 10, 9]]);
-            G(v, 1, 6, 11, 12, m[Blake2bSigma[round % 10, 10]], m[Blake2bSigma[round % 10, 11]]);
-            G(v, 2, 7, 8, 13, m[Blake2bSigma[round % 10, 12]], m[Blake2bSigma[round % 10, 13]]);
-            G(v, 3, 4, 9, 14, m[Blake2bSigma[round % 10, 14]], m[Blake2bSigma[round % 10, 15]]);
+            G(v, 0, 5, 10, 15, m[Blake2bSigma[sigmaRow, 8]], m[Blake2bSigma[sigmaRow, 9]]);
+            G(v, 1, 6, 11, 12, m[Blake2bSigma[sigmaRow, 10]], m[Blake2bSigma[sigmaRow, 11]]);
+            G(v, 2, 7, 8, 13, m[Blake2bSigma[sigmaRow, 12]], m[Blake2bSigma[sigmaRow, 13]]);
+            G(v, 3, 4, 9, 14, m[Blake2bSigma[sigmaRow, 14]], m[Blake2bSigma[sigmaRow, 15]]);
         }
 
         // Finalize hash value
@@ -426,7 +552,7 @@ internal sealed class Blake2bCore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void G(ulong[] v, int a, int b, int c, int d, ulong x, ulong y)
+    private static void G(Span<ulong> v, int a, int b, int c, int d, ulong x, ulong y)
     {
         v[a] = v[a] + v[b] + x;
         v[d] = BitOperations.RotateRight(v[d] ^ v[a], 32);

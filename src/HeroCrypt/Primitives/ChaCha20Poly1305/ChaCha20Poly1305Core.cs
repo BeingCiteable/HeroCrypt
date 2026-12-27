@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.ChaCha20;
+using HeroCrypt.Primitives.Poly1305;
 #if NETSTANDARD2_0
 using HeroCrypt.Polyfills;
 #endif
@@ -32,15 +33,13 @@ public readonly struct ChaCha20Poly1305EncryptionResult
 /// </summary>
 internal sealed class ChaCha20Poly1305Core
 {
-    private readonly ChaCha20Core chaCha20Core;
-
     private SecurityPolicyOptions? Policy { get; }
 
     private SecurityPolicyOptions EffectivePolicy => SecurityPolicy.GetEffective(Policy);
 
-    private const int KEY_SIZE = 32;
-    private const int NONCE_SIZE = 12;
-    private const int TAG_SIZE = 16;
+    internal const int KEY_SIZE = 32;
+    internal const int NONCE_SIZE = 12;
+    internal const int TAG_SIZE = 16;
 
     /// <summary>
     /// Initializes a ChaCha20Poly1305Core with the effective security policy.
@@ -49,7 +48,191 @@ internal sealed class ChaCha20Poly1305Core
     public ChaCha20Poly1305Core(SecurityPolicyOptions? policy = null)
     {
         Policy = policy;
-        chaCha20Core = new ChaCha20Core(policy);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using ChaCha20-Poly1305 into caller-provided spans with zero heap allocations.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte authentication tag.</param>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">32-byte key.</param>
+    /// <param name="nonce">12-byte nonce.</param>
+    /// <param name="associatedData">Optional additional authenticated data.</param>
+    /// <returns><c>true</c> if encryption succeeded; <c>false</c> if destination buffers are too small.</returns>
+    public bool TryEncrypt(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using ChaCha20-Poly1305 into a caller-provided span with zero heap allocations.
+    /// On authentication failure, <paramref name="plaintext"/> is cleared and <c>false</c> is returned.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">Input ciphertext (excluding tag).</param>
+    /// <param name="tag">16-byte authentication tag.</param>
+    /// <param name="key">32-byte key.</param>
+    /// <param name="nonce">12-byte nonce.</param>
+    /// <param name="associatedData">Optional additional authenticated data.</param>
+    /// <returns><c>true</c> if authentication and decryption succeeded; <c>false</c> if destination is too small or authentication failed.</returns>
+    public bool TryDecrypt(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Stateless zero-allocation ChaCha20-Poly1305 encryption.
+    /// </summary>
+    internal static bool TryEncryptStatic(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("CHACHA20-POLY1305");
+        return TryEncryptUnvalidated(ciphertext, tag, plaintext, key, nonce, associatedData, effectivePolicy);
+    }
+
+    /// <summary>
+    /// Stateless zero-allocation ChaCha20-Poly1305 decryption.
+    /// </summary>
+    internal static bool TryDecryptStatic(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("CHACHA20-POLY1305");
+        return TryDecryptUnvalidated(plaintext, ciphertext, tag, key, nonce, associatedData, effectivePolicy);
+    }
+
+    /// <summary>
+    /// Internal zero-allocation ChaCha20-Poly1305 encryption assuming the caller already validated the symmetric AEAD policy.
+    /// </summary>
+    internal static bool TryEncryptUnvalidated(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData,
+        SecurityPolicyOptions effectivePolicy)
+    {
+        if (key.Length != KEY_SIZE)
+        {
+            throw new ArgumentException($"Key must be {KEY_SIZE} bytes, but was {key.Length} bytes", nameof(key));
+        }
+        if (nonce.Length != NONCE_SIZE)
+        {
+            throw new ArgumentException($"Nonce must be {NONCE_SIZE} bytes, but was {nonce.Length} bytes", nameof(nonce));
+        }
+
+        if (ciphertext.Length < plaintext.Length || tag.Length < TAG_SIZE)
+        {
+            return false;
+        }
+
+        var ciphertextOut = ciphertext[..plaintext.Length];
+        var tagOut = tag[..TAG_SIZE];
+
+        // Derive the RFC 8439 Poly1305 one-time key from ChaCha20 block 0 (first 32 bytes of 64-byte block).
+        Span<byte> poly1305KeyBlock = stackalloc byte[ChaCha20Core.BLOCK_SIZE];
+        try
+        {
+            ChaCha20Core.GenerateBlock(poly1305KeyBlock, key, nonce, counter: 0);
+            var poly1305Key = poly1305KeyBlock[..Poly1305Core.KEY_SIZE];
+
+            // Encrypt plaintext using ChaCha20 with counter = 1.
+            ChaCha20Core.TransformStatic(ciphertextOut, plaintext, key, nonce, counter: 1);
+
+            // Compute authentication tag using streaming Poly1305Accumulator (zero heap allocation).
+            ComputeTagStatic(tagOut, associatedData, ciphertextOut, poly1305Key, effectivePolicy);
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(poly1305KeyBlock);
+        }
+    }
+
+    /// <summary>
+    /// Internal zero-allocation ChaCha20-Poly1305 decryption assuming the caller already validated the symmetric AEAD policy.
+    /// </summary>
+    internal static bool TryDecryptUnvalidated(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData,
+        SecurityPolicyOptions effectivePolicy)
+    {
+        if (key.Length != KEY_SIZE)
+        {
+            throw new ArgumentException($"Key must be {KEY_SIZE} bytes, but was {key.Length} bytes", nameof(key));
+        }
+        if (nonce.Length != NONCE_SIZE)
+        {
+            throw new ArgumentException($"Nonce must be {NONCE_SIZE} bytes, but was {nonce.Length} bytes", nameof(nonce));
+        }
+
+        if (plaintext.Length < ciphertext.Length)
+        {
+            return false;
+        }
+
+        var plaintextOut = plaintext[..ciphertext.Length];
+        if (tag.Length != TAG_SIZE)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
+
+        // Derive the RFC 8439 Poly1305 one-time key from ChaCha20 block 0.
+        Span<byte> poly1305KeyBlock = stackalloc byte[ChaCha20Core.BLOCK_SIZE];
+        Span<byte> expectedTag = stackalloc byte[TAG_SIZE];
+        try
+        {
+            ChaCha20Core.GenerateBlock(poly1305KeyBlock, key, nonce, counter: 0);
+            var poly1305Key = poly1305KeyBlock[..Poly1305Core.KEY_SIZE];
+
+            // Authenticate before decrypting.
+            ComputeTagStatic(expectedTag, associatedData, ciphertext, poly1305Key, effectivePolicy);
+            if (!SecureMemoryOperations.ConstantTimeEquals(tag, expectedTag))
+            {
+                SecureMemoryOperations.SecureClear(plaintextOut);
+                return false;
+            }
+
+            ChaCha20Core.TransformStatic(plaintextOut, ciphertext, key, nonce, counter: 1);
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(expectedTag);
+            SecureMemoryOperations.SecureClear(poly1305KeyBlock);
+        }
     }
 
     /// <summary>
@@ -110,38 +293,17 @@ internal sealed class ChaCha20Poly1305Core
 
         // Allocate ciphertext buffer
         var ciphertext = new byte[plaintext.Length + TAG_SIZE];
-
         var ciphertextWithoutTag = ciphertext.AsSpan(0, plaintext.Length);
         var tag = ciphertext.AsSpan(plaintext.Length, TAG_SIZE);
 
-        // Generate the RFC 8439 Poly1305 one-time key from ChaCha20 block 0.
-        Span<byte> poly1305Key = stackalloc byte[32];
-        Span<byte> zeroBlock = stackalloc byte[32];
-        try
+        TryEncryptUnvalidated(ciphertextWithoutTag, tag, plaintext, key, nonceArray, associatedData, effectivePolicy);
+
+        return new ChaCha20Poly1305EncryptionResult
         {
-            // stackalloc contents are unspecified; block-0 input must be all zero.
-            zeroBlock.Clear();
-            chaCha20Core.Transform(poly1305Key, zeroBlock, key, nonceArray, 0);
-
-            // Encrypt plaintext using ChaCha20 with counter=1.
-            chaCha20Core.Transform(ciphertextWithoutTag, plaintext, key, nonceArray, 1);
-
-            // Compute authentication tag.
-            ComputeTag(tag, associatedData, ciphertextWithoutTag, poly1305Key);
-
-            return new ChaCha20Poly1305EncryptionResult
-            {
-                Ciphertext = ciphertext,
-                Nonce = nonceArray,
-                TagSize = TAG_SIZE
-            };
-        }
-        finally
-        {
-            // Best-effort cleanup, including failed encryption and MAC operations.
-            SecureMemoryOperations.SecureClear(poly1305Key);
-            SecureMemoryOperations.SecureClear(zeroBlock);
-        }
+            Ciphertext = ciphertext,
+            Nonce = nonceArray,
+            TagSize = TAG_SIZE
+        };
     }
 
     /// <summary>
@@ -159,7 +321,8 @@ internal sealed class ChaCha20Poly1305Core
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData = default)
     {
-        EffectivePolicy.ValidateSymmetric("CHACHA20-POLY1305");
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("CHACHA20-POLY1305");
 
         if (key.Length != KEY_SIZE)
         {
@@ -175,22 +338,19 @@ internal sealed class ChaCha20Poly1305Core
         }
 
         var ciphertextLength = ciphertext.Length - TAG_SIZE;
-
         var ciphertextWithoutTag = ciphertext[..ciphertextLength];
         var receivedTag = ciphertext.Slice(ciphertextLength, TAG_SIZE);
 
         // Derive the RFC 8439 Poly1305 one-time key from ChaCha20 block 0.
-        Span<byte> poly1305Key = stackalloc byte[32];
-        Span<byte> zeroBlock = stackalloc byte[32];
+        Span<byte> poly1305KeyBlock = stackalloc byte[ChaCha20Core.BLOCK_SIZE];
         Span<byte> expectedTag = stackalloc byte[TAG_SIZE];
         try
         {
-            // stackalloc contents are unspecified; block-0 input must be all zero.
-            zeroBlock.Clear();
-            chaCha20Core.Transform(poly1305Key, zeroBlock, key, nonce, 0);
+            ChaCha20Core.GenerateBlock(poly1305KeyBlock, key, nonce, counter: 0);
+            var poly1305Key = poly1305KeyBlock[..Poly1305Core.KEY_SIZE];
 
             // Verify the authentication tag before decrypting.
-            ComputeTag(expectedTag, associatedData, ciphertextWithoutTag, poly1305Key);
+            ComputeTagStatic(expectedTag, associatedData, ciphertextWithoutTag, poly1305Key, effectivePolicy);
             if (!SecureMemoryOperations.ConstantTimeEquals(receivedTag, expectedTag))
             {
                 throw new CryptographicException("ChaCha20-Poly1305 decryption failed: authentication tag mismatch.");
@@ -199,26 +359,24 @@ internal sealed class ChaCha20Poly1305Core
             // Allocate plaintext only after authenticating the untrusted ciphertext.
             // A forged tag must not force a message-sized plaintext allocation.
             var plaintext = new byte[ciphertextLength];
-            chaCha20Core.Transform(plaintext, ciphertextWithoutTag, key, nonce, 1);
+            ChaCha20Core.TransformStatic(plaintext, ciphertextWithoutTag, key, nonce, counter: 1);
             return plaintext;
         }
         finally
         {
             // Best-effort cleanup also runs on authentication or cipher failures.
             SecureMemoryOperations.SecureClear(expectedTag);
-            SecureMemoryOperations.SecureClear(poly1305Key);
-            SecureMemoryOperations.SecureClear(zeroBlock);
+            SecureMemoryOperations.SecureClear(poly1305KeyBlock);
         }
     }
 
     /// <summary>
-    /// Computes the Poly1305 authentication tag.
+    /// Computes the Poly1305 authentication tag without heap allocations.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ComputeTag(Span<byte> tag, ReadOnlySpan<byte> associatedData,
-        ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> poly1305Key)
+    private static void ComputeTagStatic(Span<byte> tag, ReadOnlySpan<byte> associatedData,
+        ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> poly1305Key, SecurityPolicyOptions effectivePolicy)
     {
-        var tagComputation = new Poly1305TagComputation(EffectivePolicy);
-        tagComputation.ComputeTag(tag, associatedData, ciphertext, poly1305Key);
+        Poly1305Core.ComputeAeadMacStatic(tag, associatedData, ciphertext, poly1305Key, effectivePolicy);
     }
 }
