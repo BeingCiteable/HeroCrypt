@@ -28,37 +28,17 @@ internal sealed class Curve25519Core
     }
 
     /// <summary>
-    /// Field element using radix-2^25.5 representation (10 limbs, alternating 26 and 25 bits)
+    /// Field element using radix-2^25.5 representation (10 limbs, alternating 26 and 25 bits).
     /// </summary>
-    private sealed class Long10
+    private struct Long10
     {
-        public long N0, N1, N2, N3, N4, N5, N6, N7, N8, N9;
-
-        public Long10() { }
-
-        /// <summary>
-        /// Creates a copy of an existing Long10 field element
-        /// </summary>
-        /// <param name="source">The source field element to copy from</param>
-        public Long10(Long10 source)
-        {
-            N0 = source.N0;
-            N1 = source.N1;
-            N2 = source.N2;
-            N3 = source.N3;
-            N4 = source.N4;
-            N5 = source.N5;
-            N6 = source.N6;
-            N7 = source.N7;
-            N8 = source.N8;
-            N9 = source.N9;
-        }
+        internal long N0, N1, N2, N3, N4, N5, N6, N7, N8, N9;
 
         /// <summary>
         /// Clears all limb values to zero using volatile writes.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-        public void Clear()
+        internal void Clear()
         {
             Volatile.Write(ref N0, 0);
             Volatile.Write(ref N1, 0);
@@ -113,10 +93,39 @@ internal sealed class Curve25519Core
             throw new ArgumentException($"Private key must be {KEY_SIZE} bytes", nameof(privateKey));
         }
 
-        byte[] basePoint = new byte[KEY_SIZE];
+        Span<byte> basePoint = stackalloc byte[KEY_SIZE];
         basePoint[0] = 9;
 
-        return ScalarMult(privateKey, basePoint);
+        byte[] publicKey = new byte[KEY_SIZE];
+        ScalarMult(privateKey, basePoint, publicKey);
+        return publicKey;
+    }
+
+    /// <summary>
+    /// Derives a 32-byte X25519 public key into a caller-provided buffer without heap allocations.
+    /// </summary>
+    /// <param name="privateKey">The 32-byte private key.</param>
+    /// <param name="destination">The destination buffer (at least 32 bytes).</param>
+    /// <returns><c>true</c> if the public key was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    public static bool TryDerivePublicKey(ReadOnlySpan<byte> privateKey, Span<byte> destination)
+    {
+        SecurityPolicy.CurrentPolicy.ValidateKeyAgreement("X25519");
+
+        if (privateKey.Length != KEY_SIZE)
+        {
+            throw new ArgumentException($"Private key must be {KEY_SIZE} bytes", nameof(privateKey));
+        }
+
+        if (destination.Length < KEY_SIZE)
+        {
+            return false;
+        }
+
+        Span<byte> basePoint = stackalloc byte[KEY_SIZE];
+        basePoint[0] = 9;
+
+        ScalarMult(privateKey, basePoint, destination[..KEY_SIZE]);
+        return true;
     }
 
     /// <summary>
@@ -147,7 +156,44 @@ internal sealed class Curve25519Core
         if (publicKey.Length != KEY_SIZE)
             throw new ArgumentException($"Public key must be {KEY_SIZE} bytes", nameof(publicKey));
 
-        var sharedSecret = ScalarMult(privateKey, publicKey);
+        var sharedSecret = new byte[KEY_SIZE];
+        ScalarMult(privateKey, publicKey, sharedSecret);
+        ValidateNonZeroSharedSecret(sharedSecret);
+        return sharedSecret;
+    }
+
+    /// <summary>
+    /// Performs X25519 key agreement into a caller-provided buffer without heap allocations.
+    /// </summary>
+    /// <param name="privateKey">Local private key (32 bytes).</param>
+    /// <param name="publicKey">Remote public key (32 bytes).</param>
+    /// <param name="destination">The destination buffer (at least 32 bytes).</param>
+    /// <returns><c>true</c> if the shared secret was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    public static bool TryComputeSharedSecret(
+        ReadOnlySpan<byte> privateKey,
+        ReadOnlySpan<byte> publicKey,
+        Span<byte> destination)
+    {
+        SecurityPolicy.CurrentPolicy.ValidateKeyAgreement("X25519");
+
+        if (privateKey.Length != KEY_SIZE)
+            throw new ArgumentException($"Private key must be {KEY_SIZE} bytes", nameof(privateKey));
+        if (publicKey.Length != KEY_SIZE)
+            throw new ArgumentException($"Public key must be {KEY_SIZE} bytes", nameof(publicKey));
+
+        if (destination.Length < KEY_SIZE)
+        {
+            return false;
+        }
+
+        var target = destination[..KEY_SIZE];
+        ScalarMult(privateKey, publicKey, target);
+        ValidateNonZeroSharedSecret(target);
+        return true;
+    }
+
+    private static void ValidateNonZeroSharedSecret(Span<byte> sharedSecret)
+    {
         var nonzero = 0;
         // RFC 7748 section 6.1: inspect every byte before rejecting a low-order contribution.
         for (var i = 0; i < sharedSecret.Length; i++)
@@ -157,14 +203,13 @@ internal sealed class Curve25519Core
             SecureMemoryOperations.SecureClear(sharedSecret);
             throw new CryptographicException("X25519 key agreement produced an all-zero shared secret.");
         }
-        return sharedSecret;
     }
 
     /// <summary>
     /// Clamps a private key according to RFC 7748
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void ClampPrivateKey(byte[] privateKey)
+    private static void ClampPrivateKey(Span<byte> privateKey)
     {
         privateKey[0] &= 248;   // Clear bits 0, 1, 2
         privateKey[31] &= 127;  // Clear bit 255
@@ -175,33 +220,33 @@ internal sealed class Curve25519Core
     /// Scalar multiplication: result = scalar * point
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private byte[] ScalarMult(byte[] scalar, byte[] point)
+    private static void ScalarMult(ReadOnlySpan<byte> scalar, ReadOnlySpan<byte> point, Span<byte> result)
     {
-        byte[] clampedScalar = new byte[KEY_SIZE];
-        Array.Copy(scalar, clampedScalar, KEY_SIZE);
+        Span<byte> clampedScalar = stackalloc byte[KEY_SIZE];
+        scalar.CopyTo(clampedScalar);
         ClampPrivateKey(clampedScalar);
 
-        Long10 dx = new();
-        Long10 t1 = new();
-        Long10 t2 = new();
-        Long10 t3 = new();
-        Long10 t4 = new();
-        Long10 x0 = new();
-        Long10 x1 = new();
-        Long10 z0 = new();
-        Long10 z1 = new();
+        Long10 dx = default;
+        Long10 t1 = default;
+        Long10 t2 = default;
+        Long10 t3 = default;
+        Long10 t4 = default;
+        Long10 x0 = default;
+        Long10 x1 = default;
+        Long10 z0 = default;
+        Long10 z1 = default;
 
         try
         {
             // Unpack the base point
-            Unpack(dx, point);
+            Unpack(out dx, point);
 
             // 0G = point-at-infinity
             x0.N0 = 1;
             // z0 is already zero
 
             // 1G = G
-            Copy(x1, dx);
+            x1 = dx;
             z1.N0 = 1;
 
             // Montgomery ladder - process all 256 bits using branchless arithmetic cswap
@@ -213,28 +258,26 @@ internal sealed class Curve25519Core
                 {
                     int bit = ((clampedScalar[i] & 0xFF) >> j) & 1;
                     swap ^= bit;
-                    CSwap(x0, x1, swap);
-                    CSwap(z0, z1, swap);
+                    CSwap(ref x0, ref x1, swap);
+                    CSwap(ref z0, ref z1, swap);
                     swap = bit;
 
                     // (x1, z1) = (x1, z1) + (x0, z0)
                     // (x0, z0) = 2 * (x0, z0)
-                    MontPrep(t1, t2, x1, z1);
-                    MontPrep(t3, t4, x0, z0);
-                    MontAdd(t1, t2, t3, t4, x1, z1, dx);
-                    MontDbl(t1, t2, t3, t4, x0, z0);
+                    MontPrep(ref t1, ref t2, in x1, in z1);
+                    MontPrep(ref t3, ref t4, in x0, in z0);
+                    MontAdd(ref t1, ref t2, in t3, in t4, ref x1, ref z1, in dx);
+                    MontDbl(ref t1, ref t2, in t3, in t4, ref x0, ref z0);
                 }
             }
 
-            CSwap(x0, x1, swap);
-            CSwap(z0, z1, swap);
+            CSwap(ref x0, ref x1, swap);
+            CSwap(ref z0, ref z1, swap);
 
-            Recip(t1, z0);
-            Multiply(dx, x0, t1);
+            Recip(ref t1, in z0);
+            Multiply(ref dx, in x0, in t1);
 
-            byte[] result = new byte[KEY_SIZE];
-            Pack(dx, result);
-            return result;
+            Pack(in dx, result);
         }
         finally
         {
@@ -256,7 +299,7 @@ internal sealed class Curve25519Core
     /// Swaps when <paramref name="swap"/> is 1; leaves unchanged when 0.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void CSwap(Long10 a, Long10 b, int swap)
+    private static void CSwap(ref Long10 a, ref Long10 b, int swap)
     {
         long mask = -swap;
         long t;
@@ -276,10 +319,10 @@ internal sealed class Curve25519Core
     /// Prepare for Montgomery operations: t1 = a+b, t2 = a-b
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void MontPrep(Long10 t1, Long10 t2, Long10 ax, Long10 az)
+    private static void MontPrep(ref Long10 t1, ref Long10 t2, in Long10 ax, in Long10 az)
     {
-        Add(t1, ax, az);
-        Sub(t2, ax, az);
+        Add(ref t1, in ax, in az);
+        Sub(ref t2, in ax, in az);
     }
 
     /// <summary>
@@ -288,15 +331,15 @@ internal sealed class Curve25519Core
     /// Clobbers t1 and t2, preserves t3 and t4
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void MontAdd(Long10 t1, Long10 t2, Long10 t3, Long10 t4, Long10 ax, Long10 az, Long10 dx)
+    private static void MontAdd(ref Long10 t1, ref Long10 t2, in Long10 t3, in Long10 t4, ref Long10 ax, ref Long10 az, in Long10 dx)
     {
-        Multiply(ax, t2, t3);
-        Multiply(az, t1, t4);
-        Add(t1, ax, az);
-        Sub(t2, ax, az);
-        Square(ax, t1);
-        Square(t1, t2);
-        Multiply(az, t1, dx);
+        Multiply(ref ax, in t2, in t3);
+        Multiply(ref az, in t1, in t4);
+        Add(ref t1, in ax, in az);
+        Sub(ref t2, in ax, in az);
+        Square(ref ax, in t1);
+        Square(ref t1, in t2);
+        Multiply(ref az, in t1, in dx);
     }
 
     /// <summary>
@@ -305,41 +348,24 @@ internal sealed class Curve25519Core
     /// Clobbers t1 and t2, preserves t3 and t4
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void MontDbl(Long10 t1, Long10 t2, Long10 t3, Long10 t4, Long10 bx, Long10 bz)
+    private static void MontDbl(ref Long10 t1, ref Long10 t2, in Long10 t3, in Long10 t4, ref Long10 bx, ref Long10 bz)
     {
-        Square(t1, t3);
-        Square(t2, t4);
-        Multiply(bx, t1, t2);
-        Sub(t2, t1, t2);
-        MultiplySmall(bz, t2, 121665);
-        Add(t1, t1, bz);
-        Multiply(bz, t1, t2);
-    }
-
-    /// <summary>
-    /// Copy a Long10
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Copy(Long10 output, Long10 input)
-    {
-        output.N0 = input.N0;
-        output.N1 = input.N1;
-        output.N2 = input.N2;
-        output.N3 = input.N3;
-        output.N4 = input.N4;
-        output.N5 = input.N5;
-        output.N6 = input.N6;
-        output.N7 = input.N7;
-        output.N8 = input.N8;
-        output.N9 = input.N9;
+        Square(ref t1, in t3);
+        Square(ref t2, in t4);
+        Multiply(ref bx, in t1, in t2);
+        Sub(ref t2, in t1, in t2);
+        MultiplySmall(ref bz, in t2, 121665);
+        Add(ref t1, in t1, in bz);
+        Multiply(ref bz, in t1, in t2);
     }
 
     /// <summary>
     /// Unpacks 32 bytes (little-endian) into Long10 radix-2^25.5 representation
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Unpack(Long10 x, byte[] m)
+    private static void Unpack(out Long10 x, ReadOnlySpan<byte> m)
     {
+        x = default;
         x.N0 = (m[0] & 0xFF) | ((m[1] & 0xFF) << 8) | ((m[2] & 0xFF) << 16) | ((m[3] & 0xFF & 3) << 24);
         x.N1 = ((m[3] & 0xFF & ~3) >> 2) | ((m[4] & 0xFF) << 6) | ((m[5] & 0xFF) << 14) | ((m[6] & 0xFF & 7) << 22);
         x.N2 = ((m[6] & 0xFF & ~7) >> 3) | ((m[7] & 0xFF) << 5) | ((m[8] & 0xFF) << 13) | ((m[9] & 0xFF & 31) << 21);
@@ -357,9 +383,9 @@ internal sealed class Curve25519Core
     /// Packs Long10 radix-2^25.5 representation into 32 bytes (little-endian)
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Pack(Long10 x, byte[] m)
+    private static void Pack(in Long10 x, Span<byte> m)
     {
-        int ld = (IsOverflow(x) ? 1 : 0) - (x.N9 < 0 ? 1 : 0);
+        int ld = (IsOverflow(in x) ? 1 : 0) - (x.N9 < 0 ? 1 : 0);
         long ud = ld * -(P25 + 1);
         ld *= 19;
         long t = ld + x.N0 + (x.N1 << 26);
@@ -384,7 +410,7 @@ internal sealed class Curve25519Core
     /// Checks if reduced form >= 2^255-19
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private bool IsOverflow(Long10 x)
+    private static bool IsOverflow(in Long10 x)
     {
         return (
             x.N0 > P26 - 19 &&
@@ -397,7 +423,7 @@ internal sealed class Curve25519Core
     /// Field addition
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Add(Long10 xy, Long10 x, Long10 y)
+    private static void Add(ref Long10 xy, in Long10 x, in Long10 y)
     {
         xy.N0 = x.N0 + y.N0;
         xy.N1 = x.N1 + y.N1;
@@ -415,7 +441,7 @@ internal sealed class Curve25519Core
     /// Field subtraction
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Sub(Long10 xy, Long10 x, Long10 y)
+    private static void Sub(ref Long10 xy, in Long10 x, in Long10 y)
     {
         xy.N0 = x.N0 - y.N0;
         xy.N1 = x.N1 - y.N1;
@@ -433,7 +459,7 @@ internal sealed class Curve25519Core
     /// Field multiplication
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Multiply(Long10 xy, Long10 x, Long10 y)
+    private static void Multiply(ref Long10 xy, in Long10 x, in Long10 y)
     {
         long x0 = x.N0; long x1 = x.N1; long x2 = x.N2; long x3 = x.N3; long x4 = x.N4;
         long x5 = x.N5; long x6 = x.N6; long x7 = x.N7; long x8 = x.N8; long x9 = x.N9;
@@ -470,7 +496,7 @@ internal sealed class Curve25519Core
     /// Field squaring
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Square(Long10 xsq, Long10 x)
+    private static void Square(ref Long10 xsq, in Long10 x)
     {
         long x0 = x.N0; long x1 = x.N1; long x2 = x.N2; long x3 = x.N3; long x4 = x.N4;
         long x5 = x.N5; long x6 = x.N6; long x7 = x.N7; long x8 = x.N8; long x9 = x.N9;
@@ -505,7 +531,7 @@ internal sealed class Curve25519Core
     /// Multiply by small constant
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void MultiplySmall(Long10 xy, Long10 x, long y)
+    private static void MultiplySmall(ref Long10 xy, in Long10 x, long y)
     {
         long t;
         t = x.N8 * y;
@@ -537,115 +563,115 @@ internal sealed class Curve25519Core
     /// Modular inverse using Fermat's little theorem
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private void Recip(Long10 y, Long10 x)
+    private static void Recip(ref Long10 y, in Long10 x)
     {
-        Long10 z2 = new();
-        Long10 z9 = new();
-        Long10 z11 = new();
-        Long10 z2_5_0 = new();
-        Long10 z2_10_0 = new();
-        Long10 z2_20_0 = new();
-        Long10 z2_50_0 = new();
-        Long10 z2_100_0 = new();
-        Long10 t0 = new();
-        Long10 t1 = new();
+        Long10 z2 = default;
+        Long10 z9 = default;
+        Long10 z11 = default;
+        Long10 z2_5_0 = default;
+        Long10 z2_10_0 = default;
+        Long10 z2_20_0 = default;
+        Long10 z2_50_0 = default;
+        Long10 z2_100_0 = default;
+        Long10 t0 = default;
+        Long10 t1 = default;
 
         try
         {
             /* 2 */
-            Square(z2, x);
+            Square(ref z2, in x);
             /* 4 */
-            Square(t1, z2);
+            Square(ref t1, in z2);
             /* 8 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 9 */
-            Multiply(z9, t0, x);
+            Multiply(ref z9, in t0, in x);
             /* 11 */
-            Multiply(z11, z9, z2);
+            Multiply(ref z11, in z9, in z2);
             /* 22 */
-            Square(t0, z11);
+            Square(ref t0, in z11);
             /* 2^5 - 2^0 = 31 */
-            Multiply(z2_5_0, t0, z9);
+            Multiply(ref z2_5_0, in t0, in z9);
 
             /* 2^6 - 2^1 */
-            Square(t0, z2_5_0);
+            Square(ref t0, in z2_5_0);
             /* 2^7 - 2^2 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^8 - 2^3 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 2^9 - 2^4 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^10 - 2^5 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 2^10 - 2^0 */
-            Multiply(z2_10_0, t0, z2_5_0);
+            Multiply(ref z2_10_0, in t0, in z2_5_0);
 
             /* 2^11 - 2^1 */
-            Square(t0, z2_10_0);
+            Square(ref t0, in z2_10_0);
             /* 2^12 - 2^2 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^20 - 2^10 */
-            for (int i = 2; i < 10; i += 2) { Square(t0, t1); Square(t1, t0); }
+            for (int i = 2; i < 10; i += 2) { Square(ref t0, in t1); Square(ref t1, in t0); }
             /* 2^20 - 2^0 */
-            Multiply(z2_20_0, t1, z2_10_0);
+            Multiply(ref z2_20_0, in t1, in z2_10_0);
 
             /* 2^21 - 2^1 */
-            Square(t0, z2_20_0);
+            Square(ref t0, in z2_20_0);
             /* 2^22 - 2^2 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^40 - 2^20 */
-            for (int i = 2; i < 20; i += 2) { Square(t0, t1); Square(t1, t0); }
+            for (int i = 2; i < 20; i += 2) { Square(ref t0, in t1); Square(ref t1, in t0); }
             /* 2^40 - 2^0 */
-            Multiply(t0, t1, z2_20_0);
+            Multiply(ref t0, in t1, in z2_20_0);
 
             /* 2^41 - 2^1 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^42 - 2^2 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 2^50 - 2^10 */
-            for (int i = 2; i < 10; i += 2) { Square(t1, t0); Square(t0, t1); }
+            for (int i = 2; i < 10; i += 2) { Square(ref t1, in t0); Square(ref t0, in t1); }
             /* 2^50 - 2^0 */
-            Multiply(z2_50_0, t0, z2_10_0);
+            Multiply(ref z2_50_0, in t0, in z2_10_0);
 
             /* 2^51 - 2^1 */
-            Square(t0, z2_50_0);
+            Square(ref t0, in z2_50_0);
             /* 2^52 - 2^2 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^100 - 2^50 */
-            for (int i = 2; i < 50; i += 2) { Square(t0, t1); Square(t1, t0); }
+            for (int i = 2; i < 50; i += 2) { Square(ref t0, in t1); Square(ref t1, in t0); }
             /* 2^100 - 2^0 */
-            Multiply(z2_100_0, t1, z2_50_0);
+            Multiply(ref z2_100_0, in t1, in z2_50_0);
 
             /* 2^101 - 2^1 */
-            Square(t1, z2_100_0);
+            Square(ref t1, in z2_100_0);
             /* 2^102 - 2^2 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 2^200 - 2^100 */
-            for (int i = 2; i < 100; i += 2) { Square(t1, t0); Square(t0, t1); }
+            for (int i = 2; i < 100; i += 2) { Square(ref t1, in t0); Square(ref t0, in t1); }
             /* 2^200 - 2^0 */
-            Multiply(t1, t0, z2_100_0);
+            Multiply(ref t1, in t0, in z2_100_0);
 
             /* 2^201 - 2^1 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 2^202 - 2^2 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^250 - 2^50 */
-            for (int i = 2; i < 50; i += 2) { Square(t0, t1); Square(t1, t0); }
+            for (int i = 2; i < 50; i += 2) { Square(ref t0, in t1); Square(ref t1, in t0); }
             /* 2^250 - 2^0 */
-            Multiply(t0, t1, z2_50_0);
+            Multiply(ref t0, in t1, in z2_50_0);
 
             /* 2^251 - 2^1 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^252 - 2^2 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 2^253 - 2^3 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^254 - 2^4 */
-            Square(t0, t1);
+            Square(ref t0, in t1);
             /* 2^255 - 2^5 */
-            Square(t1, t0);
+            Square(ref t1, in t0);
             /* 2^255 - 21 */
-            Multiply(y, t1, z11);
+            Multiply(ref y, in t1, in z11);
         }
         finally
         {

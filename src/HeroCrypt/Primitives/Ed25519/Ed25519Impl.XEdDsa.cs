@@ -8,35 +8,40 @@ internal sealed partial class Ed25519Impl
     {
         if (clampedPrivateKey.Length != 32 || randomness.Length != 64)
             throw new ArgumentException("XEdDSA requires a 32-byte scalar and 64-byte randomness.");
-        byte[] scalar = []; byte[] negative = []; byte[] publicKey = [];
-        long[] work = []; byte[] input = []; byte[] challengeInput = [];
-        byte[] nonce = [];
-        byte[] challenge = [];
-        long[][] point = [];
+        Span<byte> scalar = stackalloc byte[32];
+        Span<byte> negative = stackalloc byte[32];
+        Span<byte> publicKey = stackalloc byte[32];
+        Span<byte> prefix = stackalloc byte[32];
+        Span<byte> nonce = stackalloc byte[64];
+        Span<byte> challenge = stackalloc byte[64];
+        Span<long> work = stackalloc long[64];
+        Point4 point = default;
         try
         {
-            scalar = clampedPrivateKey.ToArray(); negative = new byte[32]; publicKey = new byte[32]; work = new long[64];
-            input = new byte[checked(message.Length + 128)]; challengeInput = new byte[checked(message.Length + 64)];
-            point = NewXEdPoint();
-            Scalarbase(point, scalar); Pack(publicKey, point);
+            clampedPrivateKey.CopyTo(scalar);
+            Scalarbase(ref point, scalar);
+            Pack(publicKey, in point);
             var sign = publicKey[31] >> 7;
             for (var i = 0; i < 32; i++) work[i] = -scalar[i];
             ModL(negative, 0, work);
             var mask = -sign;
             for (var i = 0; i < 32; i++) scalar[i] = (byte)((scalar[i] & ~mask) | (negative[i] & mask));
             publicKey[31] &= 127;
-            input[0] = 0xFE;
-            for (var i = 1; i < 32; i++) input[i] = 0xFF;
-            scalar.CopyTo(input, 32); message.CopyTo(input.AsSpan(64));
-            randomness.CopyTo(input.AsSpan(64 + message.Length));
-            nonce = Sha512(input); Reduce(nonce);
-            Scalarbase(point, nonce);
+
+            prefix[0] = 0xFE;
+            for (var i = 1; i < 32; i++) prefix[i] = 0xFF;
+
+            Sha512(prefix, scalar, message, randomness, nonce);
+            Reduce(nonce);
+
+            Scalarbase(ref point, nonce);
             var signature = new byte[64];
-            Pack(signature, point);
-            signature.AsSpan(0, 32).CopyTo(challengeInput);
-            publicKey.CopyTo(challengeInput, 32); message.CopyTo(challengeInput.AsSpan(64));
-            challenge = Sha512(challengeInput); Reduce(challenge);
-            Array.Clear(work, 0, work.Length);
+            Pack(signature, in point);
+
+            Sha512(signature.AsSpan(0, 32), publicKey, message, challenge);
+            Reduce(challenge);
+
+            work.Clear();
             for (var i = 0; i < 32; i++) work[i] = nonce[i];
             for (var i = 0; i < 32; i++)
                 for (var j = 0; j < 32; j++) work[i + j] += (long)challenge[i] * scalar[j];
@@ -45,14 +50,21 @@ internal sealed partial class Ed25519Impl
         }
         finally
         {
-            ClearArray(scalar); ClearArray(negative); ClearArray(publicKey); ClearArray(input);
-            ClearArray(challengeInput); ClearArray(nonce); ClearArray(challenge); ClearLongArray(work); ClearXEdPoint(point);
+            SecureMemoryOperations.SecureClear(scalar);
+            SecureMemoryOperations.SecureClear(negative);
+            SecureMemoryOperations.SecureClear(publicKey);
+            SecureMemoryOperations.SecureClear(prefix);
+            SecureMemoryOperations.SecureClear(nonce);
+            SecureMemoryOperations.SecureClear(challenge);
+            SecureMemoryOperations.SecureClear(work);
+            point.Clear();
         }
     }
 
     internal bool VerifyXEdDsa(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> montgomeryPublicKey)
     {
-        if (!XEdCanonical(montgomeryPublicKey, false) || !XEdCanonical(signature[..32], true)) return false;
+        if (signature.Length != 64 || !XEdCanonical(montgomeryPublicKey, false) || !XEdCanonical(signature[..32], true))
+            return false;
         for (var i = 31; i >= 0; i--)
         {
             if (signature[32 + i] < L[i]) break;
@@ -60,27 +72,42 @@ internal sealed partial class Ed25519Impl
         }
         foreach (var key in XEdLowOrder)
             if (SecureMemoryOperations.ConstantTimeEquals(key, montgomeryPublicKey)) return false;
-        var u = new long[16]; var numerator = new long[16]; var denominator = new long[16]; var inverse = new long[16];
-        var ed = new byte[32]; byte[] msg = []; byte[] sig = [];
-        long[][] publicPoint = []; long[][] rPoint = [];
+
+        Gf16 u = default;
+        Gf16 numerator = default;
+        Gf16 denominator = default;
+        Gf16 inverse = default;
+        Span<byte> ed = stackalloc byte[32];
+        Span<byte> x = stackalloc byte[32];
+        Point4 publicPoint = default;
+        Point4 rPoint = default;
         try
         {
-            Unpack25519(u, montgomeryPublicKey.ToArray());
-            var one = Gf1();
-            Z(numerator, u, one); A(denominator, u, one); Inv25519(inverse, denominator);
-            M(numerator, numerator, inverse); Pack25519(ed, numerator);
-            publicPoint = NewXEdPoint(); rPoint = NewXEdPoint();
-            if (!Unpackneg(publicPoint, ed) || !Unpackneg(rPoint, signature[..32].ToArray())) return false;
+            Unpack25519(out u, montgomeryPublicKey);
+            Z(ref numerator, in u, in Gf1);
+            A(ref denominator, in u, in Gf1);
+            Inv25519(ref inverse, in denominator);
+            M(ref numerator, in numerator, in inverse);
+            Pack25519(ed, in numerator);
+
+            if (!Unpackneg(ref publicPoint, ed) || !Unpackneg(ref rPoint, signature[..32]))
+                return false;
             // Reject the noncanonical sign-one encoding of a point whose x is zero.
-            var x = new byte[32]; Pack25519(x, rPoint[0]);
-            if ((signature[31] & 128) != 0 && x.All(b => b == 0)) return false;
-            msg = message.ToArray(); sig = signature.ToArray();
-            return Verify(msg, sig, ed);
+            Pack25519(x, in rPoint.X);
+            if ((signature[31] & 128) != 0 && IsAllZero32(x))
+                return false;
+            return Verify(message, signature, ed);
         }
         finally
         {
-            ClearLongArray(u); ClearLongArray(numerator); ClearLongArray(denominator); ClearLongArray(inverse);
-            ClearArray(ed); ClearArray(msg); ClearArray(sig); ClearXEdPoint(publicPoint); ClearXEdPoint(rPoint);
+            u.Clear();
+            numerator.Clear();
+            denominator.Clear();
+            inverse.Clear();
+            SecureMemoryOperations.SecureClear(ed);
+            SecureMemoryOperations.SecureClear(x);
+            publicPoint.Clear();
+            rPoint.Clear();
         }
     }
 
@@ -95,19 +122,6 @@ internal sealed partial class Ed25519Impl
             if (b > p) return false;
         }
         return false;
-    }
-
-    private static long[][] NewXEdPoint()
-    {
-        var point = new long[4][];
-        try { for (var i = 0; i < 4; i++) point[i] = new long[16]; return point; }
-        catch { ClearXEdPoint(point); throw; }
-    }
-
-    private static void ClearXEdPoint(long[][] point)
-    {
-        foreach (var coordinate in point)
-            if (coordinate != null) SecureMemoryOperations.SecureClear(coordinate.AsSpan());
     }
 
     private static readonly byte[][] XEdLowOrder =
