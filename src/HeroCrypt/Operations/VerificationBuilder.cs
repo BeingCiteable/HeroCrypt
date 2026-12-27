@@ -197,6 +197,22 @@ public sealed class VerificationBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets the public key for asymmetric signature verification (RSA, ECDSA, Ed25519, ML-DSA) from a read-only span.
+    /// </summary>
+    /// <param name="publicKey">The public key bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public VerificationBuilder WithPublicKey(ReadOnlySpan<byte> publicKey)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearPublicKey();
+            this.publicKey = publicKey.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets the shared secret key for symmetric MAC verification (HMAC, AES-CMAC, Poly1305).
     /// </summary>
     /// <param name="key">The shared secret key bytes.</param>
@@ -219,6 +235,13 @@ public sealed class VerificationBuilder : IDisposable
     /// </para>
     /// </remarks>
     public VerificationBuilder WithKey(byte[] key) => WithPublicKey(key);
+
+    /// <summary>
+    /// Sets the shared secret key for symmetric MAC verification (HMAC, AES-CMAC, Poly1305) from a read-only span.
+    /// </summary>
+    /// <param name="key">The shared secret key bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public VerificationBuilder WithKey(ReadOnlySpan<byte> key) => WithPublicKey(key);
 
     /// <summary>
     /// Sets the shared secret key from a hexadecimal string for symmetric MAC verification.
@@ -279,6 +302,22 @@ public sealed class VerificationBuilder : IDisposable
             ThrowIfDisposed();
             ClearSignature();
             this.signature = [.. signature];
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Sets the signature to verify from a read-only span.
+    /// </summary>
+    /// <param name="signature">The signature bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public VerificationBuilder WithSignature(ReadOnlySpan<byte> signature)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearSignature();
+            this.signature = signature.ToArray();
             return this;
         }
     }
@@ -370,6 +409,60 @@ public sealed class VerificationBuilder : IDisposable
             InputValidator.ValidateByteArray(publicKey, nameof(publicKey));
 
             return SignatureBuilder.VerifyInternal(data, signature, publicKey, algorithm, SecurityPolicy.GetEffective(securityPolicy));
+        }
+    }
+
+    /// <summary>
+    /// Verifies the configured signature against the provided span data.
+    /// </summary>
+    /// <param name="data">The data to verify.</param>
+    /// <returns><see langword="true"/> if the signature is valid; otherwise, <see langword="false"/>.</returns>
+    public bool Verify(ReadOnlySpan<byte> data)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            if (publicKey == null)
+                throw new InvalidOperationException("Public key must be set using WithPublicKey()");
+
+            if (signature == null)
+                throw new InvalidOperationException("Signature must be set using WithSignature()");
+
+            InputValidator.ValidateByteArray(signature, nameof(signature));
+            InputValidator.ValidateByteArray(publicKey, nameof(publicKey));
+
+            return SignatureBuilder.VerifyInternal(data.ToArray(), signature, publicKey, algorithm, SecurityPolicy.GetEffective(securityPolicy));
+        }
+    }
+
+    /// <summary>
+    /// Verifies the provided signature against the provided span data without mutating the builder's stored signature.
+    /// </summary>
+    /// <param name="data">The data to verify.</param>
+    /// <param name="signature">The signature bytes to verify.</param>
+    /// <returns><see langword="true"/> if the signature is valid; otherwise, <see langword="false"/>.</returns>
+    public bool Verify(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            if (publicKey == null)
+                throw new InvalidOperationException("Public key must be set using WithPublicKey()");
+
+            var signatureCopy = signature.ToArray();
+            InputValidator.ValidateByteArray(signatureCopy, nameof(signature));
+            InputValidator.ValidateByteArray(publicKey, nameof(publicKey));
+
+            try
+            {
+                return SignatureBuilder.VerifyInternal(data.ToArray(), signatureCopy, publicKey, algorithm, SecurityPolicy.GetEffective(securityPolicy));
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(signatureCopy);
+            }
         }
     }
 

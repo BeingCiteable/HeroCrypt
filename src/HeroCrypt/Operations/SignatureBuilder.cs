@@ -203,6 +203,22 @@ public sealed class SignatureBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets the private key for asymmetric signing algorithms (RSA, ECDSA, Ed25519, ML-DSA) from a read-only span.
+    /// </summary>
+    /// <param name="privateKey">The private key bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public SignatureBuilder WithPrivateKey(ReadOnlySpan<byte> privateKey)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearPrivateKey();
+            this.privateKey = privateKey.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets the shared secret key for symmetric MAC algorithms (HMAC, AES-CMAC, Poly1305).
     /// </summary>
     /// <param name="key">The shared secret key bytes.</param>
@@ -225,6 +241,13 @@ public sealed class SignatureBuilder : IDisposable
     /// </para>
     /// </remarks>
     public SignatureBuilder WithKey(byte[] key) => WithPrivateKey(key);
+
+    /// <summary>
+    /// Sets the shared secret key for symmetric MAC algorithms (HMAC, AES-CMAC, Poly1305) from a read-only span.
+    /// </summary>
+    /// <param name="key">The shared secret key bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public SignatureBuilder WithKey(ReadOnlySpan<byte> key) => WithPrivateKey(key);
 
     /// <summary>
     /// Sets the shared secret key from a hexadecimal string for symmetric MAC algorithms.
@@ -293,6 +316,26 @@ public sealed class SignatureBuilder : IDisposable
             InputValidator.ValidateByteArray(privateKey, nameof(privateKey));
 
             return SignInternal(data, privateKey, algorithm, SecurityPolicy.GetEffective(securityPolicy));
+        }
+    }
+
+    /// <summary>
+    /// Signs the provided span data and returns the signature.
+    /// </summary>
+    /// <param name="data">The data to sign.</param>
+    /// <returns>The digital signature.</returns>
+    public byte[] Sign(ReadOnlySpan<byte> data)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            if (privateKey == null)
+                throw new InvalidOperationException("Private key must be set using WithPrivateKey()");
+
+            InputValidator.ValidateByteArray(privateKey, nameof(privateKey));
+
+            return SignInternal(data.ToArray(), privateKey, algorithm, SecurityPolicy.GetEffective(securityPolicy));
         }
     }
 

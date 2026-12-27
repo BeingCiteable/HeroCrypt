@@ -1122,8 +1122,7 @@ internal static class PgpKeyEncryption
     {
         int keySize = GetSessionKeySize(algorithm);
         byte[] sessionKey = new byte[keySize];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(sessionKey);
+        SecureRandomNumberGenerator.Fill(sessionKey);
         return sessionKey;
     }
 }

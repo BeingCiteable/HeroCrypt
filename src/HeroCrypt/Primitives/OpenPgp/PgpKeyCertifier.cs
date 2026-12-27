@@ -345,8 +345,7 @@ public sealed class PgpKeyCertifier : IDisposable
     {
         int saltLen = PgpSignaturePacket.GetExpectedSaltLength((byte)PgpHashAlgorithmId.Sha256);
         var salt = new byte[saltLen];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return salt;
     }
 

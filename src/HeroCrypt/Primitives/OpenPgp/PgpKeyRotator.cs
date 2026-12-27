@@ -366,8 +366,7 @@ public sealed class PgpKeyRotator : IDisposable
     {
         // For SHA-256, salt is 16 bytes per RFC 9580
         var salt = new byte[16];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return salt;
     }
 

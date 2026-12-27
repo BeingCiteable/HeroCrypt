@@ -1088,10 +1088,7 @@ public sealed class PgpKeyGenerator
 
             // Generate IV for CFB encryption
             byte[] iv = new byte[AesCfbCore.BlockSize];
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(iv);
-            }
+            SecureRandomNumberGenerator.Fill(iv);
 
             // Encrypt using standard CFB mode
             var cfb = new AesCfbCore(securityPolicy);
@@ -1179,10 +1176,7 @@ public sealed class PgpKeyGenerator
 
             // Generate IV for CFB encryption
             byte[] iv = new byte[AesCfbCore.BlockSize];
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(iv);
-            }
+            SecureRandomNumberGenerator.Fill(iv);
 
             // Encrypt using standard CFB mode
             var cfb = new AesCfbCore(securityPolicy);
@@ -1726,8 +1720,7 @@ public sealed class PgpKeyGenerator
     {
         int saltLen = PgpSignaturePacket.GetExpectedSaltLength((byte)hashAlg);
         var salt = new byte[saltLen];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return salt;
     }
 

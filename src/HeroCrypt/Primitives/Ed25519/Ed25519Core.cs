@@ -84,8 +84,7 @@ internal sealed class Ed25519Core
     {
         policy.ValidateSignature("ED25519");
         var privateKey = new byte[PRIVATE_KEY_SIZE];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(privateKey);
+        SecureRandomNumberGenerator.Fill(privateKey);
 
         var publicKey = DerivePublicKey(privateKey);
         return (privateKey, publicKey);

@@ -1,5 +1,8 @@
+using System.Buffers;
+using System.Security.Cryptography;
 using HeroCrypt.Operations.Internal;
 using HeroCrypt.Primitives.Blake2b;
+using HeroCrypt.Primitives.Ripemd160;
 using HeroCrypt.Primitives.Sha;
 using HeroCrypt.Security;
 
@@ -221,6 +224,14 @@ public sealed class HashBuilder : IDisposable
     /// </summary>
     public HashBuilder WithBlake2b512() => WithAlgorithm(HashingAlgorithm.Blake2b512);
 
+    /// <summary>
+    /// Use RIPEMD-160 for hashing (legacy compatibility, e.g., Bitcoin HASH160 / OpenPGP).
+    /// </summary>
+    /// <remarks>
+    /// Blocked under <see cref="SecurityLevel.Strict"/> and <see cref="SecurityLevel.Compliance"/> policies.
+    /// </remarks>
+    public HashBuilder WithRipemd160() => WithAlgorithm(HashingAlgorithm.Ripemd160);
+
     // ─────────────────────────────────────────────────────────────────────────
     // Legacy Algorithms (NOT RECOMMENDED)
     // ─────────────────────────────────────────────────────────────────────────
@@ -340,6 +351,22 @@ public sealed class HashBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets the key for keyed hashing (HMAC for SHA family, native keyed mode for Blake2) from a read-only span.
+    /// </summary>
+    /// <param name="key">The key bytes. A copy is made internally.</param>
+    /// <returns>This builder instance for method chaining.</returns>
+    public HashBuilder WithKey(ReadOnlySpan<byte> key)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearKey();
+            this.key = key.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets the key for keyed hashing from a hexadecimal string.
     /// </summary>
     /// <param name="hexKey">The key as a hexadecimal string (case-insensitive).</param>
@@ -411,6 +438,223 @@ public sealed class HashBuilder : IDisposable
             }
 
             return Compute(data, algorithm, outputLength);
+        }
+    }
+
+    /// <summary>
+    /// Computes the hash of the provided span data.
+    /// </summary>
+    /// <param name="data">The data to hash.</param>
+    /// <returns>The computed hash.</returns>
+    public byte[] ComputeHash(ReadOnlySpan<byte> data)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            if (key != null)
+            {
+                InputValidator.ValidateByteArray(key, nameof(key));
+                return ComputeKeyedSpan(data, key, algorithm);
+            }
+
+            return ComputeSpan(data, algorithm, outputLength);
+        }
+    }
+
+    /// <summary>
+    /// Attempts to compute the hash of <paramref name="data"/> into <paramref name="destination"/>.
+    /// </summary>
+    /// <param name="data">The data to hash.</param>
+    /// <param name="destination">The buffer to receive the computed hash.</param>
+    /// <param name="bytesWritten">When this method returns <see langword="true"/>, contains the number of bytes written to <paramref name="destination"/>; otherwise, 0.</param>
+    /// <returns><see langword="true"/> if <paramref name="destination"/> was large enough to receive the hash; otherwise, <see langword="false"/>.</returns>
+    public bool TryComputeHash(ReadOnlySpan<byte> data, Span<byte> destination, out int bytesWritten)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            var expectedLength = GetDigestLength(algorithm, outputLength);
+            if (destination.Length < expectedLength)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            if (key != null)
+            {
+                InputValidator.ValidateByteArray(key, nameof(key));
+                return TryComputeKeyedSpan(data, key, algorithm, destination, out bytesWritten);
+            }
+
+            return TryComputeSpan(data, algorithm, outputLength, destination, out bytesWritten);
+        }
+    }
+
+    /// <summary>
+    /// Computes the hash of all bytes read from <paramref name="stream"/>.
+    /// </summary>
+    /// <param name="stream">The readable stream to hash.</param>
+    /// <returns>The computed hash.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is null.</exception>
+    public byte[] ComputeHash(Stream stream)
+    {
+#if NETSTANDARD
+        if (stream is null)
+            throw new ArgumentNullException(nameof(stream));
+#else
+        ArgumentNullException.ThrowIfNull(stream);
+#endif
+
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            if (key != null)
+            {
+                InputValidator.ValidateByteArray(key, nameof(key));
+            }
+
+            if (TryCreateIncrementalHash(algorithm, key, out var incrementalHash))
+            {
+                using (incrementalHash!)
+                {
+                    var buffer = ArrayPool<byte>.Shared.Rent(81920);
+                    try
+                    {
+                        int bytesRead;
+                        while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            incrementalHash!.AppendData(buffer, 0, bytesRead);
+                        }
+
+                        return incrementalHash!.GetHashAndReset();
+                    }
+                    finally
+                    {
+                        SecureMemoryOperations.SecureClear(buffer);
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                }
+            }
+
+            using var memory = new MemoryStream();
+            var copyBuffer = ArrayPool<byte>.Shared.Rent(81920);
+            try
+            {
+                int bytesRead;
+                while ((bytesRead = stream.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
+                {
+                    memory.Write(copyBuffer, 0, bytesRead);
+                }
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(copyBuffer);
+                ArrayPool<byte>.Shared.Return(copyBuffer);
+            }
+
+            var data = memory.ToArray();
+            return key != null ? ComputeKeyed(data, key, algorithm) : Compute(data, algorithm, outputLength);
+        }
+    }
+
+    /// <summary>
+    /// Asynchronously computes the hash of all bytes read from <paramref name="stream"/>.
+    /// </summary>
+    /// <param name="stream">The readable stream to hash.</param>
+    /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
+    /// <returns>A task that resolves to the computed hash.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is null.</exception>
+    public async Task<byte[]> ComputeHashAsync(Stream stream, CancellationToken cancellationToken = default)
+    {
+#if NETSTANDARD
+        if (stream is null)
+            throw new ArgumentNullException(nameof(stream));
+#else
+        ArgumentNullException.ThrowIfNull(stream);
+#endif
+
+        HashingAlgorithm targetAlgorithm;
+        byte[]? keySnapshot;
+        int? targetOutputLength;
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            targetAlgorithm = algorithm;
+            targetOutputLength = outputLength;
+            if (key != null)
+            {
+                InputValidator.ValidateByteArray(key, nameof(key));
+                keySnapshot = [.. key];
+            }
+            else
+            {
+                keySnapshot = null;
+            }
+        }
+
+        try
+        {
+            if (TryCreateIncrementalHash(targetAlgorithm, keySnapshot, out var incrementalHash))
+            {
+                using (incrementalHash!)
+                {
+                    var buffer = ArrayPool<byte>.Shared.Rent(81920);
+                    try
+                    {
+                        int bytesRead;
+#if NETSTANDARD2_0
+                        while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+#else
+                        while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+#endif
+                        {
+                            incrementalHash!.AppendData(buffer, 0, bytesRead);
+                        }
+
+                        return incrementalHash!.GetHashAndReset();
+                    }
+                    finally
+                    {
+                        SecureMemoryOperations.SecureClear(buffer);
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                }
+            }
+
+            using var memory = new MemoryStream();
+            var copyBuffer = ArrayPool<byte>.Shared.Rent(81920);
+            try
+            {
+                int bytesRead;
+#if NETSTANDARD2_0
+                while ((bytesRead = await stream.ReadAsync(copyBuffer, 0, copyBuffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+#else
+                while ((bytesRead = await stream.ReadAsync(copyBuffer.AsMemory(0, copyBuffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+#endif
+                {
+                    memory.Write(copyBuffer, 0, bytesRead);
+                }
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(copyBuffer);
+                ArrayPool<byte>.Shared.Return(copyBuffer);
+            }
+
+            var data = memory.ToArray();
+            return keySnapshot != null
+                ? ComputeKeyed(data, keySnapshot, targetAlgorithm)
+                : Compute(data, targetAlgorithm, targetOutputLength);
+        }
+        finally
+        {
+            if (keySnapshot != null)
+            {
+                SecureMemoryOperations.SecureClear(keySnapshot);
+            }
         }
     }
 
@@ -550,12 +794,14 @@ public sealed class HashBuilder : IDisposable
             HashingAlgorithm.Md5 => shaCore.ComputeHashMd5(data),
 #pragma warning restore CS0618
 
+            // RIPEMD-160 (legacy)
+            HashingAlgorithm.Ripemd160 => ComputeRipemd160(data, effectivePolicy),
+
             // Not Implemented
             HashingAlgorithm.Sha224 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
             HashingAlgorithm.Sha512_256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
             HashingAlgorithm.Blake2s256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
             HashingAlgorithm.Blake3 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Ripemd160 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
 
             _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
         };
@@ -598,11 +844,392 @@ public sealed class HashBuilder : IDisposable
             HashingAlgorithm.Sha512_256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
             HashingAlgorithm.Blake2s256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
             HashingAlgorithm.Blake3 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Ripemd160 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
+            HashingAlgorithm.Ripemd160 => throw new NotSupportedException($"Keyed hashing with {algorithm} is not supported."),
 
             _ => throw new NotSupportedException($"Keyed hashing with {algorithm} is not supported")
         };
     }
+
+    private static byte[] ComputeRipemd160(ReadOnlySpan<byte> data, SecurityPolicyOptions effectivePolicy)
+    {
+        effectivePolicy.ValidateHash("RIPEMD-160");
+        return Ripemd160Core.Hash(data);
+    }
+
+    private int GetDigestLength(HashingAlgorithm targetAlgorithm, int? targetOutputLength)
+    {
+        return targetAlgorithm switch
+        {
+#pragma warning disable CS0618
+            HashingAlgorithm.Md5 => 16,
+            HashingAlgorithm.Sha1 => 20,
+#pragma warning restore CS0618
+            HashingAlgorithm.Ripemd160 => 20,
+            HashingAlgorithm.Sha256 => 32,
+            HashingAlgorithm.Sha384 => 48,
+            HashingAlgorithm.Sha512 => 64,
+            HashingAlgorithm.Sha3_256 => 32,
+            HashingAlgorithm.Sha3_384 => 48,
+            HashingAlgorithm.Sha3_512 => 64,
+            HashingAlgorithm.Blake2b256 => 32,
+            HashingAlgorithm.Blake2b512 => 64,
+            HashingAlgorithm.Shake128 => ValidateShakeOutputLength(targetOutputLength ?? 32),
+            HashingAlgorithm.Shake256 => ValidateShakeOutputLength(targetOutputLength ?? 64),
+            HashingAlgorithm.Sha224 or HashingAlgorithm.Sha512_256 or HashingAlgorithm.Blake2s256 or HashingAlgorithm.Blake3 =>
+                throw new NotImplementedException($"Algorithm {targetAlgorithm} is not yet implemented"),
+            _ => throw new NotSupportedException($"Algorithm {targetAlgorithm} is not supported")
+        };
+    }
+
+    private static int ValidateShakeOutputLength(int length)
+    {
+        if (length <= 0)
+        {
+            throw new ArgumentException("Output length must be positive", nameof(length));
+        }
+
+        return length;
+    }
+
+    private byte[] ComputeSpan(ReadOnlySpan<byte> data, HashingAlgorithm targetAlgorithm, int? targetOutputLength)
+    {
+        var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
+        return targetAlgorithm switch
+        {
+            HashingAlgorithm.Blake2b256 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 32),
+            HashingAlgorithm.Blake2b512 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 64),
+            HashingAlgorithm.Ripemd160 => ComputeRipemd160(data, effectivePolicy),
+#if !NETSTANDARD
+            HashingAlgorithm.Sha256 => ComputeSha256Span(data, effectivePolicy),
+            HashingAlgorithm.Sha384 => ComputeSha384Span(data, effectivePolicy),
+            HashingAlgorithm.Sha512 => ComputeSha512Span(data, effectivePolicy),
+#pragma warning disable CS0618, CA5350, CA5351
+            HashingAlgorithm.Sha1 => ComputeSha1Span(data, effectivePolicy),
+            HashingAlgorithm.Md5 => ComputeMd5Span(data, effectivePolicy),
+#pragma warning restore CS0618, CA5350, CA5351
+            HashingAlgorithm.Sha3_256 when SHA3_256.IsSupported => ComputeSha3_256Span(data, effectivePolicy),
+            HashingAlgorithm.Sha3_384 when SHA3_384.IsSupported => ComputeSha3_384Span(data, effectivePolicy),
+            HashingAlgorithm.Sha3_512 when SHA3_512.IsSupported => ComputeSha3_512Span(data, effectivePolicy),
+#if NET9_0_OR_GREATER
+            HashingAlgorithm.Shake128 when Shake128.IsSupported => ComputeShake128Span(data, targetOutputLength ?? 32, effectivePolicy),
+            HashingAlgorithm.Shake256 when Shake256.IsSupported => ComputeShake256Span(data, targetOutputLength ?? 64, effectivePolicy),
+#endif
+            _ => Compute(data.ToArray(), targetAlgorithm, targetOutputLength)
+#else
+            _ => Compute(data.ToArray(), targetAlgorithm, targetOutputLength)
+#endif
+        };
+    }
+
+    private byte[] ComputeKeyedSpan(ReadOnlySpan<byte> data, byte[] keyBytes, HashingAlgorithm targetAlgorithm)
+    {
+        var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
+        return targetAlgorithm switch
+        {
+            HashingAlgorithm.Blake2b256 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 32, keyBytes),
+            HashingAlgorithm.Blake2b512 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 64, keyBytes),
+            HashingAlgorithm.Ripemd160 => throw new NotSupportedException($"Keyed hashing with {targetAlgorithm} is not supported."),
+#if !NETSTANDARD
+            HashingAlgorithm.Sha256 => ComputeHmacSha256Span(data, keyBytes, effectivePolicy),
+            HashingAlgorithm.Sha384 => ComputeHmacSha384Span(data, keyBytes, effectivePolicy),
+            HashingAlgorithm.Sha512 => ComputeHmacSha512Span(data, keyBytes, effectivePolicy),
+#pragma warning disable CS0618, CA5350, CA5351
+            HashingAlgorithm.Sha1 => ComputeHmacSha1Span(data, keyBytes, effectivePolicy),
+            HashingAlgorithm.Md5 => ComputeHmacMd5Span(data, keyBytes, effectivePolicy),
+#pragma warning restore CS0618, CA5350, CA5351
+            _ => ComputeKeyed(data.ToArray(), keyBytes, targetAlgorithm)
+#else
+            _ => ComputeKeyed(data.ToArray(), keyBytes, targetAlgorithm)
+#endif
+        };
+    }
+
+    private bool TryComputeSpan(ReadOnlySpan<byte> data, HashingAlgorithm targetAlgorithm, int? targetOutputLength, Span<byte> destination, out int bytesWritten)
+    {
+        var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
+#if !NETSTANDARD
+#pragma warning disable IDE0010 // Fallback delegates remaining algorithms to ComputeSpan
+        switch (targetAlgorithm)
+        {
+            case HashingAlgorithm.Sha256:
+                effectivePolicy.ValidateHash("SHA-256");
+                return SHA256.TryHashData(data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha384:
+                effectivePolicy.ValidateHash("SHA-384");
+                return SHA384.TryHashData(data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha512:
+                effectivePolicy.ValidateHash("SHA-512");
+                return SHA512.TryHashData(data, destination, out bytesWritten);
+#pragma warning disable CS0618, CA5350
+            case HashingAlgorithm.Sha1:
+                effectivePolicy.ValidateHash("SHA-1");
+                return SHA1.TryHashData(data, destination, out bytesWritten);
+#pragma warning restore CS0618, CA5350
+#pragma warning disable CS0618, CA5351
+            case HashingAlgorithm.Md5:
+                effectivePolicy.ValidateHash("MD5");
+                return MD5.TryHashData(data, destination, out bytesWritten);
+#pragma warning restore CS0618, CA5351
+            case HashingAlgorithm.Sha3_256 when SHA3_256.IsSupported:
+                effectivePolicy.ValidateHash("SHA3-256");
+                return SHA3_256.TryHashData(data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha3_384 when SHA3_384.IsSupported:
+                effectivePolicy.ValidateHash("SHA3-384");
+                return SHA3_384.TryHashData(data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha3_512 when SHA3_512.IsSupported:
+                effectivePolicy.ValidateHash("SHA3-512");
+                return SHA3_512.TryHashData(data, destination, out bytesWritten);
+#if NET9_0_OR_GREATER
+            case HashingAlgorithm.Shake128 when Shake128.IsSupported:
+                effectivePolicy.ValidateHash("SHAKE128");
+                var shake128Len = ValidateShakeOutputLength(targetOutputLength ?? 32);
+                if (destination.Length < shake128Len)
+                {
+                    bytesWritten = 0;
+                    return false;
+                }
+                Shake128.HashData(data, destination[..shake128Len]);
+                bytesWritten = shake128Len;
+                return true;
+            case HashingAlgorithm.Shake256 when Shake256.IsSupported:
+                effectivePolicy.ValidateHash("SHAKE256");
+                var shake256Len = ValidateShakeOutputLength(targetOutputLength ?? 64);
+                if (destination.Length < shake256Len)
+                {
+                    bytesWritten = 0;
+                    return false;
+                }
+                Shake256.HashData(data, destination[..shake256Len]);
+                bytesWritten = shake256Len;
+                return true;
+#endif
+            default:
+                break;
+        }
+#pragma warning restore IDE0010
+#endif
+        _ = effectivePolicy;
+        var hash = ComputeSpan(data, targetAlgorithm, targetOutputLength);
+        if (destination.Length < hash.Length)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        hash.CopyTo(destination);
+        bytesWritten = hash.Length;
+        return true;
+    }
+
+    private bool TryComputeKeyedSpan(ReadOnlySpan<byte> data, byte[] keyBytes, HashingAlgorithm targetAlgorithm, Span<byte> destination, out int bytesWritten)
+    {
+        var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
+#if !NETSTANDARD
+#pragma warning disable IDE0010 // Fallback delegates remaining algorithms to ComputeKeyedSpan
+        switch (targetAlgorithm)
+        {
+            case HashingAlgorithm.Sha256:
+                effectivePolicy.ValidateHash("SHA-256");
+                return HMACSHA256.TryHashData(keyBytes, data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha384:
+                effectivePolicy.ValidateHash("SHA-384");
+                return HMACSHA384.TryHashData(keyBytes, data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha512:
+                effectivePolicy.ValidateHash("SHA-512");
+                return HMACSHA512.TryHashData(keyBytes, data, destination, out bytesWritten);
+#pragma warning disable CS0618, CA5350
+            case HashingAlgorithm.Sha1:
+                effectivePolicy.ValidateHash("SHA-1");
+                return HMACSHA1.TryHashData(keyBytes, data, destination, out bytesWritten);
+#pragma warning restore CS0618, CA5350
+#pragma warning disable CS0618, CA5351
+            case HashingAlgorithm.Md5:
+                effectivePolicy.ValidateHash("MD5");
+                return HMACMD5.TryHashData(keyBytes, data, destination, out bytesWritten);
+#pragma warning restore CS0618, CA5351
+            default:
+                break;
+        }
+#pragma warning restore IDE0010
+#endif
+        _ = effectivePolicy;
+        var hash = ComputeKeyedSpan(data, keyBytes, targetAlgorithm);
+        if (destination.Length < hash.Length)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        hash.CopyTo(destination);
+        bytesWritten = hash.Length;
+        return true;
+    }
+
+    private bool TryCreateIncrementalHash(HashingAlgorithm targetAlgorithm, byte[]? keyBytes, out IncrementalHash? incrementalHash)
+    {
+        var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
+        HashAlgorithmName hashName;
+        string policyName;
+
+#pragma warning disable IDE0010 // Non-incremental algorithms return false and use buffered fallback
+        switch (targetAlgorithm)
+        {
+            case HashingAlgorithm.Sha256:
+                hashName = HashAlgorithmName.SHA256;
+                policyName = "SHA-256";
+                break;
+            case HashingAlgorithm.Sha384:
+                hashName = HashAlgorithmName.SHA384;
+                policyName = "SHA-384";
+                break;
+            case HashingAlgorithm.Sha512:
+                hashName = HashAlgorithmName.SHA512;
+                policyName = "SHA-512";
+                break;
+#pragma warning disable CS0618
+            case HashingAlgorithm.Sha1:
+                hashName = HashAlgorithmName.SHA1;
+                policyName = "SHA-1";
+                break;
+            case HashingAlgorithm.Md5:
+                hashName = HashAlgorithmName.MD5;
+                policyName = "MD5";
+                break;
+#pragma warning restore CS0618
+#if NET8_0_OR_GREATER
+            case HashingAlgorithm.Sha3_256 when keyBytes == null && SHA3_256.IsSupported:
+                hashName = HashAlgorithmName.SHA3_256;
+                policyName = "SHA3-256";
+                break;
+            case HashingAlgorithm.Sha3_384 when keyBytes == null && SHA3_384.IsSupported:
+                hashName = HashAlgorithmName.SHA3_384;
+                policyName = "SHA3-384";
+                break;
+            case HashingAlgorithm.Sha3_512 when keyBytes == null && SHA3_512.IsSupported:
+                hashName = HashAlgorithmName.SHA3_512;
+                policyName = "SHA3-512";
+                break;
+#endif
+            default:
+                incrementalHash = null;
+                return false;
+        }
+#pragma warning restore IDE0010
+
+        effectivePolicy.ValidateHash(policyName);
+        incrementalHash = keyBytes != null
+            ? IncrementalHash.CreateHMAC(hashName, keyBytes)
+            : IncrementalHash.CreateHash(hashName);
+        return true;
+    }
+
+#if !NETSTANDARD
+    private static byte[] ComputeSha256Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-256");
+        return SHA256.HashData(data);
+    }
+
+    private static byte[] ComputeSha384Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-384");
+        return SHA384.HashData(data);
+    }
+
+    private static byte[] ComputeSha512Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-512");
+        return SHA512.HashData(data);
+    }
+
+#pragma warning disable CA5350
+    private static byte[] ComputeSha1Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-1");
+        return SHA1.HashData(data);
+    }
+#pragma warning restore CA5350
+
+#pragma warning disable CA5351
+    private static byte[] ComputeMd5Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("MD5");
+        return MD5.HashData(data);
+    }
+#pragma warning restore CA5351
+
+    private static byte[] ComputeSha3_256Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA3-256");
+        return SHA3_256.HashData(data);
+    }
+
+    private static byte[] ComputeSha3_384Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA3-384");
+        return SHA3_384.HashData(data);
+    }
+
+    private static byte[] ComputeSha3_512Span(ReadOnlySpan<byte> data, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA3-512");
+        return SHA3_512.HashData(data);
+    }
+
+#if NET9_0_OR_GREATER
+    private static byte[] ComputeShake128Span(ReadOnlySpan<byte> data, int outputLen, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHAKE128");
+        var len = ValidateShakeOutputLength(outputLen);
+        var output = new byte[len];
+        Shake128.HashData(data, output);
+        return output;
+    }
+
+    private static byte[] ComputeShake256Span(ReadOnlySpan<byte> data, int outputLen, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHAKE256");
+        var len = ValidateShakeOutputLength(outputLen);
+        var output = new byte[len];
+        Shake256.HashData(data, output);
+        return output;
+    }
+#endif
+
+    private static byte[] ComputeHmacSha256Span(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-256");
+        return HMACSHA256.HashData(keyBytes, data);
+    }
+
+    private static byte[] ComputeHmacSha384Span(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-384");
+        return HMACSHA384.HashData(keyBytes, data);
+    }
+
+    private static byte[] ComputeHmacSha512Span(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-512");
+        return HMACSHA512.HashData(keyBytes, data);
+    }
+
+#pragma warning disable CA5350
+    private static byte[] ComputeHmacSha1Span(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("SHA-1");
+        return HMACSHA1.HashData(keyBytes, data);
+    }
+#pragma warning restore CA5350
+
+#pragma warning disable CA5351
+    private static byte[] ComputeHmacMd5Span(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions policy)
+    {
+        policy.ValidateHash("MD5");
+        return HMACMD5.HashData(keyBytes, data);
+    }
+#pragma warning restore CA5351
+#endif
 
     // ─────────────────────────────────────────────────────────────────────────
     // Platform-Specific Implementations

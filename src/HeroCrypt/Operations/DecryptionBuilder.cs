@@ -232,6 +232,22 @@ public sealed class DecryptionBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets the decryption key from a read-only span.
+    /// </summary>
+    /// <param name="key">The decryption key. A copy is made internally.</param>
+    /// <returns>This builder for method chaining.</returns>
+    public DecryptionBuilder WithKey(ReadOnlySpan<byte> key)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearKey();
+            this.key = key.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets the decryption key from a hexadecimal string.
     /// </summary>
     /// <param name="hexKey">The key as a hexadecimal string (case-insensitive).</param>
@@ -306,6 +322,22 @@ public sealed class DecryptionBuilder : IDisposable
             ThrowIfDisposed();
             ClearNonce();
             this.nonce = [.. nonce];
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Sets the nonce used during encryption from a read-only span.
+    /// </summary>
+    /// <param name="nonce">The nonce/IV. A copy is made internally.</param>
+    /// <returns>This builder for method chaining.</returns>
+    public DecryptionBuilder WithNonce(ReadOnlySpan<byte> nonce)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearNonce();
+            this.nonce = nonce.ToArray();
             return this;
         }
     }
@@ -387,6 +419,22 @@ public sealed class DecryptionBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets optional authenticated associated data (for AEAD) from a read-only span.
+    /// </summary>
+    /// <param name="associatedData">The associated data. A copy is made internally.</param>
+    /// <returns>This builder for method chaining.</returns>
+    public DecryptionBuilder WithAssociatedData(ReadOnlySpan<byte> associatedData)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearAssociatedData();
+            this.associatedData = associatedData.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets optional authenticated associated data from a string (UTF-8 encoded).
     /// </summary>
     /// <param name="associatedData">The associated data as a string (will be UTF-8 encoded).</param>
@@ -410,6 +458,22 @@ public sealed class DecryptionBuilder : IDisposable
             ThrowIfDisposed();
             ClearEncapsulatedKey();
             this.encapsulatedKey = [.. encapsulatedKey];
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Sets the encapsulated key for hybrid encryption from a read-only span.
+    /// </summary>
+    /// <param name="encapsulatedKey">The encapsulated key bytes. A copy is made internally.</param>
+    /// <returns>This builder for method chaining.</returns>
+    public DecryptionBuilder WithEncapsulatedKey(ReadOnlySpan<byte> encapsulatedKey)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearEncapsulatedKey();
+            this.encapsulatedKey = encapsulatedKey.ToArray();
             return this;
         }
     }
@@ -485,7 +549,7 @@ public sealed class DecryptionBuilder : IDisposable
     /// </para>
     /// <list type="bullet">
     /// <item>Set the algorithm using <see cref="WithAlgorithm"/> (or use the default AES-GCM)</item>
-    /// <item>Set the decryption key using <see cref="WithKey"/></item>
+    /// <item>Set the decryption key using <see cref="WithKey(byte[])"/></item>
     /// <item>Set associated data if any was used during encryption</item>
     /// </list>
     /// <para>
@@ -529,75 +593,178 @@ public sealed class DecryptionBuilder : IDisposable
         using (syncLock.EnterScope())
         {
             ThrowIfDisposed();
-
-            if (key == null)
-                throw new InvalidOperationException("Decryption key must be set using WithKey()");
-
             InputValidator.ValidateByteArray(ciphertext, nameof(ciphertext));
-            InputValidator.ValidateByteArray(key, nameof(key));
-
-            var isRsaAlgorithm = algorithm is EncryptionAlgorithm.RsaOaepSha256
-                or EncryptionAlgorithm.RsaOaepSha384
-                or EncryptionAlgorithm.RsaOaepSha512
-                or EncryptionAlgorithm.RsaPkcs1v15;
-
-            if (algorithm == EncryptionAlgorithm.AesSiv)
-            {
-                if (nonce != null)
-                {
-                    InputValidator.ValidateByteArray(nonce, nameof(nonce), allowEmpty: true);
-                }
-            }
-            else if (!isRsaAlgorithm)
-            {
-                if (nonce == null)
-                    throw new InvalidOperationException("Nonce must be set using WithNonce()");
-
-                InputValidator.ValidateByteArray(nonce, nameof(nonce));
-            }
-
-            if (associatedData != null)
-                InputValidator.ValidateByteArray(associatedData, nameof(associatedData), allowEmpty: true);
-
-            if (encapsulatedKey != null)
-                InputValidator.ValidateByteArray(encapsulatedKey, nameof(encapsulatedKey));
-
-            var aad = associatedData ?? [];
-
-            return algorithm switch
-            {
-                EncryptionAlgorithm.AesGcm => DecryptAesGcm(ciphertext, key, nonce!, aad),
-                EncryptionAlgorithm.AesCcm => DecryptAesCcm(ciphertext, key, nonce!, aad),
-                EncryptionAlgorithm.AesOcb => DecryptAesOcb(ciphertext, key, nonce!, aad),
-                EncryptionAlgorithm.AesSiv => DecryptAesSiv(ciphertext, key, nonce ?? [], aad),
-                EncryptionAlgorithm.ChaCha20Poly1305 => DecryptChaCha20Poly1305(ciphertext, key, nonce!, aad),
-                EncryptionAlgorithm.XChaCha20Poly1305 => DecryptXChaCha20Poly1305(ciphertext, key, nonce!, aad),
-                EncryptionAlgorithm.RsaOaepSha256 => DecryptRsa(ciphertext, key, RSAEncryptionPadding.OaepSHA256),
-                EncryptionAlgorithm.RsaOaepSha384 => DecryptRsa(ciphertext, key, RSAEncryptionPadding.OaepSHA384),
-                EncryptionAlgorithm.RsaOaepSha512 => DecryptRsa(ciphertext, key, RSAEncryptionPadding.OaepSHA512),
-                EncryptionAlgorithm.RsaPkcs1v15 => DecryptRsa(ciphertext, key, RSAEncryptionPadding.Pkcs1),
-                EncryptionAlgorithm.X25519ChaCha20Poly1305 => DecryptX25519ChaCha20Poly1305(ciphertext, key, nonce!, aad, encapsulatedKey),
-                EncryptionAlgorithm.X25519XChaCha20Poly1305 => DecryptX25519XChaCha20Poly1305(ciphertext, key, nonce!, aad, encapsulatedKey),
-                EncryptionAlgorithm.X25519AesGcm => DecryptX25519AesGcm(ciphertext, key, nonce!, aad, encapsulatedKey),
-                EncryptionAlgorithm.AesGcmSiv => throw new NotImplementedException(),
-                EncryptionAlgorithm.Ascon128 => throw new NotImplementedException(),
-                EncryptionAlgorithm.Ascon128a => throw new NotImplementedException(),
-                EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
-                EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
-                EncryptionAlgorithm.AesCbcHmacSha256 => throw new NotImplementedException(),
-#if NET10_0_OR_GREATER
-                EncryptionAlgorithm.MLKem768AesGcm => DecryptMLKemAesGcm(ciphertext, key, nonce!, aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem768),
-                EncryptionAlgorithm.MLKem1024AesGcm => DecryptMLKemAesGcm(ciphertext, key, nonce!, aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem1024),
-                EncryptionAlgorithm.MLKem768ChaCha20Poly1305 => DecryptMLKemChaCha20Poly1305(ciphertext, key, nonce!, aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem768),
-                EncryptionAlgorithm.MLKem1024ChaCha20Poly1305 => DecryptMLKemChaCha20Poly1305(ciphertext, key, nonce!, aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem1024),
-#endif
-                _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
-            };
+            return DecryptSpanCore(ciphertext, hasExplicitNonce: false, explicitNonce: default);
         }
+    }
+
+    /// <summary>
+    /// Decrypts the ciphertext span using the configured nonce and returns the plaintext.
+    /// </summary>
+    /// <param name="ciphertext">The ciphertext bytes to decrypt.</param>
+    /// <returns>The decrypted plaintext.</returns>
+    /// <exception cref="CryptographicException">Thrown when authentication fails.</exception>
+    public byte[] Decrypt(ReadOnlySpan<byte> ciphertext)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            if (ciphertext.IsEmpty)
+                throw new ArgumentException("Ciphertext cannot be empty.", nameof(ciphertext));
+
+            return DecryptSpanCore(ciphertext, hasExplicitNonce: false, explicitNonce: default);
+        }
+    }
+
+    /// <summary>
+    /// Decrypts the ciphertext span using the provided nonce without mutating the builder's stored nonce.
+    /// </summary>
+    /// <param name="ciphertext">The ciphertext bytes to decrypt.</param>
+    /// <param name="nonce">The nonce bytes used during encryption.</param>
+    /// <returns>The decrypted plaintext.</returns>
+    /// <exception cref="CryptographicException">Thrown when authentication fails.</exception>
+    public byte[] Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> nonce)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            if (ciphertext.IsEmpty)
+                throw new ArgumentException("Ciphertext cannot be empty.", nameof(ciphertext));
+
+            return DecryptSpanCore(ciphertext, hasExplicitNonce: true, explicitNonce: nonce);
+        }
+    }
+
+    /// <summary>
+    /// Attempts to decrypt <paramref name="ciphertext"/> into <paramref name="plaintextDestination"/>.
+    /// </summary>
+    /// <param name="ciphertext">The ciphertext bytes to decrypt.</param>
+    /// <param name="plaintextDestination">The span to receive the decrypted plaintext.</param>
+    /// <param name="bytesWritten">When this method returns <see langword="true"/>, contains the number of plaintext bytes written; otherwise, 0.</param>
+    /// <returns><see langword="true"/> if authentication succeeded and <paramref name="plaintextDestination"/> was large enough; otherwise, <see langword="false"/>.</returns>
+    public bool TryDecrypt(ReadOnlySpan<byte> ciphertext, Span<byte> plaintextDestination, out int bytesWritten)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+
+            if (ciphertext.IsEmpty)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            byte[] plaintext;
+            try
+            {
+                plaintext = DecryptSpanCore(ciphertext, hasExplicitNonce: false, explicitNonce: default);
+            }
+            catch (CryptographicException)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            try
+            {
+                if (plaintextDestination.Length < plaintext.Length)
+                {
+                    bytesWritten = 0;
+                    return false;
+                }
+
+                plaintext.CopyTo(plaintextDestination);
+                bytesWritten = plaintext.Length;
+                return true;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(plaintext);
+            }
+        }
+    }
+
+    private byte[] DecryptSpanCore(ReadOnlySpan<byte> ciphertext, bool hasExplicitNonce, ReadOnlySpan<byte> explicitNonce)
+    {
+        if (key == null)
+            throw new InvalidOperationException("Decryption key must be set using WithKey()");
+
+        InputValidator.ValidateByteArray(key, nameof(key));
+
+        var isRsaAlgorithm = algorithm is EncryptionAlgorithm.RsaOaepSha256
+            or EncryptionAlgorithm.RsaOaepSha384
+            or EncryptionAlgorithm.RsaOaepSha512
+            or EncryptionAlgorithm.RsaPkcs1v15;
+
+        ReadOnlySpan<byte> nonceSpan;
+        if (hasExplicitNonce)
+        {
+            if (algorithm != EncryptionAlgorithm.AesSiv && !isRsaAlgorithm && explicitNonce.IsEmpty)
+                throw new ArgumentException("Nonce cannot be empty.", nameof(explicitNonce));
+            nonceSpan = explicitNonce;
+        }
+        else if (algorithm == EncryptionAlgorithm.AesSiv)
+        {
+            if (nonce != null)
+            {
+                InputValidator.ValidateByteArray(nonce, nameof(nonce), allowEmpty: true);
+            }
+            nonceSpan = nonce ?? [];
+        }
+        else if (!isRsaAlgorithm)
+        {
+            if (nonce == null)
+                throw new InvalidOperationException("Nonce must be set using WithNonce()");
+
+            InputValidator.ValidateByteArray(nonce, nameof(nonce));
+            nonceSpan = nonce;
+        }
+        else
+        {
+            nonceSpan = default;
+        }
+
+        if (associatedData != null)
+            InputValidator.ValidateByteArray(associatedData, nameof(associatedData), allowEmpty: true);
+
+        if (encapsulatedKey != null)
+            InputValidator.ValidateByteArray(encapsulatedKey, nameof(encapsulatedKey));
+
+        var aad = associatedData ?? [];
+
+        return algorithm switch
+        {
+            EncryptionAlgorithm.AesGcm => DecryptAesGcm(ciphertext, key, nonceSpan, aad),
+            EncryptionAlgorithm.AesCcm => DecryptAesCcm(ciphertext, key, nonceSpan, aad),
+            EncryptionAlgorithm.AesOcb => DecryptAesOcb(ciphertext, key, nonceSpan, aad),
+            EncryptionAlgorithm.AesSiv => DecryptAesSiv(ciphertext, key, nonceSpan, aad),
+            EncryptionAlgorithm.ChaCha20Poly1305 => DecryptChaCha20Poly1305(ciphertext, key, nonceSpan, aad),
+            EncryptionAlgorithm.XChaCha20Poly1305 => DecryptXChaCha20Poly1305(ciphertext, key, nonceSpan, aad),
+            EncryptionAlgorithm.RsaOaepSha256 => DecryptRsa(ciphertext.ToArray(), key, RSAEncryptionPadding.OaepSHA256),
+            EncryptionAlgorithm.RsaOaepSha384 => DecryptRsa(ciphertext.ToArray(), key, RSAEncryptionPadding.OaepSHA384),
+            EncryptionAlgorithm.RsaOaepSha512 => DecryptRsa(ciphertext.ToArray(), key, RSAEncryptionPadding.OaepSHA512),
+            EncryptionAlgorithm.RsaPkcs1v15 => DecryptRsa(ciphertext.ToArray(), key, RSAEncryptionPadding.Pkcs1),
+            EncryptionAlgorithm.X25519ChaCha20Poly1305 => DecryptX25519ChaCha20Poly1305(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey),
+            EncryptionAlgorithm.X25519XChaCha20Poly1305 => DecryptX25519XChaCha20Poly1305(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey),
+            EncryptionAlgorithm.X25519AesGcm => DecryptX25519AesGcm(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey),
+            EncryptionAlgorithm.AesGcmSiv => throw new NotImplementedException(),
+            EncryptionAlgorithm.Ascon128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.Ascon128a => throw new NotImplementedException(),
+            EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
+            EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.AesCbcHmacSha256 => throw new NotImplementedException(),
+#if NET10_0_OR_GREATER
+            EncryptionAlgorithm.MLKem768AesGcm => DecryptMLKemAesGcm(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem768),
+            EncryptionAlgorithm.MLKem1024AesGcm => DecryptMLKemAesGcm(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem1024),
+            EncryptionAlgorithm.MLKem768ChaCha20Poly1305 => DecryptMLKemChaCha20Poly1305(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem768),
+            EncryptionAlgorithm.MLKem1024ChaCha20Poly1305 => DecryptMLKemChaCha20Poly1305(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem1024),
+#endif
+            _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
+        };
     }
 
     /// <summary>
@@ -739,13 +906,13 @@ public sealed class DecryptionBuilder : IDisposable
         return System.Text.Encoding.UTF8.GetString(plaintext);
     }
 
-    private byte[] DecryptAesGcm(byte[] ciphertext, byte[] key, byte[] nonce, byte[] aad)
+    private byte[] DecryptAesGcm(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
     {
         var effectivePolicy = securityPolicy ?? SecurityPolicy.CurrentPolicy;
         return new AesGcmCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
     }
 
-    private byte[] DecryptAesCcm(byte[] ciphertext, byte[] key, byte[] nonce, byte[] aad)
+    private byte[] DecryptAesCcm(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
     {
         var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
         effectivePolicy.ValidateSymmetric("AES-CCM");
@@ -757,13 +924,13 @@ public sealed class DecryptionBuilder : IDisposable
         return new AesCcmCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
     }
 
-    private byte[] DecryptAesOcb(byte[] ciphertext, byte[] key, byte[] nonce, byte[] aad)
+    private byte[] DecryptAesOcb(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
     {
         var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
         return new AesOcbCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
     }
 
-    private byte[] DecryptAesSiv(byte[] ciphertext, byte[] key, byte[] nonce, byte[] aad)
+    private byte[] DecryptAesSiv(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
     {
         var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
         effectivePolicy.ValidateSymmetric("AES-SIV");
@@ -775,13 +942,13 @@ public sealed class DecryptionBuilder : IDisposable
         return new AesSivCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
     }
 
-    private byte[] DecryptChaCha20Poly1305(byte[] ciphertext, byte[] key, byte[] nonce, byte[] aad)
+    private byte[] DecryptChaCha20Poly1305(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
     {
         var effectivePolicy = securityPolicy ?? SecurityPolicy.CurrentPolicy;
         return new ChaCha20Poly1305Core(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
     }
 
-    private byte[] DecryptXChaCha20Poly1305(byte[] ciphertext, byte[] key, byte[] nonce, byte[] aad)
+    private byte[] DecryptXChaCha20Poly1305(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
     {
         var effectivePolicy = securityPolicy ?? SecurityPolicy.CurrentPolicy;
         return new XChaCha20Poly1305Core(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);

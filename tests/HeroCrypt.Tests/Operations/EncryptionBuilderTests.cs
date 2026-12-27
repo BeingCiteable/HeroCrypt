@@ -1967,4 +1967,81 @@ public class EncryptionBuilderTests
             }
         }
     }
+
+    /// <summary>
+    /// Tests for Span and TryEncrypt APIs on EncryptionBuilder.
+    /// </summary>
+    [Trait("Category", TestCategories.UNIT)]
+    [Trait("Category", TestCategories.FAST)]
+    public class SpanAndTryEncryptTests
+    {
+        [Fact]
+        public void SpanOverloads_RoundTripWithAesGcm()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            var nonce = TestHelpers.RandomBytes(12);
+            var aad = System.Text.Encoding.UTF8.GetBytes("header");
+            var plaintext = System.Text.Encoding.UTF8.GetBytes("span secret payload");
+
+            using var encryptor = HeroCryptBuilder.Encrypt()
+                .WithAesGcm()
+                .WithKey(key.AsSpan())
+                .WithNonce(nonce.AsSpan())
+                .WithAssociatedData(aad.AsSpan());
+
+            var result = encryptor.Encrypt(plaintext.AsSpan());
+
+            using var decryptor = HeroCryptBuilder.Decrypt()
+                .WithAesGcm()
+                .WithKey(key.AsSpan())
+                .WithNonce(nonce.AsSpan())
+                .WithAssociatedData(aad.AsSpan());
+
+            CryptoAssertions.AssertBytesEqual(plaintext, decryptor.Decrypt(result.Ciphertext.AsSpan()));
+        }
+
+        [Fact]
+        public void TryEncrypt_SucceedsAndRejectsSmallBuffers()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            var plaintext = System.Text.Encoding.UTF8.GetBytes("try encrypt payload");
+
+            using var encryptor = HeroCryptBuilder.Encrypt()
+                .WithAesGcm()
+                .WithKey(key.AsSpan());
+
+            Span<byte> ciphertext = new byte[plaintext.Length + 16];
+            Span<byte> nonce = new byte[12];
+            Assert.True(encryptor.TryEncrypt(plaintext.AsSpan(), ciphertext, nonce, out var ctWritten, out var nonceWritten));
+            Assert.Equal(plaintext.Length + 16, ctWritten);
+            Assert.Equal(12, nonceWritten);
+
+            using var decryptor = HeroCryptBuilder.Decrypt()
+                .WithAesGcm()
+                .WithKey(key.AsSpan())
+                .WithNonce(nonce[..nonceWritten]);
+            CryptoAssertions.AssertBytesEqual(plaintext, decryptor.Decrypt(ciphertext[..ctWritten]));
+
+            Span<byte> smallCiphertext = new byte[plaintext.Length];
+            Assert.False(encryptor.TryEncrypt(plaintext.AsSpan(), smallCiphertext, nonce, out var failCt, out var failNonce));
+            Assert.Equal(0, failCt);
+            Assert.Equal(0, failNonce);
+        }
+
+        [Fact]
+        public void TryEncrypt_HybridAlgorithm_ThrowsNotSupportedException()
+        {
+            var recipientPublicKey = TestHelpers.RandomBytes(32);
+            using var encryptor = HeroCryptBuilder.Encrypt()
+                .WithAlgorithm(EncryptionAlgorithm.X25519AesGcm)
+                .WithKey(recipientPublicKey.AsSpan());
+
+            Assert.Throws<NotSupportedException>(() =>
+            {
+                Span<byte> ciphertext = stackalloc byte[64];
+                Span<byte> nonce = stackalloc byte[12];
+                encryptor.TryEncrypt("hello"u8, ciphertext, nonce, out _, out _);
+            });
+        }
+    }
 }

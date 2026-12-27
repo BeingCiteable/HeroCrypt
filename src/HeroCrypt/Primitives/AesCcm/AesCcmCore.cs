@@ -121,8 +121,10 @@ internal sealed class AesCcmCore
         // Allocate ciphertext buffer
         var ciphertext = new byte[plaintext.Length + tagSize];
 
-        // Create key array once and clear it in finally block (avoid memory leak)
+        // Create key array and reusable block buffers once and clear them in finally block (avoid memory leaks and redundant allocations)
         var keyArray = key.ToArray();
+        var inputBuffer = new byte[BLOCK_SIZE];
+        var outputBuffer = new byte[BLOCK_SIZE];
 
         try
         {
@@ -142,10 +144,10 @@ internal sealed class AesCcmCore
             Span<byte> fullTag = stackalloc byte[BLOCK_SIZE];
             try
             {
-                ComputeTag(fullTag, plaintext, associatedData, nonceArray, encryptor, tagSize);
+                ComputeTag(fullTag, plaintext, associatedData, nonceArray, encryptor, tagSize, inputBuffer, outputBuffer);
 
                 // Encrypt plaintext using CTR mode and encrypt tag
-                EncryptCtr(ciphertextOnly, tag, plaintext, fullTag[..tagSize], nonceArray, encryptor);
+                EncryptCtr(ciphertextOnly, tag, plaintext, fullTag[..tagSize], nonceArray, encryptor, inputBuffer, outputBuffer);
             }
             finally
             {
@@ -170,6 +172,8 @@ internal sealed class AesCcmCore
         }
         finally
         {
+            SecureMemoryOperations.SecureClear(inputBuffer);
+            SecureMemoryOperations.SecureClear(outputBuffer);
             SecureMemoryOperations.SecureClear(keyArray);
         }
     }
@@ -202,8 +206,10 @@ internal sealed class AesCcmCore
         // Allocate plaintext buffer
         var plaintext = new byte[plaintextLength];
 
-        // Create key array once and clear it in finally block (avoid memory leak)
+        // Create key array and reusable block buffers once and clear them in finally block (avoid memory leaks and redundant allocations)
         var keyArray = key.ToArray();
+        var inputBuffer = new byte[BLOCK_SIZE];
+        var outputBuffer = new byte[BLOCK_SIZE];
         var plaintextReturned = false;
 
         try
@@ -227,8 +233,8 @@ internal sealed class AesCcmCore
             var tagMatch = false;
             try
             {
-                DecryptCtr(plaintext, decryptedTag, ciphertextOnly, receivedTag, nonce, encryptor);
-                ComputeTag(expectedTag, plaintext, associatedData, nonce, encryptor, tagSize);
+                DecryptCtr(plaintext, decryptedTag, ciphertextOnly, receivedTag, nonce, encryptor, inputBuffer, outputBuffer);
+                ComputeTag(expectedTag, plaintext, associatedData, nonce, encryptor, tagSize, inputBuffer, outputBuffer);
 
                 // Verify the entire authentication tag in constant time.
                 tagMatch = SecureMemoryOperations.ConstantTimeEquals(
@@ -253,6 +259,8 @@ internal sealed class AesCcmCore
             // cannot be guaranteed to be cleared.
             if (!plaintextReturned)
                 SecureMemoryOperations.SecureClear(plaintext);
+            SecureMemoryOperations.SecureClear(inputBuffer);
+            SecureMemoryOperations.SecureClear(outputBuffer);
             SecureMemoryOperations.SecureClear(keyArray);
         }
     }
@@ -267,7 +275,9 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> associatedData,
         ReadOnlySpan<byte> nonce,
         ICryptoTransform aes,
-        int tagSize)
+        int tagSize,
+        byte[] blockArray,
+        byte[] macArray)
     {
         var L = 15 - nonce.Length; // L parameter (counter size)
         var M = tagSize; // M parameter (tag size)
@@ -290,8 +300,6 @@ internal sealed class AesCcmCore
 
         // Initialize CBC-MAC with B_0
         Span<byte> mac = stackalloc byte[BLOCK_SIZE];
-        var macArray = new byte[BLOCK_SIZE];
-        var blockArray = new byte[BLOCK_SIZE];
         // Contains a potentially sensitive prefix of associated data. Keep it
         // in the cleanup scope even when the AES provider throws.
         Span<byte> aadBlock = stackalloc byte[BLOCK_SIZE];
@@ -405,7 +413,9 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> plaintext,
         ReadOnlySpan<byte> tag,
         ReadOnlySpan<byte> nonce,
-        ICryptoTransform aes)
+        ICryptoTransform aes,
+        byte[] counterArray,
+        byte[] keystreamArray)
     {
         var L = 15 - nonce.Length;
 
@@ -416,9 +426,6 @@ internal sealed class AesCcmCore
         // Flags for CTR mode: L' = L - 1
         var flags = (byte)(L - 1);
 
-        // Reusable arrays for AES transform (avoid memory leaks in loops)
-        var keystreamArray = new byte[BLOCK_SIZE];
-        var counterArray = new byte[BLOCK_SIZE];
         try
         {
 
@@ -485,7 +492,9 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> ciphertext,
         ReadOnlySpan<byte> encryptedTag,
         ReadOnlySpan<byte> nonce,
-        ICryptoTransform aes)
+        ICryptoTransform aes,
+        byte[] counterArray,
+        byte[] keystreamArray)
     {
         var L = 15 - nonce.Length;
 
@@ -496,9 +505,6 @@ internal sealed class AesCcmCore
         // Flags for CTR mode: L' = L - 1
         var flags = (byte)(L - 1);
 
-        // Reusable arrays for AES transform (avoid memory leaks in loops)
-        var keystreamArray = new byte[BLOCK_SIZE];
-        var counterArray = new byte[BLOCK_SIZE];
         try
         {
 

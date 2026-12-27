@@ -939,4 +939,129 @@ public class HashBuilderTests
             }
         }
     }
+
+    /// <summary>
+    /// Tests for Span, Try*, Stream APIs and RIPEMD-160 wiring in HashBuilder.
+    /// </summary>
+    [Trait("Category", TestCategories.UNIT)]
+    [Trait("Category", TestCategories.FAST)]
+    public class SpanTryStreamAndRipemd160Tests
+    {
+        [Fact]
+        public void Ripemd160_MatchesKnownVector()
+        {
+            var expected = Convert.FromHexString("9c1185a5c5e9fc54612808977ee8f548b2258d31");
+            ReadOnlySpan<byte> empty = [];
+            var actual = HeroCryptBuilder.Hash()
+                .WithRipemd160()
+                .ComputeHash(empty);
+
+            CryptoAssertions.AssertBytesEqual(expected, actual);
+        }
+
+        [Fact]
+        public void Ripemd160_MessageDigestVector_MatchesExpected()
+        {
+            var expected = Convert.FromHexString("5d0689ef49d2fae572b881b123a85ffa21595f36");
+            var actual = HeroCryptBuilder.Hash()
+                .WithAlgorithm(HashingAlgorithm.Ripemd160)
+                .ComputeHash("message digest");
+
+            CryptoAssertions.AssertBytesEqual(expected, actual);
+        }
+
+        [Fact]
+        public void Ripemd160_Keyed_ThrowsNotSupportedException()
+        {
+            using var builder = HeroCryptBuilder.Hash()
+                .WithRipemd160()
+                .WithKey(TestHelpers.RandomBytes(32));
+
+            Assert.Throws<NotSupportedException>(() => builder.ComputeHash(TestData));
+        }
+
+        [Theory]
+        [InlineData(HashingAlgorithm.Sha256, 32)]
+        [InlineData(HashingAlgorithm.Sha384, 48)]
+        [InlineData(HashingAlgorithm.Sha512, 64)]
+        [InlineData(HashingAlgorithm.Blake2b256, 32)]
+        [InlineData(HashingAlgorithm.Blake2b512, 64)]
+        [InlineData(HashingAlgorithm.Ripemd160, 20)]
+        public void ComputeHash_SpanAndTry_MatchByteArray(HashingAlgorithm algorithm, int expectedLength)
+        {
+            using var builder = HeroCryptBuilder.Hash().WithAlgorithm(algorithm);
+            var expected = builder.ComputeHash(TestData);
+            var fromSpan = builder.ComputeHash(TestData.AsSpan());
+            CryptoAssertions.AssertBytesEqual(expected, fromSpan);
+
+            Span<byte> dest = new byte[expectedLength];
+            Assert.True(builder.TryComputeHash(TestData.AsSpan(), dest, out var bytesWritten));
+            Assert.Equal(expectedLength, bytesWritten);
+            CryptoAssertions.AssertBytesEqual(expected, dest.ToArray());
+
+            Span<byte> tooSmall = new byte[expectedLength - 1];
+            Assert.False(builder.TryComputeHash(TestData.AsSpan(), tooSmall, out var zeroWritten));
+            Assert.Equal(0, zeroWritten);
+        }
+
+        [Fact]
+        public void TryComputeHash_KeyedSpan_MatchesByteArray()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            using var builder = HeroCryptBuilder.Hash()
+                .WithSha256()
+                .WithKey(key.AsSpan());
+
+            var expected = builder.ComputeHash(TestData);
+            Span<byte> dest = new byte[32];
+            Assert.True(builder.TryComputeHash(TestData.AsSpan(), dest, out var bytesWritten));
+            Assert.Equal(32, bytesWritten);
+            CryptoAssertions.AssertBytesEqual(expected, dest.ToArray());
+
+            Span<byte> tooSmall = new byte[16];
+            Assert.False(builder.TryComputeHash(TestData.AsSpan(), tooSmall, out var zeroWritten));
+            Assert.Equal(0, zeroWritten);
+        }
+
+        [Theory]
+        [InlineData(HashingAlgorithm.Sha256)]
+        [InlineData(HashingAlgorithm.Blake2b256)]
+        [InlineData(HashingAlgorithm.Ripemd160)]
+        public async Task ComputeHash_StreamAndAsync_MatchByteArrayAsync(HashingAlgorithm algorithm)
+        {
+            using var builder = HeroCryptBuilder.Hash().WithAlgorithm(algorithm);
+            var expected = builder.ComputeHash(TestData);
+
+            using var syncStream = new MemoryStream(TestData);
+            var syncHash = builder.ComputeHash(syncStream);
+            CryptoAssertions.AssertBytesEqual(expected, syncHash);
+
+            using var asyncStream = new MemoryStream(TestData);
+            var asyncHash = await builder.ComputeHashAsync(asyncStream, TestContext.Current.CancellationToken);
+            CryptoAssertions.AssertBytesEqual(expected, asyncHash);
+        }
+
+        [Fact]
+        public async Task ComputeHash_StreamAndAsync_KeyedHmac_MatchesByteArrayAsync()
+        {
+            var key = TestHelpers.RandomBytes(32);
+            using var builder = HeroCryptBuilder.Hash().WithSha256().WithKey(key);
+            var expected = builder.ComputeHash(TestData);
+
+            using var syncStream = new MemoryStream(TestData);
+            CryptoAssertions.AssertBytesEqual(expected, builder.ComputeHash(syncStream));
+
+            using var asyncStream = new MemoryStream(TestData);
+            var asyncHash = await builder.ComputeHashAsync(asyncStream, TestContext.Current.CancellationToken);
+            CryptoAssertions.AssertBytesEqual(expected, asyncHash);
+        }
+
+        [Fact]
+        public async Task ComputeHash_NullStream_ThrowsArgumentNullExceptionAsync()
+        {
+            using var builder = HeroCryptBuilder.Hash().WithSha256();
+            Assert.Throws<ArgumentNullException>(() => builder.ComputeHash((Stream)null!));
+            await Assert.ThrowsAsync<ArgumentNullException>(() => builder.ComputeHashAsync(null!, TestContext.Current.CancellationToken));
+        }
+    }
 }

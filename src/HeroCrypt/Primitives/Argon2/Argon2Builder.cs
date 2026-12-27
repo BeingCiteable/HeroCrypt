@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
@@ -147,8 +146,7 @@ public sealed class Argon2Builder : IDisposable
 
         ClearSalt();
         salt = new byte[length];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(salt);
+        SecureRandomNumberGenerator.Fill(salt);
         return this;
     }
 

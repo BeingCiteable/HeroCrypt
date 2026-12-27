@@ -161,7 +161,7 @@ public sealed class EcdsaBuilder : IDisposable
     public EcdsaBuilder WithData(ReadOnlySpan<byte> data)
     {
         ClearData();
-        this.data = data.IsEmpty ? null : data.ToArray();
+        this.data = data.ToArray();
         return this;
     }
 
@@ -186,7 +186,7 @@ public sealed class EcdsaBuilder : IDisposable
     public EcdsaBuilder WithHash(ReadOnlySpan<byte> hash)
     {
         ClearHash();
-        this.hash = hash.IsEmpty ? null : hash.ToArray();
+        this.hash = hash.ToArray();
         return this;
     }
 

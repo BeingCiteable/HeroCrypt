@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
 
@@ -94,8 +93,7 @@ public sealed class Poly1305Builder : IDisposable
     {
         ClearKey();
         key = new byte[KeySize];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(key);
+        SecureRandomNumberGenerator.Fill(key);
         return this;
     }
 

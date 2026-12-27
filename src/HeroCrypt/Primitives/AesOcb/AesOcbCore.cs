@@ -266,7 +266,7 @@ internal sealed class AesOcbCore
 
             // Compute authentication tag
             Span<byte> tag = ciphertext.Slice(plaintext.Length, TAG_SIZE);
-            ComputeTag(encryptor, tag, offset, checksum, l_dollar, associatedData, inputBuffer, outputBuffer);
+            ComputeTag(encryptor, tag, offset, checksum, l_star, l_dollar, associatedData, inputBuffer, outputBuffer);
 
             return plaintext.Length + TAG_SIZE;
         }
@@ -395,7 +395,7 @@ internal sealed class AesOcbCore
 
             // Verify authentication tag
             Span<byte> expectedTag = stackalloc byte[TAG_SIZE];
-            ComputeTag(encryptor, expectedTag, offset, checksum, l_dollar, associatedData, inputBuffer, outputBuffer);
+            ComputeTag(encryptor, expectedTag, offset, checksum, l_star, l_dollar, associatedData, inputBuffer, outputBuffer);
 
             var receivedTag = ciphertext.Slice(plaintextLength, TAG_SIZE);
             if (!SecureMemoryOperations.ConstantTimeEquals(expectedTag, receivedTag))
@@ -481,11 +481,11 @@ internal sealed class AesOcbCore
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ComputeTag(ICryptoTransform encryptor, Span<byte> tag, ReadOnlySpan<byte> offset,
-        ReadOnlySpan<byte> checksum, ReadOnlySpan<byte> l_dollar, ReadOnlySpan<byte> associatedData, byte[] inputBuffer, byte[] outputBuffer)
+        ReadOnlySpan<byte> checksum, ReadOnlySpan<byte> l_star, ReadOnlySpan<byte> l_dollar, ReadOnlySpan<byte> associatedData, byte[] inputBuffer, byte[] outputBuffer)
     {
         // Process associated data
         Span<byte> auth = stackalloc byte[BLOCK_SIZE];
-        ProcessAssociatedData(encryptor, auth, associatedData, l_dollar, inputBuffer, outputBuffer);
+        ProcessAssociatedData(encryptor, auth, associatedData, l_star, l_dollar, inputBuffer, outputBuffer);
 
         // Tag = ENCIPHER(K, Checksum xor Offset xor L_$) xor Auth
         Span<byte> temp = stackalloc byte[BLOCK_SIZE];
@@ -503,7 +503,7 @@ internal sealed class AesOcbCore
     /// Process associated data for authentication
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ProcessAssociatedData(ICryptoTransform encryptor, Span<byte> auth, ReadOnlySpan<byte> associatedData, ReadOnlySpan<byte> l_dollar, byte[] inputBuffer, byte[] outputBuffer)
+    private void ProcessAssociatedData(ICryptoTransform encryptor, Span<byte> auth, ReadOnlySpan<byte> associatedData, ReadOnlySpan<byte> l_star, ReadOnlySpan<byte> l_dollar, byte[] inputBuffer, byte[] outputBuffer)
     {
         if (associatedData.IsEmpty)
         {
@@ -513,18 +513,12 @@ internal sealed class AesOcbCore
 
         Span<byte> offset = stackalloc byte[BLOCK_SIZE];
         Span<byte> sum = stackalloc byte[BLOCK_SIZE];
-        Span<byte> l_star = stackalloc byte[BLOCK_SIZE];
         // RFC 7253 HASH: Offset_0 = Sum_0 = zeros(128).
         offset.Clear();
         sum.Clear();
 
         try
         {
-            // Compute L_* for associated data
-            Span<byte> zeros = stackalloc byte[BLOCK_SIZE];
-            zeros.Clear();
-            EncryptBlock(encryptor, l_star, zeros, inputBuffer, outputBuffer);
-
             var fullBlocks = associatedData.Length / BLOCK_SIZE;
             Span<byte> tempBlock = stackalloc byte[BLOCK_SIZE];
             Span<byte> l_i = stackalloc byte[BLOCK_SIZE];
@@ -572,7 +566,6 @@ internal sealed class AesOcbCore
         {
             SecureMemoryOperations.SecureClear(offset);
             SecureMemoryOperations.SecureClear(sum);
-            SecureMemoryOperations.SecureClear(l_star);
         }
     }
 

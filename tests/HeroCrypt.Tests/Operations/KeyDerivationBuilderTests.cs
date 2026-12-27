@@ -1526,4 +1526,42 @@ public class KeyDerivationBuilderTests
             }
         }
     }
+
+    /// <summary>
+    /// Tests for Span and TryDeriveKey APIs on KeyDerivationBuilder.
+    /// </summary>
+    [Trait("Category", TestCategories.UNIT)]
+    [Trait("Category", TestCategories.FAST)]
+    public class SpanAndTryDeriveTests
+    {
+        [Fact]
+        public void SpanOverloadsAndTryDeriveKey_MatchByteArray()
+        {
+            var password = Encoding.UTF8.GetBytes("span-password");
+            var salt = TestHelpers.RandomBytes(16);
+            var info = Encoding.UTF8.GetBytes("span-info");
+
+            using var byteKdf = HeroCryptBuilder.DeriveKey()
+                .WithHkdfSha256()
+                .WithPassword(password)
+                .WithSalt(salt)
+                .WithInfo(info)
+                .WithOutputLength(32);
+            var expected = byteKdf.DeriveKey();
+
+            using var spanKdf = HeroCryptBuilder.DeriveKey()
+                .WithHkdfSha256()
+                .WithPassword(password.AsSpan())
+                .WithSalt(salt.AsSpan())
+                .WithInfo(info.AsSpan())
+                .WithOutputLength(32);
+
+            Span<byte> dest = new byte[32];
+            Assert.True(spanKdf.TryDeriveKey(dest));
+            CryptoAssertions.AssertBytesEqual(expected, dest.ToArray());
+
+            Span<byte> tooSmall = new byte[16];
+            Assert.False(spanKdf.TryDeriveKey(tooSmall));
+        }
+    }
 }

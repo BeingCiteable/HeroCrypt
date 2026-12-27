@@ -157,7 +157,7 @@ public sealed class Ed25519Builder : IDisposable
     public Ed25519Builder WithMessage(ReadOnlySpan<byte> message)
     {
         ClearMessage();
-        this.message = message.IsEmpty ? null : message.ToArray();
+        this.message = message.ToArray();
         return this;
     }
 

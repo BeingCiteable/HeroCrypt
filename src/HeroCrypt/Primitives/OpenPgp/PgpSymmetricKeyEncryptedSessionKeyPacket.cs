@@ -746,10 +746,7 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
         {
             kek = new Hkdf.HkdfCore(securityPolicy).DeriveKey(derived, [], aad, derived.Length, HashAlgorithmName.SHA256);
             var iv = new byte[12];
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(iv);
-            }
+            SecureRandomNumberGenerator.Fill(iv);
 
             var encrypted = new byte[sessionKey.Length + 16];
             using var gcm = new System.Security.Cryptography.AesGcm(kek, 16);

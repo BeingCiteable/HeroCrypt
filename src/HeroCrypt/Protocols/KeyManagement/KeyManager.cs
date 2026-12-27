@@ -184,8 +184,7 @@ public static class KeyManager
         }
 
         var key = new byte[length];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(key);
+        SecureRandomNumberGenerator.Fill(key);
 
         return key;
     }

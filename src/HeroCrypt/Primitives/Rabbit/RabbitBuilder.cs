@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
 
@@ -129,8 +128,7 @@ public sealed class RabbitBuilder : IDisposable
     {
         ClearIv();
         iv = new byte[IvSize];
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(iv);
+        SecureRandomNumberGenerator.Fill(iv);
         return this;
     }
 

@@ -283,6 +283,23 @@ public sealed class EncryptionBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets the encryption key from a read-only span.
+    /// </summary>
+    /// <param name="key">The encryption key. A copy is made internally.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
+    public EncryptionBuilder WithKey(ReadOnlySpan<byte> key)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearKey();
+            this.key = key.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets the encryption key from a hexadecimal string.
     /// </summary>
     /// <param name="hexKey">The key as a hexadecimal string (case-insensitive).</param>
@@ -544,6 +561,23 @@ public sealed class EncryptionBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets a specific nonce/IV for encryption from a read-only span.
+    /// </summary>
+    /// <param name="nonce">The nonce/IV. A copy is made internally.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
+    public EncryptionBuilder WithNonce(ReadOnlySpan<byte> nonce)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearNonce();
+            this.nonce = nonce.ToArray();
+            return this;
+        }
+    }
+
+    /// <summary>
     /// Sets optional authenticated associated data (for AEAD).
     /// </summary>
     /// <param name="associatedData">The associated data. A copy is made internally.</param>
@@ -556,6 +590,23 @@ public sealed class EncryptionBuilder : IDisposable
             ThrowIfDisposed();
             ClearAssociatedData();
             this.associatedData = [.. associatedData];
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Sets optional authenticated associated data (for AEAD) from a read-only span.
+    /// </summary>
+    /// <param name="associatedData">The associated data. A copy is made internally.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
+    public EncryptionBuilder WithAssociatedData(ReadOnlySpan<byte> associatedData)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            ClearAssociatedData();
+            this.associatedData = associatedData.ToArray();
             return this;
         }
     }
@@ -655,60 +706,148 @@ public sealed class EncryptionBuilder : IDisposable
         using (syncLock.EnterScope())
         {
             ThrowIfDisposed();
+            InputValidator.ValidateByteArray(plaintext, nameof(plaintext), allowEmpty: true);
+            return EncryptSpanCore(plaintext);
+        }
+    }
+
+    /// <summary>
+    /// Encrypts the provided span plaintext and returns the result containing ciphertext and nonce.
+    /// </summary>
+    /// <param name="plaintext">The data to encrypt.</param>
+    /// <returns>The encryption result containing ciphertext and nonce.</returns>
+    /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">If the key has not been set.</exception>
+    public EncryptionResult Encrypt(ReadOnlySpan<byte> plaintext)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            return EncryptSpanCore(plaintext);
+        }
+    }
+
+    /// <summary>
+    /// Attempts to encrypt <paramref name="plaintext"/> into caller-provided destination spans.
+    /// </summary>
+    /// <param name="plaintext">The data to encrypt.</param>
+    /// <param name="ciphertextDestination">The span to receive the ciphertext (including authentication tag or SIV).</param>
+    /// <param name="nonceDestination">The span to receive the nonce used for encryption.</param>
+    /// <param name="ciphertextBytesWritten">When this method returns <see langword="true"/>, contains the number of ciphertext bytes written; otherwise, 0.</param>
+    /// <param name="nonceBytesWritten">When this method returns <see langword="true"/>, contains the number of nonce bytes written; otherwise, 0.</param>
+    /// <returns><see langword="true"/> if both destination spans were large enough and encryption succeeded; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">If the key has not been set or deterministic mode is disallowed.</exception>
+    public bool TryEncrypt(
+        ReadOnlySpan<byte> plaintext,
+        Span<byte> ciphertextDestination,
+        Span<byte> nonceDestination,
+        out int ciphertextBytesWritten,
+        out int nonceBytesWritten)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
 
             if (key == null)
                 throw new InvalidOperationException("Encryption key must be set using WithKey()");
 
-            InputValidator.ValidateByteArray(plaintext, nameof(plaintext), allowEmpty: true);
-            InputValidator.ValidateByteArray(key, nameof(key));
-
-            if (associatedData != null)
-                InputValidator.ValidateByteArray(associatedData, nameof(associatedData), allowEmpty: true);
-
-            if (nonce != null)
-                InputValidator.ValidateByteArray(nonce, nameof(nonce), allowEmpty: true);
-
-            var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
-            if (deterministicMode && algorithm != EncryptionAlgorithm.AesSiv && !effectivePolicy.IsDeterministicNonSivAllowed)
-                throw new InvalidOperationException("Deterministic mode is not permitted by the current security policy.");
-
-            var aad = associatedData ?? [];
-            ReadOnlySpan<byte> nonceSpan = nonce ?? default;
-
-            return algorithm switch
-            {
-                EncryptionAlgorithm.AesGcm => EncryptAesGcm(plaintext, key, nonceSpan, aad, deterministicMode),
-                EncryptionAlgorithm.AesCcm => EncryptAesCcm(plaintext, key, nonceSpan, aad, deterministicMode),
-                EncryptionAlgorithm.AesOcb => EncryptAesOcb(plaintext, key, nonceSpan, aad, deterministicMode),
-                EncryptionAlgorithm.AesSiv => EncryptAesSiv(plaintext, key, nonceSpan, aad, deterministicMode),
-                EncryptionAlgorithm.ChaCha20Poly1305 => EncryptChaCha20Poly1305(plaintext, key, nonceSpan, aad, deterministicMode),
-                EncryptionAlgorithm.XChaCha20Poly1305 => EncryptXChaCha20Poly1305(plaintext, key, nonceSpan, aad, deterministicMode),
-                EncryptionAlgorithm.RsaOaepSha256 => EncryptRsa(plaintext, key, RSAEncryptionPadding.OaepSHA256),
-                EncryptionAlgorithm.RsaOaepSha384 => EncryptRsa(plaintext, key, RSAEncryptionPadding.OaepSHA384),
-                EncryptionAlgorithm.RsaOaepSha512 => EncryptRsa(plaintext, key, RSAEncryptionPadding.OaepSHA512),
-                EncryptionAlgorithm.RsaPkcs1v15 => EncryptRsa(plaintext, key, RSAEncryptionPadding.Pkcs1),
-                EncryptionAlgorithm.X25519ChaCha20Poly1305 => EncryptX25519ChaCha20Poly1305(plaintext, key, aad),
-                EncryptionAlgorithm.X25519XChaCha20Poly1305 => EncryptX25519XChaCha20Poly1305(plaintext, key, aad),
-                EncryptionAlgorithm.X25519AesGcm => EncryptX25519AesGcm(plaintext, key, aad),
-                EncryptionAlgorithm.AesGcmSiv => throw new NotImplementedException(),
-                EncryptionAlgorithm.Ascon128 => throw new NotImplementedException(),
-                EncryptionAlgorithm.Ascon128a => throw new NotImplementedException(),
-                EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
-                EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
-                EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
-                EncryptionAlgorithm.AesCbcHmacSha256 => throw new NotImplementedException(),
+            if (algorithm is EncryptionAlgorithm.X25519ChaCha20Poly1305
+                or EncryptionAlgorithm.X25519XChaCha20Poly1305
+                or EncryptionAlgorithm.X25519AesGcm
 #if NET10_0_OR_GREATER
-                EncryptionAlgorithm.MLKem768AesGcm => EncryptMLKemAesGcm(plaintext, key, aad, MLKemCore.SecurityLevel.MLKem768),
-                EncryptionAlgorithm.MLKem1024AesGcm => EncryptMLKemAesGcm(plaintext, key, aad, MLKemCore.SecurityLevel.MLKem1024),
-                EncryptionAlgorithm.MLKem768ChaCha20Poly1305 => EncryptMLKemChaCha20Poly1305(plaintext, key, aad, MLKemCore.SecurityLevel.MLKem768),
-                EncryptionAlgorithm.MLKem1024ChaCha20Poly1305 => EncryptMLKemChaCha20Poly1305(plaintext, key, aad, MLKemCore.SecurityLevel.MLKem1024),
+                or EncryptionAlgorithm.MLKem768AesGcm
+                or EncryptionAlgorithm.MLKem1024AesGcm
+                or EncryptionAlgorithm.MLKem768ChaCha20Poly1305
+                or EncryptionAlgorithm.MLKem1024ChaCha20Poly1305
 #endif
-                _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
-            };
+                )
+            {
+                throw new NotSupportedException(
+                    $"TryEncrypt does not support hybrid algorithm '{algorithm}' because it produces an encapsulated key. Use Encrypt(...) instead.");
+            }
+
+            var result = EncryptSpanCore(plaintext);
+            if (result.EncapsulatedKey != null)
+            {
+                SecureMemoryOperations.SecureClear(result.Ciphertext);
+                SecureMemoryOperations.SecureClear(result.Nonce);
+                SecureMemoryOperations.SecureClear(result.EncapsulatedKey);
+                throw new NotSupportedException(
+                    $"TryEncrypt does not support algorithm '{algorithm}' because it produces an encapsulated key. Use Encrypt(...) instead.");
+            }
+
+            if (ciphertextDestination.Length < result.Ciphertext.Length ||
+                nonceDestination.Length < result.Nonce.Length)
+            {
+                SecureMemoryOperations.SecureClear(result.Ciphertext);
+                SecureMemoryOperations.SecureClear(result.Nonce);
+                ciphertextBytesWritten = 0;
+                nonceBytesWritten = 0;
+                return false;
+            }
+
+            result.Ciphertext.CopyTo(ciphertextDestination);
+            result.Nonce.CopyTo(nonceDestination);
+            ciphertextBytesWritten = result.Ciphertext.Length;
+            nonceBytesWritten = result.Nonce.Length;
+            return true;
         }
+    }
+
+    private EncryptionResult EncryptSpanCore(ReadOnlySpan<byte> plaintext)
+    {
+        if (key == null)
+            throw new InvalidOperationException("Encryption key must be set using WithKey()");
+
+        InputValidator.ValidateByteArray(key, nameof(key));
+
+        if (associatedData != null)
+            InputValidator.ValidateByteArray(associatedData, nameof(associatedData), allowEmpty: true);
+
+        if (nonce != null)
+            InputValidator.ValidateByteArray(nonce, nameof(nonce), allowEmpty: true);
+
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        if (deterministicMode && algorithm != EncryptionAlgorithm.AesSiv && !effectivePolicy.IsDeterministicNonSivAllowed)
+            throw new InvalidOperationException("Deterministic mode is not permitted by the current security policy.");
+
+        var aad = associatedData ?? [];
+        ReadOnlySpan<byte> nonceSpan = nonce ?? default;
+
+        return algorithm switch
+        {
+            EncryptionAlgorithm.AesGcm => EncryptAesGcm(plaintext, key, nonceSpan, aad, deterministicMode),
+            EncryptionAlgorithm.AesCcm => EncryptAesCcm(plaintext, key, nonceSpan, aad, deterministicMode),
+            EncryptionAlgorithm.AesOcb => EncryptAesOcb(plaintext, key, nonceSpan, aad, deterministicMode),
+            EncryptionAlgorithm.AesSiv => EncryptAesSiv(plaintext, key, nonceSpan, aad, deterministicMode),
+            EncryptionAlgorithm.ChaCha20Poly1305 => EncryptChaCha20Poly1305(plaintext, key, nonceSpan, aad, deterministicMode),
+            EncryptionAlgorithm.XChaCha20Poly1305 => EncryptXChaCha20Poly1305(plaintext, key, nonceSpan, aad, deterministicMode),
+            EncryptionAlgorithm.RsaOaepSha256 => EncryptRsa(plaintext.ToArray(), key, RSAEncryptionPadding.OaepSHA256),
+            EncryptionAlgorithm.RsaOaepSha384 => EncryptRsa(plaintext.ToArray(), key, RSAEncryptionPadding.OaepSHA384),
+            EncryptionAlgorithm.RsaOaepSha512 => EncryptRsa(plaintext.ToArray(), key, RSAEncryptionPadding.OaepSHA512),
+            EncryptionAlgorithm.RsaPkcs1v15 => EncryptRsa(plaintext.ToArray(), key, RSAEncryptionPadding.Pkcs1),
+            EncryptionAlgorithm.X25519ChaCha20Poly1305 => EncryptX25519ChaCha20Poly1305(plaintext.ToArray(), key, aad),
+            EncryptionAlgorithm.X25519XChaCha20Poly1305 => EncryptX25519XChaCha20Poly1305(plaintext.ToArray(), key, aad),
+            EncryptionAlgorithm.X25519AesGcm => EncryptX25519AesGcm(plaintext.ToArray(), key, aad),
+            EncryptionAlgorithm.AesGcmSiv => throw new NotImplementedException(),
+            EncryptionAlgorithm.Ascon128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.Ascon128a => throw new NotImplementedException(),
+            EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
+            EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
+            EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.AesCbcHmacSha256 => throw new NotImplementedException(),
+#if NET10_0_OR_GREATER
+            EncryptionAlgorithm.MLKem768AesGcm => EncryptMLKemAesGcm(plaintext.ToArray(), key, aad, MLKemCore.SecurityLevel.MLKem768),
+            EncryptionAlgorithm.MLKem1024AesGcm => EncryptMLKemAesGcm(plaintext.ToArray(), key, aad, MLKemCore.SecurityLevel.MLKem1024),
+            EncryptionAlgorithm.MLKem768ChaCha20Poly1305 => EncryptMLKemChaCha20Poly1305(plaintext.ToArray(), key, aad, MLKemCore.SecurityLevel.MLKem768),
+            EncryptionAlgorithm.MLKem1024ChaCha20Poly1305 => EncryptMLKemChaCha20Poly1305(plaintext.ToArray(), key, aad, MLKemCore.SecurityLevel.MLKem1024),
+#endif
+            _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
+        };
     }
 
     /// <summary>
