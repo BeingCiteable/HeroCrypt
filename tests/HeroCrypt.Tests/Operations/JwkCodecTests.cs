@@ -464,19 +464,27 @@ public class JwkCodecTests
                 JwkCodec.ImportPublicKeySpki($"{{\"kty\":\"EC\",\"crv\":\"secp256k1\",\"x\":\"{xA}\",\"y\":\"{yA}\"}}"));
 
             // 3. Mismatched alg vs crv
-            Assert.Throws<CryptographicException>(() =>
+            var algCurveEx = Assert.Throws<KeyFormatException>(() =>
                 JwkCodec.ImportPublicKeySpki($"{{\"kty\":\"EC\",\"crv\":\"P-256\",\"alg\":\"ES384\",\"x\":\"{xA}\",\"y\":\"{yA}\"}}"));
+            Assert.IsAssignableFrom<CryptographicException>(algCurveEx);
+            Assert.Equal(KeyValidationFailureReason.CurveMismatch, algCurveEx.FailureReason);
+            Assert.Equal(256, algCurveEx.ActualKeySizeBits);
+            Assert.Equal(384, algCurveEx.ExpectedKeySizeBits);
 
             // 4. Off-curve point (flip bit in y, and point (0, 0))
             var badYBytes = (byte[])pA.Q.Y!.Clone();
             badYBytes[^1] ^= 0x01;
             var badY = JwkJsonCodec.EncodeBase64Url(badYBytes);
-            Assert.Throws<CryptographicException>(() =>
+            var offCurveEx = Assert.Throws<KeyFormatException>(() =>
                 JwkCodec.ImportPublicKeySpki($"{{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"{xA}\",\"y\":\"{badY}\"}}"));
+            Assert.IsAssignableFrom<CryptographicException>(offCurveEx);
+            Assert.Equal(KeyValidationFailureReason.NonCanonicalPoint, offCurveEx.FailureReason);
 
             var zeros32 = JwkJsonCodec.EncodeBase64Url(new byte[32]);
-            Assert.Throws<CryptographicException>(() =>
+            var zeroPointEx = Assert.Throws<KeyFormatException>(() =>
                 JwkCodec.ImportPublicKeySpki($"{{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"{zeros32}\",\"y\":\"{zeros32}\"}}"));
+            Assert.IsAssignableFrom<CryptographicException>(zeroPointEx);
+            Assert.Equal(KeyValidationFailureReason.NonCanonicalPoint, zeroPointEx.FailureReason);
 
             // 5. Mismatched private scalar d (key B's scalar with key A's point)
             Assert.Throws<CryptographicException>(() =>
@@ -567,8 +575,17 @@ public class JwkCodecTests
 
                 var jwk1024 =
                     $"{{\"kty\":\"RSA\",\"n\":\"{JwkJsonCodec.EncodeBase64Url(p1024.Modulus!)}\",\"e\":\"{JwkJsonCodec.EncodeBase64Url(p1024.Exponent!)}\"}}";
-                Assert.Throws<CryptographicException>(() => JwkCodec.ImportPublicKeySpki(jwk1024));
-                Assert.Throws<CryptographicException>(() => JwkCodec.ComputeJwkThumbprint(jwk1024));
+                var importEx = Assert.Throws<KeyFormatException>(() => JwkCodec.ImportPublicKeySpki(jwk1024));
+                Assert.IsAssignableFrom<CryptographicException>(importEx);
+                Assert.Equal(KeyValidationFailureReason.WeakKeySize, importEx.FailureReason);
+                Assert.Equal(1024, importEx.ActualKeySizeBits);
+                Assert.Equal(2048, importEx.ExpectedKeySizeBits);
+
+                var thumbEx = Assert.Throws<KeyFormatException>(() => JwkCodec.ComputeJwkThumbprint(jwk1024));
+                Assert.IsAssignableFrom<CryptographicException>(thumbEx);
+                Assert.Equal(KeyValidationFailureReason.WeakKeySize, thumbEx.FailureReason);
+                Assert.Equal(1024, thumbEx.ActualKeySizeBits);
+                Assert.Equal(2048, thumbEx.ExpectedKeySizeBits);
             }
             finally
             {

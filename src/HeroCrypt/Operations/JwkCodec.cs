@@ -53,17 +53,9 @@ public static class JwkCodec
     private static readonly Asn1Tag Pkcs8AttributesTag = new(TagClass.ContextSpecific, 0, isConstructed: true);
     private static readonly Asn1Tag OneAsymmetricKeyPublicKeyTag = new(TagClass.ContextSpecific, 1, isConstructed: false);
 
-    // NIST FIPS 186-4 prime curve domain parameters for deterministic cross-TFM point & scalar validation
-    private static readonly BigInteger P256P = ParseHexUnsigned("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF");
-    private static readonly BigInteger P256B = ParseHexUnsigned("5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B");
+    // NIST FIPS 186-4 prime curve group orders for private scalar range validation
     private static readonly BigInteger P256N = ParseHexUnsigned("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
-
-    private static readonly BigInteger P384P = ParseHexUnsigned("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF");
-    private static readonly BigInteger P384B = ParseHexUnsigned("B3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEF");
     private static readonly BigInteger P384N = ParseHexUnsigned("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973");
-
-    private static readonly BigInteger P521P = ParseHexUnsigned("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF");
-    private static readonly BigInteger P521B = ParseHexUnsigned("0051953EB9618E1C9A1F929A21A0B68540EEA2DA725B99B315F3B8B489918EF109E156193951EC7E937B1652C0BD3BB1BF073573DF883D2C34F1EF451FD46B503F00");
     private static readonly BigInteger P521N = ParseHexUnsigned("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA51868783BF2F966B7FCC0148F709A5D03BB5C9B8899C47AEBB6FB71E91386409");
 
     /// <summary>
@@ -1183,8 +1175,11 @@ public static class JwkCodec
         var bitLength = GetUnsignedBitLength(n);
         if (bitLength < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
         {
-            throw new CryptographicException(
-                $"RSA JWK key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
+            throw new KeyFormatException(
+                KeyValidationFailureReason.WeakKeySize,
+                $"RSA JWK key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.",
+                actualKeySizeBits: bitLength,
+                expectedKeySizeBits: InputValidator.MIN_SECURE_KEY_SIZE_BITS);
         }
 
         if (bitLength > InputValidator.MAX_KEY_SIZE_BITS)
@@ -1742,34 +1737,12 @@ public static class JwkCodec
 
     private static void ValidateEcPointOnCurve(ReadOnlySpan<byte> xBytes, ReadOnlySpan<byte> yBytes, int curveSizeBits)
     {
-        GetNistCurveParameters(curveSizeBits, out var p, out var b, out _);
-
-        var x = FromBigEndianUnsigned(xBytes, isSensitive: false);
-        var y = FromBigEndianUnsigned(yBytes, isSensitive: false);
-
-        if (x < BigInteger.Zero || x >= p || y < BigInteger.Zero || y >= p)
-        {
-            throw new CryptographicException($"EC point coordinates are out of field range for P-{curveSizeBits}.");
-        }
-
-        // NIST short Weierstrass curve: y^2 === x^3 - 3x + b (mod p)
-        var lhs = BigInteger.ModPow(y, 2, p);
-        var xCubed = BigInteger.ModPow(x, 3, p);
-        var rhs = (xCubed - (3 * x) + b) % p;
-        if (rhs.Sign < 0)
-        {
-            rhs += p;
-        }
-
-        if (lhs != rhs)
-        {
-            throw new CryptographicException($"EC public key point does not lie on NIST curve P-{curveSizeBits}.");
-        }
+        NistCurveMath.ValidatePointOnCurve(xBytes, yBytes, curveSizeBits);
     }
 
     private static void ValidateEcScalarInRange(ReadOnlySpan<byte> dBytes, int curveSizeBits)
     {
-        GetNistCurveParameters(curveSizeBits, out _, out _, out var n);
+        var n = GetNistCurveOrder(curveSizeBits);
         var d = FromBigEndianUnsigned(dBytes, isSensitive: true);
         if (d <= BigInteger.Zero || d >= n)
         {
@@ -1934,7 +1907,11 @@ public static class JwkCodec
                 throw new ArgumentException(message, nameof(alg));
             }
 
-            throw new CryptographicException(message);
+            throw new KeyFormatException(
+                KeyValidationFailureReason.CurveMismatch,
+                message,
+                actualKeySizeBits: CurveNameToBits(crv),
+                expectedKeySizeBits: CurveNameToBits(expectedCrv));
         }
     }
 
@@ -1972,29 +1949,13 @@ public static class JwkCodec
         _ => throw new CryptographicException($"Unsupported EC named curve OID '{oid}'.")
     };
 
-    private static void GetNistCurveParameters(int curveSizeBits, out BigInteger p, out BigInteger b, out BigInteger n)
+    private static BigInteger GetNistCurveOrder(int curveSizeBits) => curveSizeBits switch
     {
-        switch (curveSizeBits)
-        {
-            case 256:
-                p = P256P;
-                b = P256B;
-                n = P256N;
-                return;
-            case 384:
-                p = P384P;
-                b = P384B;
-                n = P384N;
-                return;
-            case 521:
-                p = P521P;
-                b = P521B;
-                n = P521N;
-                return;
-            default:
-                throw new CryptographicException($"Unsupported EC curve size {curveSizeBits} bits.");
-        }
-    }
+        256 => P256N,
+        384 => P384N,
+        521 => P521N,
+        _ => throw new CryptographicException($"Unsupported EC curve size {curveSizeBits} bits.")
+    };
 
     private static void ValidateMlDsaLevel(MLDsaSecurityLevel level)
     {

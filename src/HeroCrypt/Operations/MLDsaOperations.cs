@@ -190,6 +190,38 @@ public sealed class MLDsaBinaryKeyPair : IDisposable
     }
 
     /// <summary>
+    /// Verifies an ML-DSA signature directly using the cached key handle without re-importing.
+    /// Zero-allocation on .NET 10+ when native OS ML-DSA support is available.
+    /// </summary>
+    /// <param name="data">The signed message bytes.</param>
+    /// <param name="signature">The signature bytes to verify.</param>
+    /// <param name="context">Optional FIPS 204 domain separation context (max 255 bytes).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature is invalid or wrong length.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes.</exception>
+    public bool Verify(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context = default)
+    {
+        ThrowIfDisposed();
+        if (context.Length > 255)
+        {
+            throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+        }
+
+        if (signature.Length != SignatureSizeInBytes)
+        {
+            return false;
+        }
+
+#if NET10_0_OR_GREATER
+        if (nativeKey != null)
+        {
+            return nativeKey.VerifyData(data, signature, context);
+        }
+#endif
+        return managedKey!.VerifyData(data, signature, context);
+    }
+
+    /// <summary>
     /// Securely clears all private key buffers in place and releases the underlying key handle.
     /// </summary>
     public void Dispose()
@@ -234,6 +266,24 @@ public sealed class MLDsaBinaryKeyPair : IDisposable
 /// <c>System.Security.Cryptography.MLDsa</c> on .NET 10+ when supported by the OS, and transparently
 /// executes HeroCrypt's pure-managed FIPS 204 implementation everywhere else (including macOS,
 /// older Windows/Linux, .NET 8/9, and .NET Standard 2.0/2.1).
+/// </para>
+/// <para>
+/// <b>Production Readiness &amp; Side-Channel Guidance:</b>
+/// On .NET 10+ with OS support (Windows CNG / OpenSSL 3.5+), operations delegate to native
+/// <c>System.Security.Cryptography.MLDsa</c>. On <c>netstandard2.0</c>–<c>net9.0</c> and platforms
+/// without OS native ML-DSA support (such as macOS), operations execute HeroCrypt's pure-managed
+/// <c>ManagedMLDsa</c> implementation, which is cross-verified byte-for-byte against BouncyCastle 2.7.0,
+/// native .NET 11 <c>MLDsa</c>, and FIPS 204 deterministic known-answer vectors. Pure-managed C# execution
+/// below .NET 10 does not provide hardware-verified constant-time guarantees against JIT codegen, cache,
+/// or microarchitectural timing side channels; for remotely observable high-assurance signing services,
+/// prefer .NET 10+ native ML-DSA or an HSM/KMS boundary.
+/// </para>
+/// <para>
+/// <b>Allocation &amp; Hot-Path Guidance:</b> Stateless calls import the key on each invocation (on .NET 10+
+/// Windows CNG, <c>System.Security.Cryptography.MLDsa</c> import allocates a 72 B handle wrapper). For
+/// zero-allocation (0 B/op) repeated signing or verification on native .NET 10+, import once via
+/// <see cref="MLDsaKeyHandle"/> or call <see cref="MLDsaBinaryKeyPair.TrySign"/> /
+/// <see cref="MLDsaBinaryKeyPair.Verify"/>.
 /// </para>
 /// <para>
 /// <b>Exception Contract:</b> Invalid key formats (empty input, malformed DER, trailing DER bytes,
@@ -457,7 +507,7 @@ public static class MLDsaOperations
         return managed.VerifyData(data, signature, context);
     }
 
-    private static void ValidateKeyAndContext(
+    internal static void ValidateKeyAndContext(
         ReadOnlySpan<byte> key,
         string keyParamName,
         ReadOnlySpan<byte> context,
@@ -480,7 +530,7 @@ public static class MLDsaOperations
         }
     }
 
-    private static void ValidateSecurityLevel(MLDsaSecurityLevel level)
+    internal static void ValidateSecurityLevel(MLDsaSecurityLevel level)
     {
         if (level is not (MLDsaSecurityLevel.MLDsa44 or MLDsaSecurityLevel.MLDsa65 or MLDsaSecurityLevel.MLDsa87))
         {
@@ -488,12 +538,12 @@ public static class MLDsaOperations
         }
     }
 
-    private static void EnsureAllowed()
+    internal static void EnsureAllowed()
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ML-DSA");
     }
 
-    private static MLDsaCore.SecurityLevel ToCoreLevel(MLDsaSecurityLevel level)
+    internal static MLDsaCore.SecurityLevel ToCoreLevel(MLDsaSecurityLevel level)
     {
         return level switch
         {
@@ -504,7 +554,18 @@ public static class MLDsaOperations
         };
     }
 
-    private static ManagedMLDsa.KeyState ImportManagedPrivateKey(ReadOnlySpan<byte> privateKey, MLDsaSecurityLevel? expectedLevel)
+    internal static MLDsaSecurityLevel FromCoreLevel(MLDsaCore.SecurityLevel level)
+    {
+        return level switch
+        {
+            MLDsaCore.SecurityLevel.MLDsa44 => MLDsaSecurityLevel.MLDsa44,
+            MLDsaCore.SecurityLevel.MLDsa65 => MLDsaSecurityLevel.MLDsa65,
+            MLDsaCore.SecurityLevel.MLDsa87 => MLDsaSecurityLevel.MLDsa87,
+            _ => throw new ArgumentOutOfRangeException(nameof(level), level, "Unknown ML-DSA security level.")
+        };
+    }
+
+    internal static ManagedMLDsa.KeyState ImportManagedPrivateKey(ReadOnlySpan<byte> privateKey, MLDsaSecurityLevel? expectedLevel)
     {
         if (expectedLevel.HasValue)
         {
@@ -537,7 +598,7 @@ public static class MLDsaOperations
         }
     }
 
-    private static ManagedMLDsa.KeyState ImportManagedPublicKey(ReadOnlySpan<byte> publicKey, MLDsaSecurityLevel? expectedLevel)
+    internal static ManagedMLDsa.KeyState ImportManagedPublicKey(ReadOnlySpan<byte> publicKey, MLDsaSecurityLevel? expectedLevel)
     {
         if (expectedLevel.HasValue)
         {
@@ -566,7 +627,7 @@ public static class MLDsaOperations
     }
 
 #if NET10_0_OR_GREATER
-    private static MLDsaAlgorithm ToAlgorithm(MLDsaSecurityLevel level)
+    internal static MLDsaAlgorithm ToAlgorithm(MLDsaSecurityLevel level)
     {
         return level switch
         {
@@ -577,7 +638,27 @@ public static class MLDsaOperations
         };
     }
 
-    private static SystemMLDsa ImportNativePrivateKey(ReadOnlySpan<byte> privateKey, MLDsaSecurityLevel? expectedLevel)
+    internal static MLDsaSecurityLevel FromAlgorithm(MLDsaAlgorithm algorithm)
+    {
+        if (algorithm == MLDsaAlgorithm.MLDsa44)
+        {
+            return MLDsaSecurityLevel.MLDsa44;
+        }
+
+        if (algorithm == MLDsaAlgorithm.MLDsa65)
+        {
+            return MLDsaSecurityLevel.MLDsa65;
+        }
+
+        if (algorithm == MLDsaAlgorithm.MLDsa87)
+        {
+            return MLDsaSecurityLevel.MLDsa87;
+        }
+
+        throw new CryptographicException($"Unsupported ML-DSA algorithm '{algorithm.Name}'.");
+    }
+
+    internal static SystemMLDsa ImportNativePrivateKey(ReadOnlySpan<byte> privateKey, MLDsaSecurityLevel? expectedLevel)
     {
         if (expectedLevel.HasValue)
         {
@@ -611,7 +692,7 @@ public static class MLDsaOperations
         }
     }
 
-    private static SystemMLDsa ImportNativePublicKey(ReadOnlySpan<byte> publicKey, MLDsaSecurityLevel? expectedLevel)
+    internal static SystemMLDsa ImportNativePublicKey(ReadOnlySpan<byte> publicKey, MLDsaSecurityLevel? expectedLevel)
     {
         if (expectedLevel.HasValue)
         {

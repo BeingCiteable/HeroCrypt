@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using HeroCrypt.Operations;
 using HeroCrypt.Primitives.Common;
+using HeroCrypt.Primitives.Ecdsa;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.Rsa;
@@ -104,38 +105,38 @@ internal sealed class RsaCore
     {
         ValidateSignVerifyParameters(hashAlgorithm, padding);
 
-        if (pkcs8PrivateKey.IsEmpty)
+        var (rsa, keySizeBits) = ImportPrivateKeyInstance(pkcs8PrivateKey);
+        using (rsa)
         {
-            throw new ArgumentException("RSA private key cannot be empty.", nameof(pkcs8PrivateKey));
+            return SignValidatedInstance(rsa, (keySizeBits + 7) / 8, data, hashAlgorithm, padding);
         }
+    }
 
-#if NETSTANDARD
-        var parameters = Asn1KeyCodec.DecodeRsaPkcs8PrivateKey(pkcs8PrivateKey);
-        try
-        {
-            using var rsa = RSA.Create();
-            rsa.ImportParameters(parameters);
-            ValidateMinimumKeySize(rsa.KeySize);
-            return rsa.SignData(data.ToArray(), hashAlgorithm, padding);
-        }
-        finally
-        {
-            Asn1KeyCodec.ClearRsaParameters(ref parameters);
-        }
-#else
-        Asn1KeyCodec.ValidateRsaPkcs8PrivateKey(pkcs8PrivateKey);
-        using var rsa = RSA.Create();
-        rsa.ImportPkcs8PrivateKey(pkcs8PrivateKey, out var bytesRead);
-        if (bytesRead != pkcs8PrivateKey.Length)
-        {
-            throw new KeyFormatException(
-                KeyValidationFailureReason.TrailingBytes,
-                "RSA PKCS#8 private key contains trailing bytes.");
-        }
+    /// <summary>
+    /// Signs data using a DER-encoded PKCS#8 RSA private key into a caller-provided buffer.
+    /// </summary>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="pkcs8PrivateKey">The RFC 5208 DER PKCS#8 private key.</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="padding">The RSA signature padding (PKCS#1 v1.5 or PSS).</param>
+    /// <param name="destination">The destination buffer for the signature bytes.</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><see langword="true"/> if the signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    public static bool TrySignPkcs8(
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> pkcs8PrivateKey,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        ValidateSignVerifyParameters(hashAlgorithm, padding);
 
-        ValidateMinimumKeySize(rsa.KeySize);
-        return rsa.SignData(data, hashAlgorithm, padding);
-#endif
+        var (rsa, keySizeBits) = ImportPrivateKeyInstance(pkcs8PrivateKey);
+        using (rsa)
+        {
+            return TrySignValidatedInstance(rsa, (keySizeBits + 7) / 8, data, hashAlgorithm, padding, destination, out bytesWritten);
+        }
     }
 
     /// <summary>
@@ -156,6 +157,69 @@ internal sealed class RsaCore
     {
         ValidateSignVerifyParameters(hashAlgorithm, padding);
 
+        var (rsa, keySizeBits) = ImportPublicKeyInstance(spkiPublicKey);
+        using (rsa)
+        {
+            return VerifyValidatedInstance(rsa, (keySizeBits + 7) / 8, data, signature, hashAlgorithm, padding);
+        }
+    }
+
+    /// <summary>
+    /// Imports and strictly validates a DER-encoded PKCS#8 RSA private key into a reusable <see cref="RSA"/> instance.
+    /// </summary>
+    internal static (RSA Key, int KeySizeBits) ImportPrivateKeyInstance(ReadOnlySpan<byte> pkcs8PrivateKey)
+    {
+        if (pkcs8PrivateKey.IsEmpty)
+        {
+            throw new ArgumentException("RSA private key cannot be empty.", nameof(pkcs8PrivateKey));
+        }
+
+#if NETSTANDARD
+        var parameters = Asn1KeyCodec.DecodeRsaPkcs8PrivateKey(pkcs8PrivateKey);
+        RSA? rsa = null;
+        try
+        {
+            rsa = RSA.Create();
+            rsa.ImportParameters(parameters);
+            var keySize = rsa.KeySize;
+            ValidateMinimumKeySize(keySize);
+            var result = rsa;
+            rsa = null;
+            return (result, keySize);
+        }
+        finally
+        {
+            rsa?.Dispose();
+            Asn1KeyCodec.ClearRsaParameters(ref parameters);
+        }
+#else
+        var keySizeBits = Asn1KeyCodec.ValidateRsaPkcs8PrivateKey(pkcs8PrivateKey);
+        var rsa = RSA.Create();
+        try
+        {
+            rsa.ImportPkcs8PrivateKey(pkcs8PrivateKey, out var bytesRead);
+            if (bytesRead != pkcs8PrivateKey.Length)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSA PKCS#8 private key contains trailing bytes.");
+            }
+
+            return (rsa, keySizeBits);
+        }
+        catch
+        {
+            rsa.Dispose();
+            throw;
+        }
+#endif
+    }
+
+    /// <summary>
+    /// Imports and strictly validates a DER-encoded SubjectPublicKeyInfo RSA public key into a reusable <see cref="RSA"/> instance.
+    /// </summary>
+    internal static (RSA Key, int KeySizeBits) ImportPublicKeyInstance(ReadOnlySpan<byte> spkiPublicKey)
+    {
         if (spkiPublicKey.IsEmpty)
         {
             throw new ArgumentException("RSA public key cannot be empty.", nameof(spkiPublicKey));
@@ -163,35 +227,139 @@ internal sealed class RsaCore
 
 #if NETSTANDARD
         var parameters = Asn1KeyCodec.DecodeRsaSubjectPublicKeyInfo(spkiPublicKey);
-        using var rsa = RSA.Create();
-        rsa.ImportParameters(parameters);
-        ValidateMinimumKeySize(rsa.KeySize);
-
-        if (signature.Length != rsa.KeySize / 8)
+        var rsa = RSA.Create();
+        try
         {
-            return false;
+            rsa.ImportParameters(parameters);
+            var keySize = rsa.KeySize;
+            ValidateMinimumKeySize(keySize);
+            return (rsa, keySize);
         }
-
-        return rsa.VerifyData(data.ToArray(), signature.ToArray(), hashAlgorithm, padding);
+        catch
+        {
+            rsa.Dispose();
+            throw;
+        }
 #else
-        Asn1KeyCodec.ValidateRsaSubjectPublicKeyInfo(spkiPublicKey);
-        using var rsa = RSA.Create();
-        rsa.ImportSubjectPublicKeyInfo(spkiPublicKey, out var bytesRead);
-        if (bytesRead != spkiPublicKey.Length)
+        var keySizeBits = Asn1KeyCodec.ValidateRsaSubjectPublicKeyInfo(spkiPublicKey);
+        var rsa = RSA.Create();
+        try
         {
-            throw new KeyFormatException(
-                KeyValidationFailureReason.TrailingBytes,
-                "RSA SubjectPublicKeyInfo public key contains trailing bytes.");
+            rsa.ImportSubjectPublicKeyInfo(spkiPublicKey, out var bytesRead);
+            if (bytesRead != spkiPublicKey.Length)
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.TrailingBytes,
+                    "RSA SubjectPublicKeyInfo public key contains trailing bytes.");
+            }
+
+            return (rsa, keySizeBits);
+        }
+        catch
+        {
+            rsa.Dispose();
+            throw;
+        }
+#endif
+    }
+
+    /// <summary>
+    /// Validates a caller-provided <see cref="RSA"/> instance against the minimum 2048-bit key size requirement.
+    /// </summary>
+    internal static int ValidateInstanceKeySize(RSA key, string paramName)
+    {
+#if NETSTANDARD
+        if (key is null)
+        {
+            throw new ArgumentNullException(paramName);
+        }
+#else
+        ArgumentNullException.ThrowIfNull(key, paramName);
+#endif
+        var keySizeBits = key.KeySize;
+        ValidateMinimumKeySize(keySizeBits);
+        return (keySizeBits + 7) / 8;
+    }
+
+    /// <summary>
+    /// Signs data using a pre-validated <see cref="RSA"/> instance and returns the signature bytes.
+    /// </summary>
+    internal static byte[] SignValidatedInstance(
+        RSA rsa,
+        int signatureSizeInBytes,
+        ReadOnlySpan<byte> data,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding)
+    {
+        var signature = new byte[signatureSizeInBytes];
+        if (!TrySignValidatedInstance(rsa, signatureSizeInBytes, data, hashAlgorithm, padding, signature, out var bytesWritten) ||
+            bytesWritten != signatureSizeInBytes)
+        {
+            throw new CryptographicException(
+                $"Unexpected RSA signature length {bytesWritten}; expected {signatureSizeInBytes} bytes.");
         }
 
-        ValidateMinimumKeySize(rsa.KeySize);
+        return signature;
+    }
 
-        if (signature.Length != rsa.KeySize / 8)
+    /// <summary>
+    /// Attempts to sign data using a pre-validated <see cref="RSA"/> instance into <paramref name="destination"/>.
+    /// Uses zero-allocation stack hashing + <c>TrySignHash</c> on .NET 8+.
+    /// </summary>
+    internal static bool TrySignValidatedInstance(
+        RSA rsa,
+        int signatureSizeInBytes,
+        ReadOnlySpan<byte> data,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        if (destination.Length < signatureSizeInBytes)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+#if NETSTANDARD2_0
+        var signature = rsa.SignData(data.ToArray(), hashAlgorithm, padding);
+        signature.CopyTo(destination);
+        bytesWritten = signature.Length;
+        return true;
+#elif NETSTANDARD2_1
+        return rsa.TrySignData(data, destination, hashAlgorithm, padding, out bytesWritten);
+#else
+        Span<byte> hash = stackalloc byte[64];
+        var hashLen = EcdsaCore.ComputeSha2Hash(data, hashAlgorithm, hash);
+        return rsa.TrySignHash(hash.Slice(0, hashLen), destination, hashAlgorithm, padding, out bytesWritten);
+#endif
+    }
+
+    /// <summary>
+    /// Verifies a signature using a pre-validated <see cref="RSA"/> instance.
+    /// Uses zero-allocation stack hashing + <c>VerifyHash</c> on .NET 8+.
+    /// </summary>
+    internal static bool VerifyValidatedInstance(
+        RSA rsa,
+        int signatureSizeInBytes,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding)
+    {
+        if (signature.Length != signatureSizeInBytes)
         {
             return false;
         }
 
+#if NETSTANDARD2_0
+        return rsa.VerifyData(data.ToArray(), signature.ToArray(), hashAlgorithm, padding);
+#elif NETSTANDARD2_1
         return rsa.VerifyData(data, signature, hashAlgorithm, padding);
+#else
+        Span<byte> hash = stackalloc byte[64];
+        var hashLen = EcdsaCore.ComputeSha2Hash(data, hashAlgorithm, hash);
+        return rsa.VerifyHash(hash.Slice(0, hashLen), signature, hashAlgorithm, padding);
 #endif
     }
 
@@ -445,17 +613,19 @@ internal sealed class RsaCore
         };
     }
 
-    private static void ValidateMinimumKeySize(int keySizeBits)
+    internal static void ValidateMinimumKeySize(int keySizeBits)
     {
         if (keySizeBits < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
         {
             throw new KeyFormatException(
                 KeyValidationFailureReason.WeakKeySize,
-                $"RSA key size {keySizeBits} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
+                $"RSA key size {keySizeBits} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.",
+                actualKeySizeBits: keySizeBits,
+                expectedKeySizeBits: InputValidator.MIN_SECURE_KEY_SIZE_BITS);
         }
     }
 
-    private static void ValidateSignVerifyParameters(HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
+    internal static void ValidateSignVerifyParameters(HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
     {
 #if NETSTANDARD
         if (padding is null)

@@ -175,11 +175,13 @@ internal static class Asn1KeyCodec
     }
 
     /// <summary>
-    /// Validates an RSA RFC 5280 SubjectPublicKeyInfo DER buffer without allocating heap objects or key parameter arrays.
+    /// Validates an RSA RFC 5280 SubjectPublicKeyInfo DER buffer without allocating heap objects or key parameter arrays,
+    /// returning the validated RSA modulus size in bits.
     /// </summary>
-    public static void ValidateRsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki)
+    public static int ValidateRsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki)
     {
-        _ = ParseRsaSubjectPublicKeyInfoCore(spki, extractParameters: false);
+        _ = ParseRsaSubjectPublicKeyInfoCore(spki, extractParameters: false, out var modulusBitLength);
+        return modulusBitLength;
     }
 
     /// <summary>
@@ -187,15 +189,17 @@ internal static class Asn1KeyCodec
     /// </summary>
     public static RSAParameters DecodeRsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki)
     {
-        return ParseRsaSubjectPublicKeyInfoCore(spki, extractParameters: true);
+        return ParseRsaSubjectPublicKeyInfoCore(spki, extractParameters: true, out _);
     }
 
     /// <summary>
-    /// Validates an RSA RFC 5208 PKCS#8 PrivateKeyInfo DER buffer without allocating heap objects or key parameter arrays.
+    /// Validates an RSA RFC 5208 PKCS#8 PrivateKeyInfo DER buffer without allocating heap objects or key parameter arrays,
+    /// returning the validated RSA modulus size in bits.
     /// </summary>
-    public static void ValidateRsaPkcs8PrivateKey(ReadOnlySpan<byte> pkcs8)
+    public static int ValidateRsaPkcs8PrivateKey(ReadOnlySpan<byte> pkcs8)
     {
-        _ = ParseRsaPkcs8PrivateKeyCore(pkcs8, extractParameters: false);
+        _ = ParseRsaPkcs8PrivateKeyCore(pkcs8, extractParameters: false, out var modulusBitLength);
+        return modulusBitLength;
     }
 
     /// <summary>
@@ -203,7 +207,7 @@ internal static class Asn1KeyCodec
     /// </summary>
     public static RSAParameters DecodeRsaPkcs8PrivateKey(ReadOnlySpan<byte> pkcs8)
     {
-        return ParseRsaPkcs8PrivateKeyCore(pkcs8, extractParameters: true);
+        return ParseRsaPkcs8PrivateKeyCore(pkcs8, extractParameters: true, out _);
     }
 
     /// <summary>
@@ -226,7 +230,9 @@ internal static class Asn1KeyCodec
         {
             throw new KeyFormatException(
                 KeyValidationFailureReason.WeakKeySize,
-                $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
+                $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.",
+                actualKeySizeBits: bitLength,
+                expectedKeySizeBits: InputValidator.MIN_SECURE_KEY_SIZE_BITS);
         }
 
         var innerWriter = new AsnWriter(AsnEncodingRules.DER);
@@ -270,7 +276,9 @@ internal static class Asn1KeyCodec
         {
             throw new KeyFormatException(
                 KeyValidationFailureReason.WeakKeySize,
-                $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
+                $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.",
+                actualKeySizeBits: bitLength,
+                expectedKeySizeBits: InputValidator.MIN_SECURE_KEY_SIZE_BITS);
         }
 
         var innerWriter = new AsnWriter(AsnEncodingRules.DER);
@@ -337,6 +345,30 @@ internal static class Asn1KeyCodec
     }
 
     /// <summary>
+    /// Strictly parses an ECDSA RFC 5280 SubjectPublicKeyInfo DER buffer and copies its validated fixed-length
+    /// big-endian (X, Y) coordinates into caller-provided buffers with zero heap allocations.
+    /// </summary>
+    public static bool TryExtractEcdsaPublicKeyCoordinates(
+        ReadOnlySpan<byte> spki,
+        int expectedCurveSizeBits,
+        Span<byte> xDestination,
+        Span<byte> yDestination,
+        out int coordinateLength)
+    {
+        var pointSpan = ValidateAndExtractEcdsaSpkiPoint(spki, expectedCurveSizeBits, out var coordLen);
+        if (xDestination.Length < coordLen || yDestination.Length < coordLen)
+        {
+            coordinateLength = 0;
+            return false;
+        }
+
+        pointSpan.Slice(1, coordLen).CopyTo(xDestination);
+        pointSpan.Slice(1 + coordLen, coordLen).CopyTo(yDestination);
+        coordinateLength = coordLen;
+        return true;
+    }
+
+    /// <summary>
     /// Decodes and strictly validates an ECDSA RFC 5280 SubjectPublicKeyInfo DER buffer.
     /// </summary>
     public static ECParameters DecodeEcdsaSubjectPublicKeyInfo(ReadOnlySpan<byte> spki, int expectedCurveSizeBits)
@@ -392,11 +424,57 @@ internal static class Asn1KeyCodec
                 nameof(y));
         }
 
+        NistCurveMath.ValidatePointOnCurve(x, y, curveSizeBits);
+
         var spki = new byte[prefix.Length + (2 * coordLen)];
         prefix.CopyTo(spki);
         x.CopyTo(spki.AsSpan(prefix.Length, coordLen));
         y.CopyTo(spki.AsSpan(prefix.Length + coordLen, coordLen));
         return spki;
+    }
+
+    /// <summary>
+    /// Encodes fixed-length big-endian ECDSA (X, Y) coordinates into canonical RFC 5280 SubjectPublicKeyInfo DER format
+    /// into a caller-provided buffer with zero heap allocations.
+    /// </summary>
+    public static bool TryEncodeEcdsaSubjectPublicKeyInfo(
+        ReadOnlySpan<byte> x,
+        ReadOnlySpan<byte> y,
+        int curveSizeBits,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        var coordLen = GetCurveCoordinateLength(curveSizeBits);
+        var prefix = GetEcdsaSpkiPrefix(curveSizeBits);
+
+        if (x.Length != coordLen)
+        {
+            throw new ArgumentException(
+                $"ECDSA X coordinate must be exactly {coordLen} bytes for P-{curveSizeBits}, got {x.Length} bytes.",
+                nameof(x));
+        }
+
+        if (y.Length != coordLen)
+        {
+            throw new ArgumentException(
+                $"ECDSA Y coordinate must be exactly {coordLen} bytes for P-{curveSizeBits}, got {y.Length} bytes.",
+                nameof(y));
+        }
+
+        NistCurveMath.ValidatePointOnCurve(x, y, curveSizeBits);
+
+        var totalLength = prefix.Length + (2 * coordLen);
+        if (destination.Length < totalLength)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        prefix.CopyTo(destination);
+        x.CopyTo(destination.Slice(prefix.Length, coordLen));
+        y.CopyTo(destination.Slice(prefix.Length + coordLen, coordLen));
+        bytesWritten = totalLength;
+        return true;
     }
 
     /// <summary>
@@ -418,10 +496,16 @@ internal static class Asn1KeyCodec
             throw new ArgumentException($"ECDSA point coordinates must be at most {coordLen} bytes.", nameof(parameters));
         }
 
+        Span<byte> paddedX = stackalloc byte[coordLen];
+        Span<byte> paddedY = stackalloc byte[coordLen];
+        CopyLeftPadded(parameters.Q.X, paddedX);
+        CopyLeftPadded(parameters.Q.Y, paddedY);
+        NistCurveMath.ValidatePointOnCurve(paddedX, paddedY, curveSizeBits);
+
         var spki = new byte[prefix.Length + (2 * coordLen)];
         prefix.CopyTo(spki);
-        CopyLeftPadded(parameters.Q.X, spki.AsSpan(prefix.Length, coordLen));
-        CopyLeftPadded(parameters.Q.Y, spki.AsSpan(prefix.Length + coordLen, coordLen));
+        paddedX.CopyTo(spki.AsSpan(prefix.Length, coordLen));
+        paddedY.CopyTo(spki.AsSpan(prefix.Length + coordLen, coordLen));
         return spki;
     }
 
@@ -555,7 +639,30 @@ internal static class Asn1KeyCodec
             nameof(curveSizeBits))
     };
 
-    private static RSAParameters ParseRsaSubjectPublicKeyInfoCore(ReadOnlySpan<byte> spki, bool extractParameters)
+    private static int? GetRecognizedNistCurveSizeBits(ReadOnlySpan<byte> curveOidContent)
+    {
+        if (curveOidContent.SequenceEqual(NistP256OidContent))
+        {
+            return 256;
+        }
+
+        if (curveOidContent.SequenceEqual(NistP384OidContent))
+        {
+            return 384;
+        }
+
+        if (curveOidContent.SequenceEqual(NistP521OidContent))
+        {
+            return 521;
+        }
+
+        return null;
+    }
+
+    private static RSAParameters ParseRsaSubjectPublicKeyInfoCore(
+        ReadOnlySpan<byte> spki,
+        bool extractParameters,
+        out int modulusBitLength)
     {
         if (spki.IsEmpty)
         {
@@ -643,7 +750,7 @@ internal static class Asn1KeyCodec
                     "RSAPublicKey SEQUENCE contains trailing bytes.");
             }
 
-            ValidateRsaModulusBitLength(modulusSpan);
+            modulusBitLength = ValidateRsaModulusBitLength(modulusSpan);
 
             if (!extractParameters)
             {
@@ -665,7 +772,10 @@ internal static class Asn1KeyCodec
         }
     }
 
-    private static RSAParameters ParseRsaPkcs8PrivateKeyCore(ReadOnlySpan<byte> pkcs8, bool extractParameters)
+    private static RSAParameters ParseRsaPkcs8PrivateKeyCore(
+        ReadOnlySpan<byte> pkcs8,
+        bool extractParameters,
+        out int modulusBitLength)
     {
         if (pkcs8.IsEmpty)
         {
@@ -779,7 +889,7 @@ internal static class Asn1KeyCodec
                     "RSAPrivateKey SEQUENCE contains trailing bytes.");
             }
 
-            ValidateRsaModulusBitLength(modulusSpan);
+            modulusBitLength = ValidateRsaModulusBitLength(modulusSpan);
 
             var modLen = modulusSpan.Length;
             var halfLen = (modLen + 1) / 2;
@@ -894,7 +1004,9 @@ internal static class Asn1KeyCodec
             {
                 throw new KeyFormatException(
                     KeyValidationFailureReason.CurveMismatch,
-                    $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').");
+                    $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').",
+                    actualKeySizeBits: GetRecognizedNistCurveSizeBits(curveOid),
+                    expectedKeySizeBits: expectedCurveSizeBits);
             }
 
             if (!AsnDecoder.TryReadPrimitiveBitString(
@@ -924,7 +1036,7 @@ internal static class Asn1KeyCodec
                     "ECDSA SubjectPublicKeyInfo SEQUENCE contains trailing bytes.");
             }
 
-            ValidateUncompressedPoint(pointBits, coordLen);
+            ValidateUncompressedPoint(pointBits, coordLen, expectedCurveSizeBits);
             return pointBits;
         }
         catch (AsnContentException ex)
@@ -1041,7 +1153,9 @@ internal static class Asn1KeyCodec
         {
             throw new KeyFormatException(
                 KeyValidationFailureReason.CurveMismatch,
-                $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').");
+                $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').",
+                actualKeySizeBits: GetRecognizedNistCurveSizeBits(curveOid),
+                expectedKeySizeBits: expectedCurveSizeBits);
         }
 
         if (!AsnDecoder.TryReadPrimitiveOctetString(pkcs8Seq, AsnEncodingRules.DER, out var keyOctets, out var octConsumed))
@@ -1160,14 +1274,18 @@ internal static class Asn1KeyCodec
                 {
                     throw new KeyFormatException(
                         KeyValidationFailureReason.CurveMismatch,
-                        $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').");
+                        $"ECDSA curve OID mismatch: expected P-{expectedCurveSizeBits} ('{GetExpectedCurveOid(expectedCurveSizeBits)}').",
+                        actualKeySizeBits: GetRecognizedNistCurveSizeBits(innerCurveOid),
+                        expectedKeySizeBits: expectedCurveSizeBits);
                 }
             }
             else if (hasInnerCurveOid && !innerCurveOid.SequenceEqual(outerCurveOidContent))
             {
                 throw new KeyFormatException(
                     KeyValidationFailureReason.CurveMismatch,
-                    "ECDSA inner curve OID does not match outer PKCS#8 curve OID.");
+                    "ECDSA inner curve OID does not match outer PKCS#8 curve OID.",
+                    actualKeySizeBits: GetRecognizedNistCurveSizeBits(innerCurveOid),
+                    expectedKeySizeBits: expectedCurveSizeBits);
             }
 
             if (rawDSpan.Length > coordLen)
@@ -1209,7 +1327,7 @@ internal static class Asn1KeyCodec
                         "ECPrivateKey publicKey wrapper contains trailing bytes.");
                 }
 
-                ValidateUncompressedPoint(pubBits, coordLen);
+                ValidateUncompressedPoint(pubBits, coordLen, expectedCurveSizeBits);
                 pointSpan = pubBits;
                 hasPublicKey = true;
             }
@@ -1364,14 +1482,16 @@ internal static class Asn1KeyCodec
         return raw;
     }
 
-    private static void ValidateRsaModulusBitLength(ReadOnlySpan<byte> modulus)
+    private static int ValidateRsaModulusBitLength(ReadOnlySpan<byte> modulus)
     {
         var bitLength = GetUnsignedBitLength(modulus);
         if (bitLength < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
         {
             throw new KeyFormatException(
                 KeyValidationFailureReason.WeakKeySize,
-                $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
+                $"RSA key size {bitLength} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.",
+                actualKeySizeBits: bitLength,
+                expectedKeySizeBits: InputValidator.MIN_SECURE_KEY_SIZE_BITS);
         }
 
         if (bitLength > InputValidator.MAX_KEY_SIZE_BITS)
@@ -1380,9 +1500,11 @@ internal static class Asn1KeyCodec
                 KeyValidationFailureReason.MalformedEncoding,
                 $"RSA key size {bitLength} bits exceeds the maximum supported {InputValidator.MAX_KEY_SIZE_BITS} bits.");
         }
+
+        return bitLength;
     }
 
-    private static void ValidateUncompressedPoint(ReadOnlySpan<byte> point, int coordLen)
+    private static void ValidateUncompressedPoint(ReadOnlySpan<byte> point, int coordLen, int curveSizeBits)
     {
         var expectedLength = 1 + (2 * coordLen);
         if (point.Length > 0 && point[0] is 0x02 or 0x03 or 0x06 or 0x07)
@@ -1398,6 +1520,11 @@ internal static class Asn1KeyCodec
                 KeyValidationFailureReason.MalformedEncoding,
                 $"ECDSA public key must be an uncompressed point (0x04 || X || Y) of exact length {expectedLength} bytes.");
         }
+
+        NistCurveMath.ValidatePointOnCurve(
+            point.Slice(1, coordLen),
+            point.Slice(1 + coordLen, coordLen),
+            curveSizeBits);
     }
 
     private static byte[] EncodeUncompressedPoint(byte[] x, byte[] y, int coordLen)

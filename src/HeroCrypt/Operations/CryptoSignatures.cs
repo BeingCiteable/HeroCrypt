@@ -4,7 +4,9 @@ using HeroCrypt.Primitives.Ecdsa;
 using HeroCrypt.Primitives.Ed25519;
 using HeroCrypt.Primitives.Ed448;
 using HeroCrypt.Primitives.Rsa;
+#if NETSTANDARD
 using HeroCrypt.Security;
+#endif
 
 namespace HeroCrypt.Operations;
 
@@ -473,54 +475,34 @@ public static class CryptoSignatures
         Span<byte> destination,
         out int bytesWritten)
     {
-        ValidateRsaSignParameters(hashAlgorithm, padding);
+        return RsaCore.TrySignPkcs8(data, privateKeyPkcs8, hashAlgorithm, padding, destination, out bytesWritten);
+    }
 
-        if (privateKeyPkcs8.IsEmpty)
-        {
-            throw new ArgumentException("RSA private key cannot be empty.", nameof(privateKeyPkcs8));
-        }
-
-#if NETSTANDARD
-        var parameters = Asn1KeyCodec.DecodeRsaPkcs8PrivateKey(privateKeyPkcs8);
-        try
-        {
-            using var rsa = RSA.Create();
-            rsa.ImportParameters(parameters);
-            ValidateMinimumRsaKeySize(rsa.KeySize);
-
-            var signatureSize = rsa.KeySize / 8;
-            if (destination.Length < signatureSize)
-            {
-                bytesWritten = 0;
-                return false;
-            }
-#if NETSTANDARD2_1
-            return rsa.TrySignData(data, destination, hashAlgorithm, padding, out bytesWritten);
-#else
-            var signature = rsa.SignData(data.ToArray(), hashAlgorithm, padding);
-            signature.CopyTo(destination);
-            bytesWritten = signature.Length;
-            return true;
-#endif
-        }
-        finally
-        {
-            Asn1KeyCodec.ClearRsaParameters(ref parameters);
-        }
-#else
-        Asn1KeyCodec.ValidateRsaPkcs8PrivateKey(privateKeyPkcs8);
-        using var rsa = RSA.Create();
-        rsa.ImportPkcs8PrivateKey(privateKeyPkcs8, out var bytesRead);
-        if (bytesRead != privateKeyPkcs8.Length)
-        {
-            throw new KeyFormatException(
-                KeyValidationFailureReason.TrailingBytes,
-                "RSA PKCS#8 private key contains trailing bytes.");
-        }
-
-        ValidateMinimumRsaKeySize(rsa.KeySize);
-        return rsa.TrySignData(data, destination, hashAlgorithm, padding, out bytesWritten);
-#endif
+    /// <summary>
+    /// Signs data using a pre-imported <see cref="RSA"/> key instance into a caller-provided buffer
+    /// (JOSE RS256/384/512 and PS256/384/512), enforcing HeroCrypt's 2048-bit minimum key size contract.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="RSA"/> private key instance (minimum 2048 bits).</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="padding">The signature padding (<see cref="RSASignaturePadding.Pkcs1"/> or <see cref="RSASignaturePadding.Pss"/>).</param>
+    /// <param name="destination">The destination buffer for the signature bytes.</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><see langword="true"/> if the signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> or <paramref name="padding"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="hashAlgorithm"/> or <paramref name="padding"/> is unsupported.</exception>
+    /// <exception cref="KeyFormatException">Thrown with <see cref="KeyValidationFailureReason.WeakKeySize"/> when <paramref name="key"/> is below 2048 bits.</exception>
+    public static bool TrySignRsa(
+        RSA key,
+        ReadOnlySpan<byte> data,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
+        var signatureSize = RsaCore.ValidateInstanceKeySize(key, nameof(key));
+        return RsaCore.TrySignValidatedInstance(key, signatureSize, data, hashAlgorithm, padding, destination, out bytesWritten);
     }
 
     /// <summary>
@@ -542,6 +524,31 @@ public static class CryptoSignatures
         RSASignaturePadding padding)
     {
         return RsaCore.VerifySpki(data, signature, publicKeySpki, hashAlgorithm, padding);
+    }
+
+    /// <summary>
+    /// Verifies an RSA signature using a pre-imported <see cref="RSA"/> key instance
+    /// (JOSE RS256/384/512 and PS256/384/512), enforcing HeroCrypt's 2048-bit minimum key size contract.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="RSA"/> public or private key instance (minimum 2048 bits).</param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The RSA signature bytes to verify.</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="padding">The signature padding (<see cref="RSASignaturePadding.Pkcs1"/> or <see cref="RSASignaturePadding.Pss"/>).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature is invalid or has an incorrect length.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> or <paramref name="padding"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="hashAlgorithm"/> or <paramref name="padding"/> is unsupported.</exception>
+    /// <exception cref="KeyFormatException">Thrown with <see cref="KeyValidationFailureReason.WeakKeySize"/> when <paramref name="key"/> is below 2048 bits.</exception>
+    public static bool VerifyRsa(
+        RSA key,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding)
+    {
+        RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
+        var signatureSize = RsaCore.ValidateInstanceKeySize(key, nameof(key));
+        return RsaCore.VerifyValidatedInstance(key, signatureSize, data, signature, hashAlgorithm, padding);
     }
 
     /// <summary>
@@ -593,78 +600,57 @@ public static class CryptoSignatures
         Span<byte> destination,
         out int bytesWritten)
     {
-        ValidateSha2HashAlgorithm(hashAlgorithm);
-        var expectedSignatureLength = Asn1KeyCodec.GetEcdsaSignatureLength(curveSizeBits);
+        return EcdsaCore.TrySignDer(data, privateKey, hashAlgorithm, curveSizeBits, destination, out bytesWritten);
+    }
 
-        if (privateKey.IsEmpty)
-        {
-            throw new ArgumentException("ECDSA private key cannot be empty.", nameof(privateKey));
-        }
+    /// <summary>
+    /// Signs data using a pre-imported <see cref="ECDsa"/> key instance into a caller-provided buffer in IEEE P1363 (r || s) format
+    /// using the canonical JOSE hash for the curve (ES256/ES384/ES512).
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> private key instance.</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="destination">The destination buffer (at least 64, 96, or 132 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><see langword="true"/> if the signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="curveSizeBits"/> is unsupported.</exception>
+    /// <exception cref="KeyFormatException">Thrown with <see cref="KeyValidationFailureReason.CurveMismatch"/> when <paramref name="key"/> does not match <paramref name="curveSizeBits"/>.</exception>
+    public static bool TrySignEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        int curveSizeBits,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        var hashAlgorithm = Asn1KeyCodec.GetRecommendedEcdsaHashAlgorithm(curveSizeBits);
+        return TrySignEcdsa(key, data, curveSizeBits, hashAlgorithm, destination, out bytesWritten);
+    }
 
-#if NETSTANDARD
-        var parameters = Asn1KeyCodec.DecodeEcdsaPrivateKey(privateKey, curveSizeBits);
-        try
-        {
-            using var ecdsa = ECDsa.Create(parameters);
-            if (destination.Length < expectedSignatureLength)
-            {
-                bytesWritten = 0;
-                return false;
-            }
-#if NETSTANDARD2_1
-            return ecdsa.TrySignData(data, destination, hashAlgorithm, out bytesWritten);
-#else
-            var signature = ecdsa.SignData(data.ToArray(), hashAlgorithm);
-            if (signature.Length != expectedSignatureLength)
-            {
-                throw new CryptographicException(
-                    $"Unexpected ECDSA signature length {signature.Length}; expected {expectedSignatureLength} bytes (IEEE P1363).");
-            }
-
-            signature.CopyTo(destination);
-            bytesWritten = signature.Length;
-            return true;
-#endif
-        }
-        finally
-        {
-            Asn1KeyCodec.ClearEcParameters(ref parameters);
-        }
-#else
-        var format = Asn1KeyCodec.InspectEcdsaPrivateKey(privateKey, curveSizeBits);
-        using var ecdsa = ECDsa.Create();
-        int bytesRead;
-        if (format == EcPrivateKeyFormat.Pkcs8)
-        {
-            ecdsa.ImportPkcs8PrivateKey(privateKey, out bytesRead);
-        }
-        else
-        {
-            ecdsa.ImportECPrivateKey(privateKey, out bytesRead);
-        }
-
-        if (bytesRead != privateKey.Length)
-        {
-            throw new KeyFormatException(
-                KeyValidationFailureReason.TrailingBytes,
-                "ECDSA private key contains trailing bytes.");
-        }
-
-        if (ecdsa.KeySize != curveSizeBits)
-        {
-            throw new KeyFormatException(
-                KeyValidationFailureReason.CurveMismatch,
-                $"ECDSA key curve size mismatch: expected P-{curveSizeBits}, got {ecdsa.KeySize}-bit key.");
-        }
-
-        if (destination.Length < expectedSignatureLength)
-        {
-            bytesWritten = 0;
-            return false;
-        }
-
-        return ecdsa.TrySignData(data, destination, hashAlgorithm, DSASignatureFormat.IeeeP1363FixedFieldConcatenation, out bytesWritten);
-#endif
+    /// <summary>
+    /// Signs data using a pre-imported <see cref="ECDsa"/> key instance into a caller-provided buffer in IEEE P1363 (r || s) format.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> private key instance.</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="destination">The destination buffer (at least 64, 96, or 132 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><see langword="true"/> if the signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="curveSizeBits"/> or <paramref name="hashAlgorithm"/> is unsupported.</exception>
+    /// <exception cref="KeyFormatException">Thrown with <see cref="KeyValidationFailureReason.CurveMismatch"/> when <paramref name="key"/> does not match <paramref name="curveSizeBits"/>.</exception>
+    public static bool TrySignEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        int curveSizeBits,
+        HashAlgorithmName hashAlgorithm,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
+        var expectedSignatureLength = EcdsaCore.ValidateInstanceCurveSize(key, curveSizeBits, nameof(key));
+        return EcdsaCore.TrySignValidatedInstance(key, data, hashAlgorithm, expectedSignatureLength, destination, out bytesWritten);
     }
 
     /// <summary>
@@ -705,6 +691,52 @@ public static class CryptoSignatures
         HashAlgorithmName hashAlgorithm)
     {
         return EcdsaCore.VerifySpki(data, signature, publicKeySpki, hashAlgorithm, curveSizeBits);
+    }
+
+    /// <summary>
+    /// Verifies an IEEE P1363 ECDSA signature using a pre-imported <see cref="ECDsa"/> key instance
+    /// and the canonical JOSE hash for the curve (ES256/ES384/ES512).
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> public or private key instance.</param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The IEEE P1363 (r || s) signature bytes (64, 96, or 132 bytes).</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature is invalid or has an incorrect length.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="curveSizeBits"/> is unsupported.</exception>
+    /// <exception cref="KeyFormatException">Thrown with <see cref="KeyValidationFailureReason.CurveMismatch"/> when <paramref name="key"/> does not match <paramref name="curveSizeBits"/>.</exception>
+    public static bool VerifyEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        int curveSizeBits)
+    {
+        var hashAlgorithm = Asn1KeyCodec.GetRecommendedEcdsaHashAlgorithm(curveSizeBits);
+        return VerifyEcdsa(key, data, signature, curveSizeBits, hashAlgorithm);
+    }
+
+    /// <summary>
+    /// Verifies an IEEE P1363 ECDSA signature using a pre-imported <see cref="ECDsa"/> key instance.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> public or private key instance.</param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The IEEE P1363 (r || s) signature bytes (64, 96, or 132 bytes).</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature is invalid or has an incorrect length.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="curveSizeBits"/> or <paramref name="hashAlgorithm"/> is unsupported.</exception>
+    /// <exception cref="KeyFormatException">Thrown with <see cref="KeyValidationFailureReason.CurveMismatch"/> when <paramref name="key"/> does not match <paramref name="curveSizeBits"/>.</exception>
+    public static bool VerifyEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        int curveSizeBits,
+        HashAlgorithmName hashAlgorithm)
+    {
+        EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
+        var expectedSignatureLength = EcdsaCore.ValidateInstanceCurveSize(key, curveSizeBits, nameof(key));
+        return EcdsaCore.VerifyValidatedInstance(key, data, signature, hashAlgorithm, expectedSignatureLength);
     }
 
     /// <summary>
@@ -859,47 +891,6 @@ public static class CryptoSignatures
         if (key.IsEmpty)
         {
             throw new ArgumentException("HMAC key cannot be empty.", nameof(key));
-        }
-    }
-
-    private static void ValidateSha2HashAlgorithm(HashAlgorithmName hashAlgorithm)
-    {
-        if (hashAlgorithm != HashAlgorithmName.SHA256 &&
-            hashAlgorithm != HashAlgorithmName.SHA384 &&
-            hashAlgorithm != HashAlgorithmName.SHA512)
-        {
-            throw new ArgumentException(
-                $"Unsupported hash algorithm '{hashAlgorithm.Name}'. Supported algorithms are SHA256, SHA384, and SHA512.",
-                nameof(hashAlgorithm));
-        }
-    }
-
-    private static void ValidateRsaSignParameters(HashAlgorithmName hashAlgorithm, RSASignaturePadding padding)
-    {
-#if NETSTANDARD
-        if (padding is null)
-        {
-            throw new ArgumentNullException(nameof(padding));
-        }
-#else
-        ArgumentNullException.ThrowIfNull(padding);
-#endif
-
-        if (padding != RSASignaturePadding.Pkcs1 && padding != RSASignaturePadding.Pss)
-        {
-            throw new ArgumentException("Only PKCS#1 v1.5 and PSS RSA signature paddings are supported.", nameof(padding));
-        }
-
-        ValidateSha2HashAlgorithm(hashAlgorithm);
-    }
-
-    private static void ValidateMinimumRsaKeySize(int keySizeBits)
-    {
-        if (keySizeBits < InputValidator.MIN_SECURE_KEY_SIZE_BITS)
-        {
-            throw new KeyFormatException(
-                KeyValidationFailureReason.WeakKeySize,
-                $"RSA key size {keySizeBits} bits is below the minimum required {InputValidator.MIN_SECURE_KEY_SIZE_BITS} bits.");
         }
     }
 }

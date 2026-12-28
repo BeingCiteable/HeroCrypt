@@ -14,7 +14,8 @@ namespace HeroCrypt.Operations;
 public static class CryptoKeyConverter
 {
     /// <summary>
-    /// Strictly parses an RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> public key
+    /// Strictly parses an RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> public key,
+    /// mathematically validates that the point lies on the expected NIST prime curve,
     /// and extracts its fixed-length big-endian <c>(X, Y)</c> affine coordinates.
     /// </summary>
     /// <param name="publicKeySpki">The RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> bytes.</param>
@@ -26,7 +27,7 @@ public static class CryptoKeyConverter
     /// <exception cref="ArgumentException">Thrown when <paramref name="expectedCurveSizeBits"/> is not 256, 384, or 521.</exception>
     /// <exception cref="KeyFormatException">
     /// Thrown when the SPKI DER is empty, malformed, contains trailing bytes, specifies explicit curve parameters,
-    /// mismatches the expected curve OID, or encodes a compressed/hybrid/invalid EC point.
+    /// mismatches the expected curve OID, or encodes a compressed/hybrid/off-curve/invalid EC point.
     /// </exception>
     public static (byte[] X, byte[] Y) ExtractEcdsaPublicKeyCoordinates(
         ReadOnlySpan<byte> publicKeySpki,
@@ -36,8 +37,41 @@ public static class CryptoKeyConverter
     }
 
     /// <summary>
-    /// Encodes fixed-length big-endian ECDSA <c>(X, Y)</c> affine coordinates into a canonical
-    /// RFC 5280 DER-encoded <c>SubjectPublicKeyInfo</c> using uncompressed point encoding (<c>0x04 || X || Y</c>).
+    /// Strictly parses an RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> public key,
+    /// mathematically validates that the point lies on the expected NIST prime curve,
+    /// and copies its fixed-length big-endian <c>(X, Y)</c> affine coordinates into caller-provided buffers
+    /// with zero heap allocations (0 B/op).
+    /// </summary>
+    /// <param name="publicKeySpki">The RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> bytes.</param>
+    /// <param name="expectedCurveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="xDestination">The destination buffer for the big-endian X coordinate (at least 32, 48, or 66 bytes).</param>
+    /// <param name="yDestination">The destination buffer for the big-endian Y coordinate (at least 32, 48, or 66 bytes).</param>
+    /// <param name="coordinateLength">When this method returns, contains the coordinate length in bytes (32, 48, or 66) on success, or 0 if either destination is too small.</param>
+    /// <returns><see langword="true"/> if coordinates were written; <see langword="false"/> if either destination buffer is too small.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="expectedCurveSizeBits"/> is not 256, 384, or 521.</exception>
+    /// <exception cref="KeyFormatException">
+    /// Thrown when the SPKI DER is empty, malformed, contains trailing bytes, specifies explicit curve parameters,
+    /// mismatches the expected curve OID, or encodes a compressed/hybrid/off-curve/invalid EC point.
+    /// </exception>
+    public static bool TryExtractEcdsaPublicKeyCoordinates(
+        ReadOnlySpan<byte> publicKeySpki,
+        int expectedCurveSizeBits,
+        Span<byte> xDestination,
+        Span<byte> yDestination,
+        out int coordinateLength)
+    {
+        return Asn1KeyCodec.TryExtractEcdsaPublicKeyCoordinates(
+            publicKeySpki,
+            expectedCurveSizeBits,
+            xDestination,
+            yDestination,
+            out coordinateLength);
+    }
+
+    /// <summary>
+    /// Mathematically validates fixed-length big-endian ECDSA <c>(X, Y)</c> affine coordinates on the specified
+    /// NIST prime curve and encodes them into a canonical RFC 5280 DER-encoded <c>SubjectPublicKeyInfo</c>
+    /// using uncompressed point encoding (<c>0x04 || X || Y</c>).
     /// </summary>
     /// <param name="x">The big-endian X coordinate (exact length: 32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
     /// <param name="y">The big-endian Y coordinate (exact length: 32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
@@ -47,12 +81,45 @@ public static class CryptoKeyConverter
     /// Thrown when <paramref name="curveSizeBits"/> is not 256, 384, or 521, or when <paramref name="x"/> or
     /// <paramref name="y"/> does not have the exact coordinate length for the specified curve.
     /// </exception>
+    /// <exception cref="KeyFormatException">
+    /// Thrown with <see cref="KeyValidationFailureReason.NonCanonicalPoint"/> when <c>(x, y)</c> is <c>(0, 0)</c>,
+    /// has a coordinate <c>&gt;= p</c>, or does not satisfy the NIST curve equation <c>y^2 === x^3 - 3x + b (mod p)</c>.
+    /// </exception>
     public static byte[] EncodeEcdsaSubjectPublicKeyInfo(
         ReadOnlySpan<byte> x,
         ReadOnlySpan<byte> y,
         int curveSizeBits)
     {
         return Asn1KeyCodec.EncodeEcdsaSubjectPublicKeyInfo(x, y, curveSizeBits);
+    }
+
+    /// <summary>
+    /// Mathematically validates fixed-length big-endian ECDSA <c>(X, Y)</c> affine coordinates on the specified
+    /// NIST prime curve and encodes them into a caller-provided buffer as canonical RFC 5280 DER-encoded
+    /// <c>SubjectPublicKeyInfo</c> (<c>0x04 || X || Y</c>) with zero heap allocations (0 B/op).
+    /// </summary>
+    /// <param name="x">The big-endian X coordinate (exact length: 32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
+    /// <param name="y">The big-endian Y coordinate (exact length: 32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
+    /// <param name="curveSizeBits">The NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="destination">The destination buffer (at least 91 bytes for P-256, 120 bytes for P-384, or 158 bytes for P-521).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of SPKI bytes written on success, or 0 if <paramref name="destination"/> is too small.</param>
+    /// <returns><see langword="true"/> if the SPKI DER was written; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="curveSizeBits"/> is not 256, 384, or 521, or when <paramref name="x"/> or
+    /// <paramref name="y"/> does not have the exact coordinate length for the specified curve.
+    /// </exception>
+    /// <exception cref="KeyFormatException">
+    /// Thrown with <see cref="KeyValidationFailureReason.NonCanonicalPoint"/> when <c>(x, y)</c> is <c>(0, 0)</c>,
+    /// has a coordinate <c>&gt;= p</c>, or does not satisfy the NIST curve equation <c>y^2 === x^3 - 3x + b (mod p)</c>.
+    /// </exception>
+    public static bool TryEncodeEcdsaSubjectPublicKeyInfo(
+        ReadOnlySpan<byte> x,
+        ReadOnlySpan<byte> y,
+        int curveSizeBits,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        return Asn1KeyCodec.TryEncodeEcdsaSubjectPublicKeyInfo(x, y, curveSizeBits, destination, out bytesWritten);
     }
 
     /// <summary>
