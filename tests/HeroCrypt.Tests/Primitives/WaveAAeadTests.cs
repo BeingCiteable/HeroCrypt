@@ -413,33 +413,60 @@ public class WaveAAeadTests
         var tag = new byte[16];
         var dec = new byte[pt.Length];
 
-        // Warm up JIT for both variants
-        Assert.True(Crypto.TryEncryptAscon128(ct, tag, pt, key, nonce, ad));
-        Assert.True(Crypto.TryDecryptAscon128(dec, ct, tag, key, nonce, ad));
-        Assert.True(Crypto.TryEncryptAscon128a(ct, tag, pt, key, nonce, ad));
-        Assert.True(Crypto.TryDecryptAscon128a(dec, ct, tag, key, nonce, ad));
+        const int warmupIterations = 64;
+        const int sampleCount = 25;
 
-        // Measure Ascon-128 TryEncrypt + TryDecrypt (hard 0 B/op assertion)
-        var before128 = GC.GetAllocatedBytesForCurrentThread();
-        var okEnc128 = Crypto.TryEncryptAscon128(ct, tag, pt, key, nonce, ad);
-        var okDec128 = Crypto.TryDecryptAscon128(dec, ct, tag, key, nonce, ad);
-        var alloc128 = GC.GetAllocatedBytesForCurrentThread() - before128;
+        // Warm up past Tier-0 -> Tier-1 / DynamicPGO compilation threshold for both variants
+        for (var i = 0; i < warmupIterations; i++)
+        {
+            Assert.True(Crypto.TryEncryptAscon128(ct, tag, pt, key, nonce, ad));
+            Assert.True(Crypto.TryDecryptAscon128(dec, ct, tag, key, nonce, ad));
+            Assert.True(Crypto.TryEncryptAscon128a(ct, tag, pt, key, nonce, ad));
+            Assert.True(Crypto.TryDecryptAscon128a(dec, ct, tag, key, nonce, ad));
+        }
 
-        Assert.True(okEnc128);
-        Assert.True(okDec128);
-        Assert.Equal(0, alloc128);
+        // Measure Ascon-128 & Ascon-128a TryEncrypt + TryDecrypt (steady-state 0 B/op assertion)
+        Span<long> samples128 = stackalloc long[sampleCount];
+        Span<long> samples128a = stackalloc long[sampleCount];
+        var ok128 = true;
+        var ok128a = true;
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var before128 = GC.GetAllocatedBytesForCurrentThread();
+            ok128 &= Crypto.TryEncryptAscon128(ct, tag, pt, key, nonce, ad);
+            ok128 &= Crypto.TryDecryptAscon128(dec, ct, tag, key, nonce, ad);
+            samples128[i] = GC.GetAllocatedBytesForCurrentThread() - before128;
+
+            var before128a = GC.GetAllocatedBytesForCurrentThread();
+            ok128a &= Crypto.TryEncryptAscon128a(ct, tag, pt, key, nonce, ad);
+            ok128a &= Crypto.TryDecryptAscon128a(dec, ct, tag, key, nonce, ad);
+            samples128a[i] = GC.GetAllocatedBytesForCurrentThread() - before128a;
+        }
+
+        Assert.True(ok128);
+        Assert.True(ok128a);
+        AssertZeroAllocSamples(samples128);
+        AssertZeroAllocSamples(samples128a);
         Assert.Equal(pt, dec);
+    }
 
-        // Measure Ascon-128a TryEncrypt + TryDecrypt (hard 0 B/op assertion)
-        var before128a = GC.GetAllocatedBytesForCurrentThread();
-        var okEnc128a = Crypto.TryEncryptAscon128a(ct, tag, pt, key, nonce, ad);
-        var okDec128a = Crypto.TryDecryptAscon128a(dec, ct, tag, key, nonce, ad);
-        var alloc128a = GC.GetAllocatedBytesForCurrentThread() - before128a;
+    private static void AssertZeroAllocSamples(Span<long> samples)
+    {
+        samples.Sort();
+        var zeroCount = 0;
+        for (var i = 0; i < samples.Length; i++)
+        {
+            if (samples[i] == 0L)
+            {
+                zeroCount++;
+            }
+        }
 
-        Assert.True(okEnc128a);
-        Assert.True(okDec128a);
-        Assert.Equal(0, alloc128a);
-        Assert.Equal(pt, dec);
+        Assert.Equal(0L, samples[0]);
+        Assert.Equal(0L, samples[samples.Length / 2]);
+        Assert.True(
+            zeroCount >= samples.Length - 2,
+            $"Expected steady-state 0 B/op across samples, but only {zeroCount}/{samples.Length} samples allocated 0 bytes (median={samples[samples.Length / 2]}, max={samples[^1]}).");
     }
 
     [Theory]

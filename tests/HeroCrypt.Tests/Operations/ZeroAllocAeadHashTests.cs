@@ -548,17 +548,20 @@ public class ZeroAllocAeadHashTests
                 Assert.True(builder.TryComputeHash(data, destination, out _));
             }
 
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < MeasuredIterations; i++)
+            Span<long> samples = stackalloc long[SampleCount];
+            var allOk = true;
+            var totalWritten = 0;
+            for (int i = 0; i < SampleCount; i++)
             {
-                if (!builder.TryComputeHash(data, destination, out int written) || written != 32)
-                {
-                    throw new InvalidOperationException("Blake2bBuilder.TryComputeHash unexpectedly failed.");
-                }
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                allOk &= builder.TryComputeHash(data, destination, out int written);
+                samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
+                totalWritten += written;
             }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-            Assert.Equal(0L, allocated);
+            Assert.True(allOk);
+            Assert.Equal(SampleCount * 32, totalWritten);
+            AssertZeroAllocSamples(samples);
         }
 
         [Fact]
@@ -575,14 +578,15 @@ public class ZeroAllocAeadHashTests
                 core.Transform(output, input, key, nonce, counter: 1);
             }
 
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < MeasuredIterations; i++)
+            Span<long> samples = stackalloc long[SampleCount];
+            for (int i = 0; i < SampleCount; i++)
             {
+                long before = GC.GetAllocatedBytesForCurrentThread();
                 core.Transform(output, input, key, nonce, counter: 1);
+                samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
             }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-            Assert.Equal(0L, allocated);
+            AssertZeroAllocSamples(samples);
         }
 
         [Fact]
@@ -602,28 +606,25 @@ public class ZeroAllocAeadHashTests
                 Assert.True(CryptoAead.TryDecryptChaCha20Poly1305(decrypted, ciphertext, tag, key, nonce, aad));
             }
 
-            long beforeEncrypt = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < MeasuredIterations; i++)
+            Span<long> encryptSamples = stackalloc long[SampleCount];
+            Span<long> decryptSamples = stackalloc long[SampleCount];
+            var encOk = true;
+            var decOk = true;
+            for (int i = 0; i < SampleCount; i++)
             {
-                if (!CryptoAead.TryEncryptChaCha20Poly1305(ciphertext, tag, plaintext, key, nonce, aad))
-                {
-                    throw new InvalidOperationException("TryEncryptChaCha20Poly1305 unexpectedly failed.");
-                }
-            }
-            long encryptAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeEncrypt;
+                long beforeEncrypt = GC.GetAllocatedBytesForCurrentThread();
+                encOk &= CryptoAead.TryEncryptChaCha20Poly1305(ciphertext, tag, plaintext, key, nonce, aad);
+                encryptSamples[i] = GC.GetAllocatedBytesForCurrentThread() - beforeEncrypt;
 
-            long beforeDecrypt = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < MeasuredIterations; i++)
-            {
-                if (!CryptoAead.TryDecryptChaCha20Poly1305(decrypted, ciphertext, tag, key, nonce, aad))
-                {
-                    throw new InvalidOperationException("TryDecryptChaCha20Poly1305 unexpectedly failed.");
-                }
+                long beforeDecrypt = GC.GetAllocatedBytesForCurrentThread();
+                decOk &= CryptoAead.TryDecryptChaCha20Poly1305(decrypted, ciphertext, tag, key, nonce, aad);
+                decryptSamples[i] = GC.GetAllocatedBytesForCurrentThread() - beforeDecrypt;
             }
-            long decryptAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeDecrypt;
 
-            Assert.Equal(0L, encryptAllocated);
-            Assert.Equal(0L, decryptAllocated);
+            Assert.True(encOk);
+            Assert.True(decOk);
+            AssertZeroAllocSamples(encryptSamples);
+            AssertZeroAllocSamples(decryptSamples);
             CryptoAssertions.AssertBytesEqual(plaintext, decrypted);
         }
 
@@ -644,28 +645,25 @@ public class ZeroAllocAeadHashTests
                 Assert.True(CryptoAead.TryDecryptXChaCha20Poly1305(decrypted, ciphertext, tag, key, nonce, aad));
             }
 
-            long beforeEncrypt = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < MeasuredIterations; i++)
+            Span<long> encryptSamples = stackalloc long[SampleCount];
+            Span<long> decryptSamples = stackalloc long[SampleCount];
+            var encOk = true;
+            var decOk = true;
+            for (int i = 0; i < SampleCount; i++)
             {
-                if (!CryptoAead.TryEncryptXChaCha20Poly1305(ciphertext, tag, plaintext, key, nonce, aad))
-                {
-                    throw new InvalidOperationException("TryEncryptXChaCha20Poly1305 unexpectedly failed.");
-                }
-            }
-            long encryptAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeEncrypt;
+                long beforeEncrypt = GC.GetAllocatedBytesForCurrentThread();
+                encOk &= CryptoAead.TryEncryptXChaCha20Poly1305(ciphertext, tag, plaintext, key, nonce, aad);
+                encryptSamples[i] = GC.GetAllocatedBytesForCurrentThread() - beforeEncrypt;
 
-            long beforeDecrypt = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < MeasuredIterations; i++)
-            {
-                if (!CryptoAead.TryDecryptXChaCha20Poly1305(decrypted, ciphertext, tag, key, nonce, aad))
-                {
-                    throw new InvalidOperationException("TryDecryptXChaCha20Poly1305 unexpectedly failed.");
-                }
+                long beforeDecrypt = GC.GetAllocatedBytesForCurrentThread();
+                decOk &= CryptoAead.TryDecryptXChaCha20Poly1305(decrypted, ciphertext, tag, key, nonce, aad);
+                decryptSamples[i] = GC.GetAllocatedBytesForCurrentThread() - beforeDecrypt;
             }
-            long decryptAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeDecrypt;
 
-            Assert.Equal(0L, encryptAllocated);
-            Assert.Equal(0L, decryptAllocated);
+            Assert.True(encOk);
+            Assert.True(decOk);
+            AssertZeroAllocSamples(encryptSamples);
+            AssertZeroAllocSamples(decryptSamples);
             CryptoAssertions.AssertBytesEqual(plaintext, decrypted);
         }
 

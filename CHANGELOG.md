@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-29
+
+### Added
+
+- **HeroSD-JWT 1.3.1 Feedback & Reusable Key Handles ([#259](https://github.com/KoalaFacts/HeroCrypt/pull/259)):**
+  - Add disposable, pre-validated `EcdsaKeyHandle`, `RsaKeyHandle`, and `MLDsaKeyHandle` (with `Crypto.Import*KeyHandle` factories), `MLDsaBinaryKeyPair.Verify`, and pre-imported `ECDsa`/`RSA` overloads on `CryptoSignatures` and `Crypto` (`0 B/op` RSA/ML-DSA handle, `208 B/op` ECDSA P-256 handle). Optimize stateless `EcdsaCore`/`RsaCore` on `net8.0+` with stack-hash + `TrySignHash`/`VerifyHash`.
+  - Add internal stack-only `NistCurveMath` (4/6/9 `ulong` limbs, zero `BigInteger`) enforcing FIPS 186-4 mathematical on-curve validation (`0 <= x,y < p`, `(x,y) != (0,0)`, `y^2 ≡ x^3 - 3x + b (mod p)`) throwing `KeyFormatException(KeyValidationFailureReason.NonCanonicalPoint)`, plus `0 B/op` `TryExtractEcdsaPublicKeyCoordinates` and `TryEncodeEcdsaSubjectPublicKeyInfo` span overloads on `CryptoKeyConverter` and `Crypto`.
+  - Add structured `ActualKeySizeBits` and `ExpectedKeySizeBits` metadata (and backwards-compatible 5-arg constructor) to `KeyFormatException` across `Asn1KeyCodec`, `EcdsaCore`, `RsaCore`, `CryptoSignatures`, and `JwkCodec`.
+  - Document `ManagedMLDsa` production readiness and constant-time timing-channel caveats below `.NET 10` in `PRODUCTION_READINESS.md` and `MLDsaOperations` XML docs.
+- **All 36/36 `[NotImplemented]` Operations Algorithms Implemented ([#256](https://github.com/KoalaFacts/HeroCrypt/pull/256), [#257](https://github.com/KoalaFacts/HeroCrypt/pull/257), [#258](https://github.com/KoalaFacts/HeroCrypt/pull/258), [#260](https://github.com/KoalaFacts/HeroCrypt/pull/260), [#261](https://github.com/KoalaFacts/HeroCrypt/pull/261), [#262](https://github.com/KoalaFacts/HeroCrypt/pull/262)):**
+  - **Hashes ([#256](https://github.com/KoalaFacts/HeroCrypt/pull/256)):** `BLAKE3` (Merkle tree, 32B keyed MAC, derive-key, arbitrary XOF, `0 B/op`), `BLAKE2s-256` (RFC 7693, `0 B/op`), `SHA-224` (FIPS 180-4, `0 B/op`, blocked in `Strict`), `SHA-512/256` (FIPS 180-4, `0 B/op`), and finalized `RIPEMD-160`.
+  - **AEAD ([#258](https://github.com/KoalaFacts/HeroCrypt/pull/258)):** `AES-GCM-SIV` (RFC 8452, constant-time POLYVAL, zero `CipherMode.ECB`), `Ascon-128` & `Ascon-128a` (v1.2, `0 B/op`), `AES-CBC + HMAC-SHA256` (RFC 7518 §5.2.2 Encrypt-then-MAC, constant-time verify-before-decrypt, blocked in `Strict`/`Compliance`), and `AES-EAX` (BRW EAX, zero `CipherMode.ECB`, variable nonce/tag).
+  - **KDF & Signatures ([#257](https://github.com/KoalaFacts/HeroCrypt/pull/257)):** `bcrypt` (OpenBSD Eksblowfish `$2b$` default, verifies `$2a$`/`$2b$`/`$2y$`, constant-time verify, `SecurityPolicy` gated), `Ed448` (RFC 8032 §5.2 over Edwards448-Goldilocks reusing stack-only `KeccakCore` SHAKE256, RFC 8410 DER PKCS#8/SPKI), `HMAC-SHA1` (legacy policy-gated with constant-time verify), and all 6 `SLH-DSA SHA2` parameter sets (`128f/128s/192f/192s/256f/256s`) wired into `SignatureBuilder`/`VerificationBuilder`.
+  - **Hybrid Encryption ([#261](https://github.com/KoalaFacts/HeroCrypt/pull/261)):** `HPKE` (RFC 9180 Base mode, single-shot `Seal`/`Open`, stateful contexts, and `Export` for `DHKEM(X25519, HKDF-SHA256)` and `DHKEM(P-256, HKDF-SHA256)` with `ChaCha20-Poly1305` on all 6 TFMs and `AES-128-GCM`/`AES-256-GCM` on `net8.0+`) and `ECIES` (`P-256` and `P-384` with `NistCurveMath` validation).
+  - **OpenPGP Compression ([#260](https://github.com/KoalaFacts/HeroCrypt/pull/260)):** `Zip` (RFC 1951 raw DEFLATE), `Zlib` (RFC 1950 `ZLibStream` on `net8.0+`, pure-managed Adler-32 on `netstandard2.0`/`2.1`), and pure-managed zero-dependency `Bzip2` encoder/decoder with decompression-bomb protection and canonical empty RFC 1951/1950 streams; wired into `PgpCompressedDataPacket`.
+  - **OpenPGP Symmetric Ciphers ([#262](https://github.com/KoalaFacts/HeroCrypt/pull/262)):** Modern 128-bit `Twofish` and `Camellia128/192/256`, plus legacy policy-gated RFC 4880 64-bit ciphers (`TripleDes`, `CAST5`, `Blowfish`, `IDEA`; `[Obsolete]` preserved, rejected in RFC 9580 AEAD), removing 6 pre-existing `CipherMode.ECB` usages via shared `PgpSymmetricCipherHelper`.
+
+### Fixed
+
+- **Zero-Allocation & Random-Length CI Test Flakes ([#260](https://github.com/KoalaFacts/HeroCrypt/pull/260)):** Harden Tier-1 / DynamicPGO warmups (64 iterations + 25-sample steady-state assertions) across zero-allocation regression tests (`CryptoFacadeTests`, `ZeroAllocAeadHashTests`, `ZeroAllocLockMemoryHashingTests`, `WaveAAeadTests`) and make `Ed25519CoreTests.DerivePublicKey_InvalidSize_ThrowsArgumentException` deterministic against accidental `0x30` ASN.1 DER prefixes.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added

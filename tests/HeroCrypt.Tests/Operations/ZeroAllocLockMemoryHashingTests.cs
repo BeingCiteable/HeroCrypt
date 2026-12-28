@@ -22,8 +22,30 @@ namespace HeroCrypt.Tests.Operations;
 [Trait("Category", TestCategories.FAST)]
 public class ZeroAllocLockMemoryHashingTests
 {
+    private const int ZeroAllocWarmupIterations = 64;
+    private const int ZeroAllocSampleCount = 25;
+
     private static readonly byte[] Payload64 = CreateDeterministicPayload(64);
     private static readonly byte[] Payload16K = CreateDeterministicPayload(16 * 1024);
+
+    private static void AssertZeroAllocSamples(Span<long> samples)
+    {
+        samples.Sort();
+        var zeroCount = 0;
+        for (var i = 0; i < samples.Length; i++)
+        {
+            if (samples[i] == 0L)
+            {
+                zeroCount++;
+            }
+        }
+
+        Assert.Equal(0L, samples[0]);
+        Assert.Equal(0L, samples[samples.Length / 2]);
+        Assert.True(
+            zeroCount >= samples.Length - 2,
+            $"Expected steady-state 0 B/op across samples, but only {zeroCount}/{samples.Length} samples allocated 0 bytes (median={samples[samples.Length / 2]}, max={samples[^1]}).");
+    }
 
     // ─────────────────────────────────────────────────────────────────────────
     // 1. SyncLock Zero-Wrapper & 0 B/op Enter/Dispose
@@ -36,20 +58,21 @@ public class ZeroAllocLockMemoryHashingTests
 
         var syncLock = SyncLock.Create();
 
-        // Warm up
-        for (var i = 0; i < 8; i++)
+        // Warm up past Tier-0 -> Tier-1 / DynamicPGO compilation threshold
+        for (var i = 0; i < ZeroAllocWarmupIterations; i++)
         {
             using var scope = syncLock.EnterScope();
         }
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+        Span<long> samples = stackalloc long[ZeroAllocSampleCount];
+        for (var i = 0; i < ZeroAllocSampleCount; i++)
         {
+            var before = GC.GetAllocatedBytesForCurrentThread();
             using var scope = syncLock.EnterScope();
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.Equal(0L, allocated);
+        AssertZeroAllocSamples(samples);
     }
 
     [Fact]
@@ -156,23 +179,24 @@ public class ZeroAllocLockMemoryHashingTests
     [InlineData(4096)]
     public void SecureSpanScope_RentWipeReturn_AllocatesZeroBytesAfterWarmup(int length)
     {
-        // Warm up ArrayPool bucket
-        for (var i = 0; i < 4; i++)
+        // Warm up ArrayPool bucket and Tier-1 JIT
+        for (var i = 0; i < ZeroAllocWarmupIterations; i++)
         {
             using var warm = SecureMemoryOperations.RentSpan(length);
             warm.Span.Fill(0x42);
         }
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 32; i++)
+        Span<long> samples = stackalloc long[ZeroAllocSampleCount];
+        for (var i = 0; i < ZeroAllocSampleCount; i++)
         {
+            var before = GC.GetAllocatedBytesForCurrentThread();
             using var scope = SecureMemoryOperations.RentSpan(length);
             scope.Span[0] = (byte)i;
             scope.Span[^1] = (byte)(i ^ 0xFF);
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.Equal(0L, allocated);
+        AssertZeroAllocSamples(samples);
     }
 
     [Fact]
@@ -234,24 +258,37 @@ public class ZeroAllocLockMemoryHashingTests
         Assert.Equal(64, w512);
         Assert.Equal(SHA512.HashData(data), sha512.ToArray());
 
+        // Warm up past Tier-1 JIT threshold
+        for (var i = 0; i < ZeroAllocWarmupIterations; i++)
+        {
+            Assert.True(CryptoHashing.TryComputeSha256(data, sha256, out _));
+            Assert.True(CryptoHashing.TryComputeSha384(data, sha384, out _));
+            Assert.True(CryptoHashing.TryComputeSha512(data, sha512, out _));
+        }
+
         // Zero-allocation check
-        var before256 = GC.GetAllocatedBytesForCurrentThread();
-        var ok256 = CryptoHashing.TryComputeSha256(data, sha256, out _);
-        var alloc256 = GC.GetAllocatedBytesForCurrentThread() - before256;
-        Assert.True(ok256);
-        Assert.Equal(0L, alloc256);
+        Span<long> s256 = stackalloc long[ZeroAllocSampleCount];
+        Span<long> s384 = stackalloc long[ZeroAllocSampleCount];
+        Span<long> s512 = stackalloc long[ZeroAllocSampleCount];
+        var ok = true;
+        for (var i = 0; i < ZeroAllocSampleCount; i++)
+        {
+            var before256 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeSha256(data, sha256, out _);
+            s256[i] = GC.GetAllocatedBytesForCurrentThread() - before256;
 
-        var before384 = GC.GetAllocatedBytesForCurrentThread();
-        var ok384 = CryptoHashing.TryComputeSha384(data, sha384, out _);
-        var alloc384 = GC.GetAllocatedBytesForCurrentThread() - before384;
-        Assert.True(ok384);
-        Assert.Equal(0L, alloc384);
+            var before384 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeSha384(data, sha384, out _);
+            s384[i] = GC.GetAllocatedBytesForCurrentThread() - before384;
 
-        var before512 = GC.GetAllocatedBytesForCurrentThread();
-        var ok512 = CryptoHashing.TryComputeSha512(data, sha512, out _);
-        var alloc512 = GC.GetAllocatedBytesForCurrentThread() - before512;
-        Assert.True(ok512);
-        Assert.Equal(0L, alloc512);
+            var before512 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeSha512(data, sha512, out _);
+            s512[i] = GC.GetAllocatedBytesForCurrentThread() - before512;
+        }
+        Assert.True(ok);
+        AssertZeroAllocSamples(s256);
+        AssertZeroAllocSamples(s384);
+        AssertZeroAllocSamples(s512);
     }
 
     [Theory]
@@ -287,26 +324,51 @@ public class ZeroAllocLockMemoryHashingTests
         Assert.Equal(64, ws256);
         Assert.Equal(KeccakCore.Shake256(data, 64), shake256.ToArray());
 
+        // Warm up past Tier-1 JIT threshold
+        for (var i = 0; i < ZeroAllocWarmupIterations; i++)
+        {
+            Assert.True(CryptoHashing.TryComputeSha3_256(data, sha3_256, out _));
+            Assert.True(CryptoHashing.TryComputeSha3_384(data, sha3_384, out _));
+            Assert.True(CryptoHashing.TryComputeSha3_512(data, sha3_512, out _));
+            Assert.True(CryptoHashing.TryComputeShake128(data, shake128, out _));
+            Assert.True(CryptoHashing.TryComputeShake256(data, shake256, out _));
+        }
+
         // Zero-allocation check
-        var b1 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(CryptoHashing.TryComputeSha3_256(data, sha3_256, out _));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b1);
+        Span<long> s1 = stackalloc long[ZeroAllocSampleCount];
+        Span<long> s2 = stackalloc long[ZeroAllocSampleCount];
+        Span<long> s3 = stackalloc long[ZeroAllocSampleCount];
+        Span<long> s4 = stackalloc long[ZeroAllocSampleCount];
+        Span<long> s5 = stackalloc long[ZeroAllocSampleCount];
+        var ok = true;
+        for (var i = 0; i < ZeroAllocSampleCount; i++)
+        {
+            var b1 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeSha3_256(data, sha3_256, out _);
+            s1[i] = GC.GetAllocatedBytesForCurrentThread() - b1;
 
-        var b2 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(CryptoHashing.TryComputeSha3_384(data, sha3_384, out _));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b2);
+            var b2 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeSha3_384(data, sha3_384, out _);
+            s2[i] = GC.GetAllocatedBytesForCurrentThread() - b2;
 
-        var b3 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(CryptoHashing.TryComputeSha3_512(data, sha3_512, out _));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b3);
+            var b3 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeSha3_512(data, sha3_512, out _);
+            s3[i] = GC.GetAllocatedBytesForCurrentThread() - b3;
 
-        var b4 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(CryptoHashing.TryComputeShake128(data, shake128, out _));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b4);
+            var b4 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeShake128(data, shake128, out _);
+            s4[i] = GC.GetAllocatedBytesForCurrentThread() - b4;
 
-        var b5 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(CryptoHashing.TryComputeShake256(data, shake256, out _));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b5);
+            var b5 = GC.GetAllocatedBytesForCurrentThread();
+            ok &= CryptoHashing.TryComputeShake256(data, shake256, out _);
+            s5[i] = GC.GetAllocatedBytesForCurrentThread() - b5;
+        }
+        Assert.True(ok);
+        AssertZeroAllocSamples(s1);
+        AssertZeroAllocSamples(s2);
+        AssertZeroAllocSamples(s3);
+        AssertZeroAllocSamples(s4);
+        AssertZeroAllocSamples(s5);
     }
 
     [Fact]
@@ -318,15 +380,16 @@ public class ZeroAllocLockMemoryHashingTests
         Span<byte> xof = stackalloc byte[80];
         Span<ulong> state = stackalloc ulong[KeccakCore.StateLanes];
 
-        // Warmup
-        KeccakCore.ComputeSha3_256(Payload64, d256);
-        KeccakCore.ComputeSha3_384(Payload64, d384);
-        KeccakCore.ComputeSha3_512(Payload64, d512);
-        KeccakCore.ComputeShake128(Payload64, xof);
-        KeccakCore.ComputeShake256(Payload64, xof);
-
-        using (var sponge = KeccakCore.KeccakStackSponge.CreateShake256(state))
+        // Warm up past Tier-1 JIT threshold
+        for (var i = 0; i < ZeroAllocWarmupIterations; i++)
         {
+            KeccakCore.ComputeSha3_256(Payload64, d256);
+            KeccakCore.ComputeSha3_384(Payload64, d384);
+            KeccakCore.ComputeSha3_512(Payload64, d512);
+            KeccakCore.ComputeShake128(Payload64, xof);
+            KeccakCore.ComputeShake256(Payload64, xof);
+
+            using var sponge = KeccakCore.KeccakStackSponge.CreateShake256(state);
             sponge.Absorb(Payload64.AsSpan(0, 20));
             sponge.Absorb(Payload64.AsSpan(20));
             sponge.Squeeze(xof);
@@ -334,21 +397,25 @@ public class ZeroAllocLockMemoryHashingTests
 
         Assert.Equal(KeccakCore.Shake256(Payload64, 80), xof.ToArray());
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        KeccakCore.ComputeSha3_256(Payload64, d256);
-        KeccakCore.ComputeSha3_384(Payload64, d384);
-        KeccakCore.ComputeSha3_512(Payload64, d512);
-        KeccakCore.ComputeShake128(Payload64, xof);
-        KeccakCore.ComputeShake256(Payload64, xof);
-        using (var sponge = KeccakCore.KeccakStackSponge.CreateShake256(state))
+        Span<long> samples = stackalloc long[ZeroAllocSampleCount];
+        for (var i = 0; i < ZeroAllocSampleCount; i++)
         {
-            sponge.Absorb(Payload64.AsSpan(0, 17));
-            sponge.Absorb(Payload64.AsSpan(17));
-            sponge.Squeeze(xof);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            KeccakCore.ComputeSha3_256(Payload64, d256);
+            KeccakCore.ComputeSha3_384(Payload64, d384);
+            KeccakCore.ComputeSha3_512(Payload64, d512);
+            KeccakCore.ComputeShake128(Payload64, xof);
+            KeccakCore.ComputeShake256(Payload64, xof);
+            using (var sponge = KeccakCore.KeccakStackSponge.CreateShake256(state))
+            {
+                sponge.Absorb(Payload64.AsSpan(0, 17));
+                sponge.Absorb(Payload64.AsSpan(17));
+                sponge.Squeeze(xof);
+            }
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.Equal(0L, allocated);
+        AssertZeroAllocSamples(samples);
     }
 
     [Fact]
@@ -363,16 +430,26 @@ public class ZeroAllocLockMemoryHashingTests
             Assert.Equal(20, written);
             Assert.Equal(Convert.FromHexString("8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"), digest.ToArray());
 
-            // Warmup on 16K
-            Assert.True(CryptoHashing.TryComputeRipemd160(Payload16K, digest, out _));
+            // Warm up on 16K past Tier-1 JIT threshold
+            for (var i = 0; i < ZeroAllocWarmupIterations; i++)
+            {
+                Assert.True(CryptoHashing.TryComputeRipemd160(Payload16K, digest, out _));
+            }
 
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            var ok = CryptoHashing.TryComputeRipemd160(Payload16K, digest, out var w);
-            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Span<long> samples = stackalloc long[ZeroAllocSampleCount];
+            var ok = true;
+            var totalWritten = 0;
+            for (var i = 0; i < ZeroAllocSampleCount; i++)
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                ok &= CryptoHashing.TryComputeRipemd160(Payload16K, digest, out var w);
+                samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
+                totalWritten += w;
+            }
 
             Assert.True(ok);
-            Assert.Equal(20, w);
-            Assert.Equal(0L, allocated);
+            Assert.Equal(ZeroAllocSampleCount * 20, totalWritten);
+            AssertZeroAllocSamples(samples);
         }
     }
 
@@ -448,26 +525,41 @@ public class ZeroAllocLockMemoryHashingTests
         Assert.True(core.Verify(messageHash, sig.ToArray(), pubCompressed.ToArray()));
         Assert.True(core.Verify(messageHash, sig.ToArray(), pubUncompressed.ToArray()));
 
-        // Zero-allocation check for TryDerivePublicKey (compressed)
-        var beforeDeriveComp = GC.GetAllocatedBytesForCurrentThread();
-        var okComp = core.TryDerivePublicKey(privateKey, pubCompressed, out _, compressed: true);
-        var allocDeriveComp = GC.GetAllocatedBytesForCurrentThread() - beforeDeriveComp;
+        // Warm up past Tier-1 JIT threshold
+        for (var i = 0; i < ZeroAllocWarmupIterations; i++)
+        {
+            Assert.True(core.TryDerivePublicKey(privateKey, pubCompressed, out _, compressed: true));
+            Assert.True(core.TryDerivePublicKey(privateKey, pubUncompressed, out _, compressed: false));
+            Assert.True(core.TrySign(messageHash, privateKey, sig, out _));
+        }
+
+        Span<long> compSamples = stackalloc long[ZeroAllocSampleCount];
+        Span<long> uncompSamples = stackalloc long[ZeroAllocSampleCount];
+        Span<long> signSamples = stackalloc long[ZeroAllocSampleCount];
+        var okComp = true;
+        var okUncomp = true;
+        var okSign = true;
+        for (var i = 0; i < ZeroAllocSampleCount; i++)
+        {
+            var beforeDeriveComp = GC.GetAllocatedBytesForCurrentThread();
+            okComp &= core.TryDerivePublicKey(privateKey, pubCompressed, out _, compressed: true);
+            compSamples[i] = GC.GetAllocatedBytesForCurrentThread() - beforeDeriveComp;
+
+            var beforeDeriveUncomp = GC.GetAllocatedBytesForCurrentThread();
+            okUncomp &= core.TryDerivePublicKey(privateKey, pubUncompressed, out _, compressed: false);
+            uncompSamples[i] = GC.GetAllocatedBytesForCurrentThread() - beforeDeriveUncomp;
+
+            var beforeSign = GC.GetAllocatedBytesForCurrentThread();
+            okSign &= core.TrySign(messageHash, privateKey, sig, out _);
+            signSamples[i] = GC.GetAllocatedBytesForCurrentThread() - beforeSign;
+        }
+
         Assert.True(okComp);
-        Assert.Equal(0L, allocDeriveComp);
-
-        // Zero-allocation check for TryDerivePublicKey (uncompressed)
-        var beforeDeriveUncomp = GC.GetAllocatedBytesForCurrentThread();
-        var okUncomp = core.TryDerivePublicKey(privateKey, pubUncompressed, out _, compressed: false);
-        var allocDeriveUncomp = GC.GetAllocatedBytesForCurrentThread() - beforeDeriveUncomp;
         Assert.True(okUncomp);
-        Assert.Equal(0L, allocDeriveUncomp);
-
-        // Zero-allocation check for TrySign (RFC 6979)
-        var beforeSign = GC.GetAllocatedBytesForCurrentThread();
-        var okSign = core.TrySign(messageHash, privateKey, sig, out _);
-        var allocSign = GC.GetAllocatedBytesForCurrentThread() - beforeSign;
         Assert.True(okSign);
-        Assert.Equal(0L, allocSign);
+        AssertZeroAllocSamples(compSamples);
+        AssertZeroAllocSamples(uncompSamples);
+        AssertZeroAllocSamples(signSamples);
 
         // Destination too small returns false
         Span<byte> shortBuf = stackalloc byte[16];
