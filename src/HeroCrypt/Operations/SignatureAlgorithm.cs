@@ -13,7 +13,6 @@ public enum SignatureAlgorithm
     /// <summary>HMAC using SHA-512.</summary>
     HmacSha512,
     /// <summary>HMAC using SHA-1 (legacy, not recommended for new applications).</summary>
-    [NotImplemented("Legacy algorithm")]
     HmacSha1,
 
     // AES-CMAC (Symmetric MAC)
@@ -71,7 +70,6 @@ public enum SignatureAlgorithm
     Ed25519,
     /// <summary>EdDSA signature using Ed448 (224-bit security).</summary>
     [PgpAlgorithmId(28, Rfc = "RFC 9580")]
-    [NotImplemented("Higher security EdDSA curve")]
     Ed448,
 
 #if NET10_0_OR_GREATER
@@ -85,22 +83,16 @@ public enum SignatureAlgorithm
 
     // SLH-DSA Post-Quantum Signatures (.NET 10+)
     /// <summary>SLH-DSA-SHA2-128f post-quantum signature (fast, 128-bit security, .NET 10+).</summary>
-    [NotImplemented("Post-quantum stateless hash-based signature")]
     SlhDsaSha2_128f,
     /// <summary>SLH-DSA-SHA2-128s post-quantum signature (small, 128-bit security, .NET 10+).</summary>
-    [NotImplemented("Post-quantum stateless hash-based signature")]
     SlhDsaSha2_128s,
     /// <summary>SLH-DSA-SHA2-192f post-quantum signature (fast, 192-bit security, .NET 10+).</summary>
-    [NotImplemented("Post-quantum stateless hash-based signature")]
     SlhDsaSha2_192f,
     /// <summary>SLH-DSA-SHA2-192s post-quantum signature (small, 192-bit security, .NET 10+).</summary>
-    [NotImplemented("Post-quantum stateless hash-based signature")]
     SlhDsaSha2_192s,
     /// <summary>SLH-DSA-SHA2-256f post-quantum signature (fast, 256-bit security, .NET 10+).</summary>
-    [NotImplemented("Post-quantum stateless hash-based signature")]
     SlhDsaSha2_256f,
     /// <summary>SLH-DSA-SHA2-256s post-quantum signature (small, 256-bit security, .NET 10+).</summary>
-    [NotImplemented("Post-quantum stateless hash-based signature")]
     SlhDsaSha2_256s,
 #endif
 }

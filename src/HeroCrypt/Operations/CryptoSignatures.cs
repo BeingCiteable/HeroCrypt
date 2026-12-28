@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Ecdsa;
 using HeroCrypt.Primitives.Ed25519;
+using HeroCrypt.Primitives.Ed448;
 using HeroCrypt.Primitives.Rsa;
 using HeroCrypt.Security;
 
@@ -774,6 +775,83 @@ public static class CryptoSignatures
         }
 
         return Ed25519Core.VerifyStateless(data, signature, publicKey);
+    }
+
+    /// <summary>
+    /// Signs data using an Ed448 private key (RFC 8032 §5.2).
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key (deriving the signing nonce
+    /// solely from the first 57-byte seed), or a canonical RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="context">Optional RFC 8032 domain separation context (0–255 bytes).</param>
+    /// <returns>The 114-byte Ed448 signature.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length or <paramref name="context"/> exceeds 255 bytes.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    public static byte[] SignEd448(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
+    {
+        return Ed448Core.SignStateless(data, privateKey, context);
+    }
+
+    /// <summary>
+    /// Signs data using an Ed448 private key into a caller-provided buffer without heap allocations (RFC 8032 §5.2).
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key, or a canonical RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <param name="message">The message bytes to sign.</param>
+    /// <param name="destination">The destination buffer (must be at least 114 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains 114 on success or 0 if <paramref name="destination"/> is too small.</param>
+    /// <param name="context">Optional RFC 8032 domain separation context (0–255 bytes).</param>
+    /// <returns><c>true</c> if the 114-byte signature was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length or <paramref name="context"/> exceeds 255 bytes.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    public static bool TrySignEd448(
+        ReadOnlySpan<byte> privateKey,
+        ReadOnlySpan<byte> message,
+        Span<byte> destination,
+        out int bytesWritten,
+        ReadOnlySpan<byte> context = default)
+    {
+        if (!Ed448Core.TrySign(message, privateKey, destination, context))
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        bytesWritten = Ed448Core.SIGNATURE_SIZE;
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies an Ed448 signature (RFC 8032 §5.2).
+    /// </summary>
+    /// <param name="publicKey">
+    /// The Ed448 public key: a 57-byte raw public key or a canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.
+    /// </param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The 114-byte Ed448 signature.</param>
+    /// <param name="context">Optional RFC 8032 domain separation context (0–255 bytes).</param>
+    /// <returns>True if the signature is valid; false if the signature is invalid or has an incorrect length.</returns>
+    /// <exception cref="ArgumentException">Thrown when the public key length is unsupported or <paramref name="context"/> exceeds 255 bytes.</exception>
+    /// <exception cref="KeyFormatException">
+    /// Thrown when a DER SPKI public key is malformed or contains trailing bytes, or when the public key is a non-canonical point encoding.
+    /// </exception>
+    public static bool VerifyEd448(
+        ReadOnlySpan<byte> publicKey,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> context = default)
+    {
+        Ed448Core.ValidateContext(context);
+        if (signature.Length != Ed448Core.SIGNATURE_SIZE)
+        {
+            Ed448Core.ValidatePublicKeyStateless(publicKey);
+            return false;
+        }
+
+        return Ed448Core.VerifyStateless(data, signature, publicKey, context);
     }
 
     private static void ValidateHmacKey(ReadOnlySpan<byte> key)

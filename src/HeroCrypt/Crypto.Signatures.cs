@@ -173,6 +173,61 @@ public static partial class Crypto
         => CryptoSignatures.VerifyEd25519(publicKey, data, signature);
 
     // ═══════════════════════════════════════════════════════════════════════════
+    // Ed448 (RFC 8032 §5.2 EdDSA)
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Signs data using an Ed448 private key (RFC 8032 §5.2).
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key, or a canonical RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="context">Optional RFC 8032 domain separation context (0–255 bytes).</param>
+    /// <returns>The 114-byte Ed448 signature.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] SignEd448(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
+        => CryptoSignatures.SignEd448(privateKey, data, context);
+
+    /// <summary>
+    /// Signs data using an Ed448 private key into a caller-provided buffer with zero heap allocations (RFC 8032 §5.2).
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key, or a canonical RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <param name="message">The message bytes to sign.</param>
+    /// <param name="destination">The destination buffer (must be at least 114 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains 114 on success or 0 if <paramref name="destination"/> is too small.</param>
+    /// <param name="context">Optional RFC 8032 domain separation context (0–255 bytes).</param>
+    /// <returns><see langword="true"/> if the 114-byte signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TrySignEd448(
+        ReadOnlySpan<byte> privateKey,
+        ReadOnlySpan<byte> message,
+        Span<byte> destination,
+        out int bytesWritten,
+        ReadOnlySpan<byte> context = default)
+        => CryptoSignatures.TrySignEd448(privateKey, message, destination, out bytesWritten, context);
+
+    /// <summary>
+    /// Verifies an Ed448 signature (RFC 8032 §5.2).
+    /// </summary>
+    /// <param name="publicKey">
+    /// The Ed448 public key: a 57-byte raw public key or a canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.
+    /// </param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The 114-byte Ed448 signature.</param>
+    /// <param name="context">Optional RFC 8032 domain separation context (0–255 bytes).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature is invalid or has an incorrect length.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool VerifyEd448(
+        ReadOnlySpan<byte> publicKey,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> context = default)
+        => CryptoSignatures.VerifyEd448(publicKey, data, signature, context);
+
+    // ═══════════════════════════════════════════════════════════════════════════
     // ECDSA (ES256 / ES384 / ES512)
     // ═══════════════════════════════════════════════════════════════════════════
 

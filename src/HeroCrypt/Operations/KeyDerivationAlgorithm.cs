@@ -66,7 +66,6 @@ public enum KeyDerivationAlgorithm
     /// bcrypt - Blowfish-based password hashing.
     /// Classic password hashing algorithm with built-in salt.
     /// </summary>
-    [NotImplemented("Requires third-party library or custom implementation", Priority = 2)]
     Bcrypt,
 
     // ═══════════════════════════════════════════════════════════════════════════

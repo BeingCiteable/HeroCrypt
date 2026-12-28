@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using HeroCrypt.Operations.Internal;
 using HeroCrypt.Primitives.Argon2;
+using HeroCrypt.Primitives.Bcrypt;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Hkdf;
 using HeroCrypt.Primitives.Pbkdf2;
@@ -64,6 +65,7 @@ public sealed class KeyDerivationBuilder : IDisposable
     private byte[]? salt;
     private byte[]? info;
     private int outputLength = 32;
+    private bool outputLengthExplicitlySet;
     private SecurityPolicyOptions? securityPolicy;
     private bool disposed;
 
@@ -124,6 +126,7 @@ public sealed class KeyDerivationBuilder : IDisposable
     private const int DefaultScryptN = 16384;
     private const int DefaultScryptR = 8;
     private const int DefaultScryptP = 1;
+    private const int DefaultBcryptCost = BcryptCore.DefaultCost;
 #if !NETSTANDARD
     private const int DefaultBalloonSpaceCost = BalloonHashing.DEFAULT_SPACE_COST;
     private const int DefaultBalloonTimeCost = BalloonHashing.DEFAULT_TIME_COST;
@@ -196,6 +199,11 @@ public sealed class KeyDerivationBuilder : IDisposable
     /// Use Scrypt for key derivation (memory-hard, widely deployed).
     /// </summary>
     public KeyDerivationBuilder WithScrypt() => WithAlgorithm(KeyDerivationAlgorithm.Scrypt);
+
+    /// <summary>
+    /// Use bcrypt (OpenBSD Eksblowfish) for password hashing and key derivation (fixed 23-byte raw output).
+    /// </summary>
+    public KeyDerivationBuilder WithBcrypt() => WithAlgorithm(KeyDerivationAlgorithm.Bcrypt);
 
 #if !NETSTANDARD
     /// <summary>
@@ -547,6 +555,7 @@ public sealed class KeyDerivationBuilder : IDisposable
         {
             ThrowIfDisposed();
             outputLength = length;
+            outputLengthExplicitlySet = true;
             return this;
         }
     }
@@ -667,8 +676,7 @@ public sealed class KeyDerivationBuilder : IDisposable
                 KeyDerivationAlgorithm.BalloonSha512 => BalloonHashing.Hash(
                     password, salt, effectivePolicy, DefaultBalloonSpaceCost, DefaultBalloonTimeCost, outputLength, HashAlgorithmName.SHA512),
 #endif
-                KeyDerivationAlgorithm.Bcrypt => throw new NotImplementedException(
-                    "Bcrypt is not yet implemented. Use Argon2id or Scrypt as recommended alternatives."),
+                KeyDerivationAlgorithm.Bcrypt => DeriveBcryptKey(password, salt, outputLength, effectivePolicy),
 
                 // Password-Based KDFs (Iterative)
                 KeyDerivationAlgorithm.Pbkdf2Sha256 => new Pbkdf2Core(effectivePolicy).DeriveKey(
@@ -706,7 +714,11 @@ public sealed class KeyDerivationBuilder : IDisposable
         {
             ThrowIfDisposed();
 
-            if (outputLength > 0 && destination.Length < outputLength)
+            var effectiveOutputLength = algorithm == KeyDerivationAlgorithm.Bcrypt && !outputLengthExplicitlySet
+                ? BcryptCore.HashSize
+                : outputLength;
+
+            if (effectiveOutputLength > 0 && destination.Length < effectiveOutputLength)
             {
                 return false;
             }
@@ -808,5 +820,18 @@ public sealed class KeyDerivationBuilder : IDisposable
     {
         var key = DeriveKey();
         return TextEncodings.ToBase64Url(key);
+    }
+
+    private byte[] DeriveBcryptKey(byte[] passwordBytes, byte[] saltBytes, int requestedOutputLength, SecurityPolicyOptions effectivePolicy)
+    {
+        if (outputLengthExplicitlySet && requestedOutputLength != BcryptCore.HashSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(requestedOutputLength),
+                requestedOutputLength,
+                $"bcrypt produces a fixed {BcryptCore.HashSize}-byte raw hash. Use WithOutputLength({BcryptCore.HashSize}) or BcryptBuilder for MCF strings.");
+        }
+
+        return new BcryptCore(effectivePolicy).ComputeRawHash(passwordBytes, saltBytes, DefaultBcryptCost);
     }
 }

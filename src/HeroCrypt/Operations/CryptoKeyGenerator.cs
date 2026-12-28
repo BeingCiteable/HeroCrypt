@@ -1,5 +1,6 @@
 using HeroCrypt.Primitives.Ecdsa;
 using HeroCrypt.Primitives.Ed25519;
+using HeroCrypt.Primitives.Ed448;
 using HeroCrypt.Primitives.Rsa;
 using HeroCrypt.Security;
 
@@ -68,6 +69,16 @@ public static class CryptoKeyGenerator
     public static (byte[] PrivateKeySeed, byte[] PublicKey) GenerateEd25519KeyPair()
     {
         var (privateKey, publicKey) = new Ed25519Core().GenerateKeyPair();
+        return (privateKey, publicKey);
+    }
+
+    /// <summary>
+    /// Generates an RFC 8032 Ed448 key pair.
+    /// </summary>
+    /// <returns>A tuple containing the 57-byte private key seed and the 57-byte public key.</returns>
+    public static (byte[] PrivateKeySeed, byte[] PublicKey) GenerateEd448KeyPair()
+    {
+        var (privateKey, publicKey) = new Ed448Core().GenerateKeyPair();
         return (privateKey, publicKey);
     }
 }

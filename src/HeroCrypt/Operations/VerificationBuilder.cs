@@ -121,6 +121,8 @@ public sealed class VerificationBuilder : IDisposable
     public VerificationBuilder WithHmacSha384() => WithAlgorithm(SignatureAlgorithm.HmacSha384);
     /// <summary>Use HMAC-SHA512 for verification.</summary>
     public VerificationBuilder WithHmacSha512() => WithAlgorithm(SignatureAlgorithm.HmacSha512);
+    /// <summary>Use HMAC-SHA1 for verification (legacy compatibility only; blocked under Standard/Strict/Compliance policies).</summary>
+    public VerificationBuilder WithHmacSha1() => WithAlgorithm(SignatureAlgorithm.HmacSha1);
 
     // AES-CMAC (Symmetric MAC)
     /// <summary>Use AES-CMAC with 128-bit key for verification.</summary>
@@ -165,6 +167,8 @@ public sealed class VerificationBuilder : IDisposable
     // EdDSA
     /// <summary>Use Ed25519 for verification (default, recommended).</summary>
     public VerificationBuilder WithEd25519() => WithAlgorithm(SignatureAlgorithm.Ed25519);
+    /// <summary>Use Ed448 for verification (224-bit security, RFC 8032).</summary>
+    public VerificationBuilder WithEd448() => WithAlgorithm(SignatureAlgorithm.Ed448);
 
 #if NET10_0_OR_GREATER
     // ML-DSA Post-Quantum Signatures
@@ -174,6 +178,20 @@ public sealed class VerificationBuilder : IDisposable
     public VerificationBuilder WithMLDsa65() => WithAlgorithm(SignatureAlgorithm.MLDsa65);
     /// <summary>Use ML-DSA-87 post-quantum signature for verification (256-bit security).</summary>
     public VerificationBuilder WithMLDsa87() => WithAlgorithm(SignatureAlgorithm.MLDsa87);
+
+    // SLH-DSA Post-Quantum Signatures
+    /// <summary>Use SLH-DSA-SHA2-128f post-quantum signature for verification (fast, 128-bit security).</summary>
+    public VerificationBuilder WithSlhDsaSha2_128f() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_128f);
+    /// <summary>Use SLH-DSA-SHA2-128s post-quantum signature for verification (small, 128-bit security).</summary>
+    public VerificationBuilder WithSlhDsaSha2_128s() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_128s);
+    /// <summary>Use SLH-DSA-SHA2-192f post-quantum signature for verification (fast, 192-bit security).</summary>
+    public VerificationBuilder WithSlhDsaSha2_192f() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_192f);
+    /// <summary>Use SLH-DSA-SHA2-192s post-quantum signature for verification (small, 192-bit security).</summary>
+    public VerificationBuilder WithSlhDsaSha2_192s() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_192s);
+    /// <summary>Use SLH-DSA-SHA2-256f post-quantum signature for verification (fast, 256-bit security).</summary>
+    public VerificationBuilder WithSlhDsaSha2_256f() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_256f);
+    /// <summary>Use SLH-DSA-SHA2-256s post-quantum signature for verification (small, 256-bit security).</summary>
+    public VerificationBuilder WithSlhDsaSha2_256s() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_256s);
 #endif
 
     /// <summary>
