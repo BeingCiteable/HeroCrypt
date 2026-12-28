@@ -2,6 +2,8 @@ using System.Buffers;
 using System.Security.Cryptography;
 using HeroCrypt.Operations.Internal;
 using HeroCrypt.Primitives.Blake2b;
+using HeroCrypt.Primitives.Blake2s;
+using HeroCrypt.Primitives.Blake3;
 using HeroCrypt.Primitives.Ripemd160;
 using HeroCrypt.Primitives.Sha;
 using HeroCrypt.Security;
@@ -138,6 +140,14 @@ public sealed class HashBuilder : IDisposable
     }
 
     /// <summary>
+    /// Use SHA-224 for hashing (28-byte digest).
+    /// </summary>
+    /// <remarks>
+    /// Blocked under <see cref="SecurityLevel.Strict"/> policy.
+    /// </remarks>
+    public HashBuilder WithSha224() => WithAlgorithm(HashingAlgorithm.Sha224);
+
+    /// <summary>
     /// Use SHA-256 for hashing (default).
     /// </summary>
     public HashBuilder WithSha256() => WithAlgorithm(HashingAlgorithm.Sha256);
@@ -151,6 +161,11 @@ public sealed class HashBuilder : IDisposable
     /// Use SHA-512 for hashing.
     /// </summary>
     public HashBuilder WithSha512() => WithAlgorithm(HashingAlgorithm.Sha512);
+
+    /// <summary>
+    /// Use SHA-512/256 for hashing (32-byte digest).
+    /// </summary>
+    public HashBuilder WithSha512_256() => WithAlgorithm(HashingAlgorithm.Sha512_256);
 
     // ─────────────────────────────────────────────────────────────────────────
     // SHA-3 Family (.NET 8+)
@@ -223,6 +238,40 @@ public sealed class HashBuilder : IDisposable
     /// Use Blake2b with 512-bit output.
     /// </summary>
     public HashBuilder WithBlake2b512() => WithAlgorithm(HashingAlgorithm.Blake2b512);
+
+    /// <summary>
+    /// Use Blake2s with 256-bit output (32 bytes).
+    /// </summary>
+    public HashBuilder WithBlake2s256() => WithAlgorithm(HashingAlgorithm.Blake2s256);
+
+    /// <summary>
+    /// Use BLAKE3 with default 256-bit output (32 bytes).
+    /// </summary>
+    public HashBuilder WithBlake3()
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            algorithm = HashingAlgorithm.Blake3;
+            outputLength = null;
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Use BLAKE3 extendable output function (XOF) with a custom output length.
+    /// </summary>
+    /// <param name="outputLength">Desired positive output length in bytes.</param>
+    public HashBuilder WithBlake3(int outputLength)
+    {
+        using (syncLock.EnterScope())
+        {
+            ThrowIfDisposed();
+            algorithm = HashingAlgorithm.Blake3;
+            this.outputLength = outputLength;
+            return this;
+        }
+    }
 
     /// <summary>
     /// Use RIPEMD-160 for hashing (legacy compatibility, e.g., Bitcoin HASH160 / OpenPGP).
@@ -434,7 +483,7 @@ public sealed class HashBuilder : IDisposable
             if (key != null)
             {
                 InputValidator.ValidateByteArray(key, nameof(key));
-                return ComputeKeyed(data, key, algorithm);
+                return ComputeKeyed(data, key, algorithm, outputLength);
             }
 
             return Compute(data, algorithm, outputLength);
@@ -455,7 +504,7 @@ public sealed class HashBuilder : IDisposable
             if (key != null)
             {
                 InputValidator.ValidateByteArray(key, nameof(key));
-                return ComputeKeyedSpan(data, key, algorithm);
+                return ComputeKeyedSpan(data, key, algorithm, outputLength);
             }
 
             return ComputeSpan(data, algorithm, outputLength);
@@ -485,7 +534,7 @@ public sealed class HashBuilder : IDisposable
             if (key != null)
             {
                 InputValidator.ValidateByteArray(key, nameof(key));
-                return TryComputeKeyedSpan(data, key, algorithm, destination, out bytesWritten);
+                return TryComputeKeyedSpan(data, key, algorithm, outputLength, destination, out bytesWritten);
             }
 
             return TryComputeSpan(data, algorithm, outputLength, destination, out bytesWritten);
@@ -514,6 +563,11 @@ public sealed class HashBuilder : IDisposable
             if (key != null)
             {
                 InputValidator.ValidateByteArray(key, nameof(key));
+            }
+
+            if (TryComputeCustomStream(stream, algorithm, key, outputLength, out var customResult))
+            {
+                return customResult!;
             }
 
             if (TryCreateIncrementalHash(algorithm, key, out var incrementalHash))
@@ -556,7 +610,7 @@ public sealed class HashBuilder : IDisposable
             }
 
             var data = memory.ToArray();
-            return key != null ? ComputeKeyed(data, key, algorithm) : Compute(data, algorithm, outputLength);
+            return key != null ? ComputeKeyed(data, key, algorithm, outputLength) : Compute(data, algorithm, outputLength);
         }
     }
 
@@ -597,6 +651,11 @@ public sealed class HashBuilder : IDisposable
 
         try
         {
+            if (IsCustomStreamingAlgorithm(targetAlgorithm))
+            {
+                return await ComputeCustomStreamAsync(stream, targetAlgorithm, keySnapshot, targetOutputLength, cancellationToken).ConfigureAwait(false);
+            }
+
             if (TryCreateIncrementalHash(targetAlgorithm, keySnapshot, out var incrementalHash))
             {
                 using (incrementalHash!)
@@ -646,7 +705,7 @@ public sealed class HashBuilder : IDisposable
 
             var data = memory.ToArray();
             return keySnapshot != null
-                ? ComputeKeyed(data, keySnapshot, targetAlgorithm)
+                ? ComputeKeyed(data, keySnapshot, targetAlgorithm, targetOutputLength)
                 : Compute(data, targetAlgorithm, targetOutputLength);
         }
         finally
@@ -771,9 +830,11 @@ public sealed class HashBuilder : IDisposable
         return algorithm switch
         {
             // SHA-2 Family
+            HashingAlgorithm.Sha224 => ComputeSha224(data, effectivePolicy),
             HashingAlgorithm.Sha256 => shaCore.ComputeHashSha256(data),
             HashingAlgorithm.Sha384 => shaCore.ComputeHashSha384(data),
             HashingAlgorithm.Sha512 => shaCore.ComputeHashSha512(data),
+            HashingAlgorithm.Sha512_256 => ComputeSha512_256(data, effectivePolicy),
 
             // SHA-3 Family (.NET 8+)
             HashingAlgorithm.Sha3_256 => ComputeSha3_256(data),
@@ -787,6 +848,8 @@ public sealed class HashBuilder : IDisposable
             // Blake Family
             HashingAlgorithm.Blake2b256 => blake2bCore.ComputeHash(data, outputLength: 32),
             HashingAlgorithm.Blake2b512 => blake2bCore.ComputeHash(data, outputLength: 64),
+            HashingAlgorithm.Blake2s256 => Blake2sCore.ComputeHashStatic(data, outputLength: 32, policy: effectivePolicy),
+            HashingAlgorithm.Blake3 => ComputeBlake3(data, outputLength ?? Blake3Core.DefaultDigestSize, effectivePolicy),
 
             // Legacy (suppress obsolete warning for internal switch - user already warned at builder method)
 #pragma warning disable CS0618
@@ -797,17 +860,11 @@ public sealed class HashBuilder : IDisposable
             // RIPEMD-160 (legacy)
             HashingAlgorithm.Ripemd160 => ComputeRipemd160(data, effectivePolicy),
 
-            // Not Implemented
-            HashingAlgorithm.Sha224 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Sha512_256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Blake2s256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Blake3 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-
             _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
         };
     }
 
-    private byte[] ComputeKeyed(byte[] data, byte[] key, HashingAlgorithm algorithm)
+    private byte[] ComputeKeyed(byte[] data, byte[] key, HashingAlgorithm algorithm, int? targetOutputLength = null)
     {
         var effectivePolicy = ResolveEffectivePolicy(algorithm);
         var shaCore = new ShaCore(effectivePolicy);
@@ -816,9 +873,11 @@ public sealed class HashBuilder : IDisposable
         return algorithm switch
         {
             // SHA-2 Family HMAC
+            HashingAlgorithm.Sha224 => ComputeHmacSha224(data, key, effectivePolicy),
             HashingAlgorithm.Sha256 => shaCore.ComputeHashHmacSha256(data, key),
             HashingAlgorithm.Sha384 => shaCore.ComputeHashHmacSha384(data, key),
             HashingAlgorithm.Sha512 => shaCore.ComputeHashHmacSha512(data, key),
+            HashingAlgorithm.Sha512_256 => ComputeHmacSha512_256(data, key, effectivePolicy),
 
             // SHA-3 does not have HMAC variants in .NET - use SHA-2 HMAC or Blake2b keyed
             HashingAlgorithm.Sha3_256 => throw new NotSupportedException($"Keyed hashing with {algorithm} is not supported. Use SHA-256 HMAC or Blake2b keyed mode instead."),
@@ -832,6 +891,8 @@ public sealed class HashBuilder : IDisposable
             // Blake Family (native keyed mode)
             HashingAlgorithm.Blake2b256 => blake2bCore.ComputeHash(data, outputLength: 32, key),
             HashingAlgorithm.Blake2b512 => blake2bCore.ComputeHash(data, outputLength: 64, key),
+            HashingAlgorithm.Blake2s256 => Blake2sCore.ComputeHashStatic(data, outputLength: 32, key: key, policy: effectivePolicy),
+            HashingAlgorithm.Blake3 => ComputeBlake3Keyed(data, key, targetOutputLength ?? Blake3Core.DefaultDigestSize, effectivePolicy),
 
             // Legacy HMAC (suppress obsolete warning for internal switch - user already warned at builder method)
 #pragma warning disable CS0618
@@ -839,15 +900,46 @@ public sealed class HashBuilder : IDisposable
             HashingAlgorithm.Md5 => shaCore.ComputeHashHmacMd5(data, key),
 #pragma warning restore CS0618
 
-            // Not Implemented
-            HashingAlgorithm.Sha224 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Sha512_256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Blake2s256 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
-            HashingAlgorithm.Blake3 => throw new NotImplementedException($"Algorithm {algorithm} is not yet implemented"),
             HashingAlgorithm.Ripemd160 => throw new NotSupportedException($"Keyed hashing with {algorithm} is not supported."),
 
             _ => throw new NotSupportedException($"Keyed hashing with {algorithm} is not supported")
         };
+    }
+
+    private static byte[] ComputeSha224(ReadOnlySpan<byte> data, SecurityPolicyOptions effectivePolicy)
+    {
+        effectivePolicy.ValidateHash("SHA-224");
+        return Sha224Core.Hash(data);
+    }
+
+    private static byte[] ComputeHmacSha224(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions effectivePolicy)
+    {
+        effectivePolicy.ValidateHash("SHA-224");
+        return Sha224Core.ComputeHmac(keyBytes, data);
+    }
+
+    private static byte[] ComputeSha512_256(ReadOnlySpan<byte> data, SecurityPolicyOptions effectivePolicy)
+    {
+        effectivePolicy.ValidateHash("SHA-512/256");
+        return Sha512_256Core.Hash(data);
+    }
+
+    private static byte[] ComputeHmacSha512_256(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, SecurityPolicyOptions effectivePolicy)
+    {
+        effectivePolicy.ValidateHash("SHA-512/256");
+        return Sha512_256Core.ComputeHmac(keyBytes, data);
+    }
+
+    private static byte[] ComputeBlake3(ReadOnlySpan<byte> data, int outputLen, SecurityPolicyOptions effectivePolicy)
+    {
+        effectivePolicy.ValidateHash("BLAKE3");
+        return Blake3Core.Hash(data, ValidateXofOutputLength(outputLen));
+    }
+
+    private static byte[] ComputeBlake3Keyed(ReadOnlySpan<byte> data, ReadOnlySpan<byte> keyBytes, int outputLen, SecurityPolicyOptions effectivePolicy)
+    {
+        effectivePolicy.ValidateHash("BLAKE3");
+        return Blake3Core.HashKeyed(keyBytes, data, ValidateXofOutputLength(outputLen));
     }
 
     private static byte[] ComputeRipemd160(ReadOnlySpan<byte> data, SecurityPolicyOptions effectivePolicy)
@@ -856,7 +948,7 @@ public sealed class HashBuilder : IDisposable
         return Ripemd160Core.Hash(data);
     }
 
-    private int GetDigestLength(HashingAlgorithm targetAlgorithm, int? targetOutputLength)
+    private static int GetDigestLength(HashingAlgorithm targetAlgorithm, int? targetOutputLength)
     {
         return targetAlgorithm switch
         {
@@ -864,24 +956,26 @@ public sealed class HashBuilder : IDisposable
             HashingAlgorithm.Md5 => 16,
             HashingAlgorithm.Sha1 => 20,
 #pragma warning restore CS0618
-            HashingAlgorithm.Ripemd160 => 20,
+            HashingAlgorithm.Ripemd160 => Ripemd160Core.DigestSize,
+            HashingAlgorithm.Sha224 => Sha224Core.DigestSize,
             HashingAlgorithm.Sha256 => 32,
             HashingAlgorithm.Sha384 => 48,
             HashingAlgorithm.Sha512 => 64,
+            HashingAlgorithm.Sha512_256 => Sha512_256Core.DigestSize,
             HashingAlgorithm.Sha3_256 => 32,
             HashingAlgorithm.Sha3_384 => 48,
             HashingAlgorithm.Sha3_512 => 64,
             HashingAlgorithm.Blake2b256 => 32,
             HashingAlgorithm.Blake2b512 => 64,
-            HashingAlgorithm.Shake128 => ValidateShakeOutputLength(targetOutputLength ?? 32),
-            HashingAlgorithm.Shake256 => ValidateShakeOutputLength(targetOutputLength ?? 64),
-            HashingAlgorithm.Sha224 or HashingAlgorithm.Sha512_256 or HashingAlgorithm.Blake2s256 or HashingAlgorithm.Blake3 =>
-                throw new NotImplementedException($"Algorithm {targetAlgorithm} is not yet implemented"),
+            HashingAlgorithm.Blake2s256 => Blake2sCore.DefaultDigestSize,
+            HashingAlgorithm.Blake3 => ValidateXofOutputLength(targetOutputLength ?? Blake3Core.DefaultDigestSize),
+            HashingAlgorithm.Shake128 => ValidateXofOutputLength(targetOutputLength ?? 32),
+            HashingAlgorithm.Shake256 => ValidateXofOutputLength(targetOutputLength ?? 64),
             _ => throw new NotSupportedException($"Algorithm {targetAlgorithm} is not supported")
         };
     }
 
-    private static int ValidateShakeOutputLength(int length)
+    private static int ValidateXofOutputLength(int length)
     {
         if (length <= 0)
         {
@@ -896,8 +990,12 @@ public sealed class HashBuilder : IDisposable
         var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
         return targetAlgorithm switch
         {
-            HashingAlgorithm.Blake2b256 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 32),
-            HashingAlgorithm.Blake2b512 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 64),
+            HashingAlgorithm.Sha224 => ComputeSha224(data, effectivePolicy),
+            HashingAlgorithm.Sha512_256 => ComputeSha512_256(data, effectivePolicy),
+            HashingAlgorithm.Blake2b256 => Blake2bCore.ComputeHashStatic(data, outputLength: 32, policy: effectivePolicy),
+            HashingAlgorithm.Blake2b512 => Blake2bCore.ComputeHashStatic(data, outputLength: 64, policy: effectivePolicy),
+            HashingAlgorithm.Blake2s256 => Blake2sCore.ComputeHashStatic(data, outputLength: 32, policy: effectivePolicy),
+            HashingAlgorithm.Blake3 => ComputeBlake3(data, targetOutputLength ?? Blake3Core.DefaultDigestSize, effectivePolicy),
             HashingAlgorithm.Ripemd160 => ComputeRipemd160(data, effectivePolicy),
 #if !NETSTANDARD
             HashingAlgorithm.Sha256 => ComputeSha256Span(data, effectivePolicy),
@@ -921,13 +1019,17 @@ public sealed class HashBuilder : IDisposable
         };
     }
 
-    private byte[] ComputeKeyedSpan(ReadOnlySpan<byte> data, byte[] keyBytes, HashingAlgorithm targetAlgorithm)
+    private byte[] ComputeKeyedSpan(ReadOnlySpan<byte> data, byte[] keyBytes, HashingAlgorithm targetAlgorithm, int? targetOutputLength = null)
     {
         var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
         return targetAlgorithm switch
         {
-            HashingAlgorithm.Blake2b256 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 32, keyBytes),
-            HashingAlgorithm.Blake2b512 => new Blake2bCore(effectivePolicy).ComputeHash(data, outputLength: 64, keyBytes),
+            HashingAlgorithm.Sha224 => ComputeHmacSha224(data, keyBytes, effectivePolicy),
+            HashingAlgorithm.Sha512_256 => ComputeHmacSha512_256(data, keyBytes, effectivePolicy),
+            HashingAlgorithm.Blake2b256 => Blake2bCore.ComputeHashStatic(data, outputLength: 32, key: keyBytes, policy: effectivePolicy),
+            HashingAlgorithm.Blake2b512 => Blake2bCore.ComputeHashStatic(data, outputLength: 64, key: keyBytes, policy: effectivePolicy),
+            HashingAlgorithm.Blake2s256 => Blake2sCore.ComputeHashStatic(data, outputLength: 32, key: keyBytes, policy: effectivePolicy),
+            HashingAlgorithm.Blake3 => ComputeBlake3Keyed(data, keyBytes, targetOutputLength ?? Blake3Core.DefaultDigestSize, effectivePolicy),
             HashingAlgorithm.Ripemd160 => throw new NotSupportedException($"Keyed hashing with {targetAlgorithm} is not supported."),
 #if !NETSTANDARD
             HashingAlgorithm.Sha256 => ComputeHmacSha256Span(data, keyBytes, effectivePolicy),
@@ -937,9 +1039,9 @@ public sealed class HashBuilder : IDisposable
             HashingAlgorithm.Sha1 => ComputeHmacSha1Span(data, keyBytes, effectivePolicy),
             HashingAlgorithm.Md5 => ComputeHmacMd5Span(data, keyBytes, effectivePolicy),
 #pragma warning restore CS0618, CA5350, CA5351
-            _ => ComputeKeyed(data.ToArray(), keyBytes, targetAlgorithm)
+            _ => ComputeKeyed(data.ToArray(), keyBytes, targetAlgorithm, targetOutputLength)
 #else
-            _ => ComputeKeyed(data.ToArray(), keyBytes, targetAlgorithm)
+            _ => ComputeKeyed(data.ToArray(), keyBytes, targetAlgorithm, targetOutputLength)
 #endif
         };
     }
@@ -947,10 +1049,28 @@ public sealed class HashBuilder : IDisposable
     private bool TryComputeSpan(ReadOnlySpan<byte> data, HashingAlgorithm targetAlgorithm, int? targetOutputLength, Span<byte> destination, out int bytesWritten)
     {
         var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
-#if !NETSTANDARD
 #pragma warning disable IDE0010 // Fallback delegates remaining algorithms to ComputeSpan
         switch (targetAlgorithm)
         {
+            case HashingAlgorithm.Sha224:
+                effectivePolicy.ValidateHash("SHA-224");
+                return Sha224Core.TryHash(data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha512_256:
+                effectivePolicy.ValidateHash("SHA-512/256");
+                return Sha512_256Core.TryHash(data, destination, out bytesWritten);
+            case HashingAlgorithm.Blake2b256:
+                return Blake2bCore.TryComputeHashStatic(data, destination, out bytesWritten, outputLength: 32, policy: effectivePolicy);
+            case HashingAlgorithm.Blake2b512:
+                return Blake2bCore.TryComputeHashStatic(data, destination, out bytesWritten, outputLength: 64, policy: effectivePolicy);
+            case HashingAlgorithm.Blake2s256:
+                return Blake2sCore.TryComputeHashStatic(data, destination, out bytesWritten, outputLength: 32, policy: effectivePolicy);
+            case HashingAlgorithm.Blake3:
+                effectivePolicy.ValidateHash("BLAKE3");
+                return Blake3Core.TryHash(data, destination, ValidateXofOutputLength(targetOutputLength ?? Blake3Core.DefaultDigestSize), out bytesWritten);
+            case HashingAlgorithm.Ripemd160:
+                effectivePolicy.ValidateHash("RIPEMD-160");
+                return Ripemd160Core.TryHash(data, destination, out bytesWritten);
+#if !NETSTANDARD
             case HashingAlgorithm.Sha256:
                 effectivePolicy.ValidateHash("SHA-256");
                 return SHA256.TryHashData(data, destination, out bytesWritten);
@@ -982,7 +1102,7 @@ public sealed class HashBuilder : IDisposable
 #if NET9_0_OR_GREATER
             case HashingAlgorithm.Shake128 when Shake128.IsSupported:
                 effectivePolicy.ValidateHash("SHAKE128");
-                var shake128Len = ValidateShakeOutputLength(targetOutputLength ?? 32);
+                var shake128Len = ValidateXofOutputLength(targetOutputLength ?? 32);
                 if (destination.Length < shake128Len)
                 {
                     bytesWritten = 0;
@@ -993,7 +1113,7 @@ public sealed class HashBuilder : IDisposable
                 return true;
             case HashingAlgorithm.Shake256 when Shake256.IsSupported:
                 effectivePolicy.ValidateHash("SHAKE256");
-                var shake256Len = ValidateShakeOutputLength(targetOutputLength ?? 64);
+                var shake256Len = ValidateXofOutputLength(targetOutputLength ?? 64);
                 if (destination.Length < shake256Len)
                 {
                     bytesWritten = 0;
@@ -1003,12 +1123,12 @@ public sealed class HashBuilder : IDisposable
                 bytesWritten = shake256Len;
                 return true;
 #endif
+#endif
             default:
                 break;
         }
 #pragma warning restore IDE0010
-#endif
-        _ = effectivePolicy;
+
         var hash = ComputeSpan(data, targetAlgorithm, targetOutputLength);
         if (destination.Length < hash.Length)
         {
@@ -1021,13 +1141,34 @@ public sealed class HashBuilder : IDisposable
         return true;
     }
 
-    private bool TryComputeKeyedSpan(ReadOnlySpan<byte> data, byte[] keyBytes, HashingAlgorithm targetAlgorithm, Span<byte> destination, out int bytesWritten)
+    private bool TryComputeKeyedSpan(
+        ReadOnlySpan<byte> data,
+        byte[] keyBytes,
+        HashingAlgorithm targetAlgorithm,
+        int? targetOutputLength,
+        Span<byte> destination,
+        out int bytesWritten)
     {
         var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
-#if !NETSTANDARD
 #pragma warning disable IDE0010 // Fallback delegates remaining algorithms to ComputeKeyedSpan
         switch (targetAlgorithm)
         {
+            case HashingAlgorithm.Sha224:
+                effectivePolicy.ValidateHash("SHA-224");
+                return Sha224Core.TryComputeHmac(keyBytes, data, destination, out bytesWritten);
+            case HashingAlgorithm.Sha512_256:
+                effectivePolicy.ValidateHash("SHA-512/256");
+                return Sha512_256Core.TryComputeHmac(keyBytes, data, destination, out bytesWritten);
+            case HashingAlgorithm.Blake2b256:
+                return Blake2bCore.TryComputeHashStatic(data, destination, out bytesWritten, outputLength: 32, key: keyBytes, policy: effectivePolicy);
+            case HashingAlgorithm.Blake2b512:
+                return Blake2bCore.TryComputeHashStatic(data, destination, out bytesWritten, outputLength: 64, key: keyBytes, policy: effectivePolicy);
+            case HashingAlgorithm.Blake2s256:
+                return Blake2sCore.TryComputeHashStatic(data, destination, out bytesWritten, outputLength: 32, key: keyBytes, policy: effectivePolicy);
+            case HashingAlgorithm.Blake3:
+                effectivePolicy.ValidateHash("BLAKE3");
+                return Blake3Core.TryHashKeyed(keyBytes, data, destination, ValidateXofOutputLength(targetOutputLength ?? Blake3Core.DefaultDigestSize), out bytesWritten);
+#if !NETSTANDARD
             case HashingAlgorithm.Sha256:
                 effectivePolicy.ValidateHash("SHA-256");
                 return HMACSHA256.TryHashData(keyBytes, data, destination, out bytesWritten);
@@ -1047,13 +1188,13 @@ public sealed class HashBuilder : IDisposable
                 effectivePolicy.ValidateHash("MD5");
                 return HMACMD5.TryHashData(keyBytes, data, destination, out bytesWritten);
 #pragma warning restore CS0618, CA5351
+#endif
             default:
                 break;
         }
 #pragma warning restore IDE0010
-#endif
-        _ = effectivePolicy;
-        var hash = ComputeKeyedSpan(data, keyBytes, targetAlgorithm);
+
+        var hash = ComputeKeyedSpan(data, keyBytes, targetAlgorithm, targetOutputLength);
         if (destination.Length < hash.Length)
         {
             bytesWritten = 0;
@@ -1063,6 +1204,195 @@ public sealed class HashBuilder : IDisposable
         hash.CopyTo(destination);
         bytesWritten = hash.Length;
         return true;
+    }
+
+    private static bool IsCustomStreamingAlgorithm(HashingAlgorithm targetAlgorithm) =>
+        targetAlgorithm is HashingAlgorithm.Sha224
+            or HashingAlgorithm.Sha512_256
+            or HashingAlgorithm.Blake2s256
+            or HashingAlgorithm.Blake3;
+
+    private bool TryComputeCustomStream(
+        Stream stream,
+        HashingAlgorithm targetAlgorithm,
+        byte[]? keyBytes,
+        int? targetOutputLength,
+        out byte[]? result)
+    {
+        if (!IsCustomStreamingAlgorithm(targetAlgorithm))
+        {
+            result = null;
+            return false;
+        }
+
+        var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+#pragma warning disable IDE0010 // Only custom streaming algorithms reach this switch
+            switch (targetAlgorithm)
+            {
+                case HashingAlgorithm.Sha224:
+                    effectivePolicy.ValidateHash("SHA-224");
+                    using (var hasher = keyBytes != null ? Sha224Core.CreateHmacIncremental(keyBytes) : Sha224Core.CreateIncremental())
+                    {
+                        int bytesRead;
+                        while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        result = hasher.GetHashAndReset();
+                        return true;
+                    }
+
+                case HashingAlgorithm.Sha512_256:
+                    effectivePolicy.ValidateHash("SHA-512/256");
+                    using (var hasher = keyBytes != null ? Sha512_256Core.CreateHmacIncremental(keyBytes) : Sha512_256Core.CreateIncremental())
+                    {
+                        int bytesRead;
+                        while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        result = hasher.GetHashAndReset();
+                        return true;
+                    }
+
+                case HashingAlgorithm.Blake2s256:
+                    using (var hasher = Blake2sCore.CreateIncremental(outputLength: 32, key: keyBytes ?? ReadOnlySpan<byte>.Empty, policy: effectivePolicy))
+                    {
+                        int bytesRead;
+                        while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        result = hasher.FinalizeHash();
+                        return true;
+                    }
+
+                case HashingAlgorithm.Blake3:
+                    effectivePolicy.ValidateHash("BLAKE3");
+                    var blake3Len = ValidateXofOutputLength(targetOutputLength ?? Blake3Core.DefaultDigestSize);
+                    using (var hasher = keyBytes != null ? Blake3Core.CreateKeyedIncremental(keyBytes) : Blake3Core.CreateIncremental())
+                    {
+                        int bytesRead;
+                        while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        result = hasher.FinalizeHash(blake3Len);
+                        return true;
+                    }
+
+                default:
+                    result = null;
+                    return false;
+            }
+#pragma warning restore IDE0010
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(buffer);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private async Task<byte[]> ComputeCustomStreamAsync(
+        Stream stream,
+        HashingAlgorithm targetAlgorithm,
+        byte[]? keyBytes,
+        int? targetOutputLength,
+        CancellationToken cancellationToken)
+    {
+        var effectivePolicy = ResolveEffectivePolicy(targetAlgorithm);
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+#pragma warning disable IDE0010 // Only custom streaming algorithms reach this switch
+            switch (targetAlgorithm)
+            {
+                case HashingAlgorithm.Sha224:
+                    effectivePolicy.ValidateHash("SHA-224");
+                    using (var hasher = keyBytes != null ? Sha224Core.CreateHmacIncremental(keyBytes) : Sha224Core.CreateIncremental())
+                    {
+                        int bytesRead;
+#if NETSTANDARD2_0
+                        while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+#else
+                        while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+#endif
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        return hasher.GetHashAndReset();
+                    }
+
+                case HashingAlgorithm.Sha512_256:
+                    effectivePolicy.ValidateHash("SHA-512/256");
+                    using (var hasher = keyBytes != null ? Sha512_256Core.CreateHmacIncremental(keyBytes) : Sha512_256Core.CreateIncremental())
+                    {
+                        int bytesRead;
+#if NETSTANDARD2_0
+                        while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+#else
+                        while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+#endif
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        return hasher.GetHashAndReset();
+                    }
+
+                case HashingAlgorithm.Blake2s256:
+                    using (var hasher = Blake2sCore.CreateIncremental(outputLength: 32, key: keyBytes ?? ReadOnlySpan<byte>.Empty, policy: effectivePolicy))
+                    {
+                        int bytesRead;
+#if NETSTANDARD2_0
+                        while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+#else
+                        while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+#endif
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        return hasher.FinalizeHash();
+                    }
+
+                case HashingAlgorithm.Blake3:
+                    effectivePolicy.ValidateHash("BLAKE3");
+                    var blake3Len = ValidateXofOutputLength(targetOutputLength ?? Blake3Core.DefaultDigestSize);
+                    using (var hasher = keyBytes != null ? Blake3Core.CreateKeyedIncremental(keyBytes) : Blake3Core.CreateIncremental())
+                    {
+                        int bytesRead;
+#if NETSTANDARD2_0
+                        while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+#else
+                        while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+#endif
+                        {
+                            hasher.AppendData(buffer.AsSpan(0, bytesRead));
+                        }
+
+                        return hasher.FinalizeHash(blake3Len);
+                    }
+
+                default:
+                    throw new NotSupportedException($"Algorithm {targetAlgorithm} is not supported");
+            }
+#pragma warning restore IDE0010
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(buffer);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private bool TryCreateIncrementalHash(HashingAlgorithm targetAlgorithm, byte[]? keyBytes, out IncrementalHash? incrementalHash)
@@ -1180,7 +1510,7 @@ public sealed class HashBuilder : IDisposable
     private static byte[] ComputeShake128Span(ReadOnlySpan<byte> data, int outputLen, SecurityPolicyOptions policy)
     {
         policy.ValidateHash("SHAKE128");
-        var len = ValidateShakeOutputLength(outputLen);
+        var len = ValidateXofOutputLength(outputLen);
         var output = new byte[len];
         Shake128.HashData(data, output);
         return output;
@@ -1189,7 +1519,7 @@ public sealed class HashBuilder : IDisposable
     private static byte[] ComputeShake256Span(ReadOnlySpan<byte> data, int outputLen, SecurityPolicyOptions policy)
     {
         policy.ValidateHash("SHAKE256");
-        var len = ValidateShakeOutputLength(outputLen);
+        var len = ValidateXofOutputLength(outputLen);
         var output = new byte[len];
         Shake256.HashData(data, output);
         return output;

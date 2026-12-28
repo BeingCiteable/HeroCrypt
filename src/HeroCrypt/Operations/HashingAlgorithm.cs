@@ -11,29 +11,30 @@ namespace HeroCrypt.Operations;
 ///     <description>Platform Support</description>
 ///   </listheader>
 ///   <item>
-///     <term>SHA-2 (SHA-256, SHA-384, SHA-512)</term>
-///     <description>All platforms.</description>
+///     <term>SHA-2 (SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/256)</term>
+///     <description>All platforms (SHA-224 and SHA-512/256 via pure managed implementation).</description>
 ///   </item>
 ///   <item>
 ///     <term>SHA-3 (SHA3-256, SHA3-384, SHA3-512)</term>
-///     <description>.NET 8+ only.</description>
+///     <description>All platforms (native on .NET 8+ where supported, pure managed fallback).</description>
 ///   </item>
 ///   <item>
 ///     <term>SHAKE (SHAKE128, SHAKE256)</term>
-///     <description>.NET 9+ only.</description>
+///     <description>All platforms (native on .NET 9+ where supported, pure managed fallback).</description>
 ///   </item>
 ///   <item>
-///     <term>Blake2b</term>
+///     <term>BLAKE2b, BLAKE2s, BLAKE3</term>
 ///     <description>All platforms (pure managed implementation).</description>
+///   </item>
+///   <item>
+///     <term>RIPEMD-160</term>
+///     <description>All platforms (pure managed implementation; legacy/compatibility use).</description>
 ///   </item>
 ///   <item>
 ///     <term>SHA-1, MD5</term>
 ///     <description>All platforms (legacy - not recommended for security).</description>
 ///   </item>
 /// </list>
-/// <para>
-/// Algorithms marked with <see cref="NotImplementedAttribute"/> are planned for future implementation.
-/// </para>
 /// </remarks>
 public enum HashingAlgorithm
 {
@@ -97,14 +98,13 @@ public enum HashingAlgorithm
     /// <para><b>Standard:</b> NIST FIPS 180-4</para>
     /// <para><b>Output size:</b> 224 bits (28 bytes)</para>
     /// <para><b>Block size:</b> 512 bits (64 bytes)</para>
-    /// <para><b>Platform Support:</b> All platforms (planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
     /// Truncated version of SHA-256 with different initialization values.
-    /// Provides 112-bit security level. Used when shorter hashes are needed.
+    /// Provides 112-bit collision security level. Blocked under <see cref="Security.SecurityLevel.Strict"/> policy.
     /// </para>
     /// </remarks>
     [PgpAlgorithmId(11, Rfc = "RFC 4880")]
-    [NotImplemented("SHA-224 truncated variant", Priority = 4)]
     Sha224,
 
     /// <summary>
@@ -114,13 +114,12 @@ public enum HashingAlgorithm
     /// <para><b>Standard:</b> NIST FIPS 180-4</para>
     /// <para><b>Output size:</b> 256 bits (32 bytes)</para>
     /// <para><b>Block size:</b> 1024 bits (128 bytes)</para>
-    /// <para><b>Platform Support:</b> All platforms (planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
-    /// Uses SHA-512 internally but outputs 256 bits. Faster than SHA-256 on 64-bit platforms.
-    /// Resistant to length extension attacks unlike standard SHA-256.
+    /// Uses SHA-512 internally with distinct initialization values and outputs 256 bits.
+    /// Faster than SHA-256 on 64-bit platforms and resistant to length extension attacks.
     /// </para>
     /// </remarks>
-    [NotImplemented("SHA-512/256 for performance on 64-bit", Priority = 3)]
     Sha512_256,
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -250,13 +249,13 @@ public enum HashingAlgorithm
     /// <para><b>Standard:</b> RFC 7693</para>
     /// <para><b>Output size:</b> 256 bits (32 bytes)</para>
     /// <para><b>Block size:</b> 512 bits (64 bytes)</para>
-    /// <para><b>Platform Support:</b> All platforms (pure managed implementation planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
     /// Smaller variant of Blake2 optimized for 32-bit platforms and constrained devices.
     /// Uses 32-bit word operations. Ideal for embedded systems and IoT.
+    /// Supports keyed hashing (MAC) natively.
     /// </para>
     /// </remarks>
-    [NotImplemented("Blake2s for 32-bit platforms and constrained devices", Priority = 3)]
     Blake2s256,
 
     /// <summary>
@@ -264,15 +263,13 @@ public enum HashingAlgorithm
     /// </summary>
     /// <remarks>
     /// <para><b>Standard:</b> Blake3 specification (2020)</para>
-    /// <para><b>Output size:</b> Variable (default 256 bits)</para>
-    /// <para><b>Platform Support:</b> All platforms (pure managed implementation planned).</para>
+    /// <para><b>Output size:</b> Variable XOF (default 256 bits / 32 bytes)</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
-    /// Evolution of Blake2 with parallelism and streaming support.
-    /// Significantly faster than Blake2b on modern CPUs with SIMD support.
-    /// Designed for high-performance hashing of large data.
+    /// Evolution of Blake2 using a Merkle tree construction with 1024-byte chunks.
+    /// Supports standard hashing, 32-byte keyed MAC mode, key derivation mode, and arbitrary-length XOF output.
     /// </para>
     /// </remarks>
-    [NotImplemented("Blake3 for high-performance parallel hashing", Priority = 2)]
     Blake3,
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -280,19 +277,18 @@ public enum HashingAlgorithm
     // ─────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// RIPEMD-160 (160-bit output) - Used in Bitcoin address generation.
+    /// RIPEMD-160 (160-bit output) - Used in Bitcoin address generation and OpenPGP.
     /// </summary>
     /// <remarks>
     /// <para><b>Standard:</b> ISO/IEC 10118-3</para>
     /// <para><b>Output size:</b> 160 bits (20 bytes)</para>
-    /// <para><b>Platform Support:</b> All platforms (pure managed implementation planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
-    /// Required for Bitcoin address generation (with SHA-256 as Hash160).
-    /// Also used in PGP and some other cryptocurrency protocols.
+    /// Required for Bitcoin address generation (with SHA-256 as HASH160) and legacy OpenPGP compatibility.
+    /// Blocked under <see cref="Security.SecurityLevel.Strict"/> and <see cref="Security.SecurityLevel.Compliance"/> policies.
     /// </para>
     /// </remarks>
     [PgpAlgorithmId(3, Rfc = "RFC 4880")]
-    [NotImplemented("RIPEMD-160 for Bitcoin/cryptocurrency compatibility", Priority = 3)]
     Ripemd160,
 
     // ─────────────────────────────────────────────────────────────────────────
