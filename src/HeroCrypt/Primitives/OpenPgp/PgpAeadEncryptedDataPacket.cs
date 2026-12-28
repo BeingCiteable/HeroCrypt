@@ -102,6 +102,13 @@ public readonly struct PgpAeadEncryptedDataPacket : IEquatable<PgpAeadEncryptedD
             throw new ArgumentException("AEAD algorithm cannot be None for AEAD Encrypted Data packet.", nameof(aeadAlgorithm));
         }
 
+        if (PgpSymmetricCipherHelper.IsLegacy64Bit(cipherAlgorithm))
+        {
+            throw new ArgumentException(
+                $"Legacy 64-bit cipher {cipherAlgorithm} is not valid for AEAD Encrypted Data packets.",
+                nameof(cipherAlgorithm));
+        }
+
         Version = CurrentVersion;
         CipherAlgorithm = cipherAlgorithm;
         AeadAlgorithm = aeadAlgorithm;
@@ -174,6 +181,12 @@ public readonly struct PgpAeadEncryptedDataPacket : IEquatable<PgpAeadEncryptedD
         }
 
         var cipherAlgorithm = (SymmetricCipherAlgorithm)source[1];
+        if (PgpSymmetricCipherHelper.IsLegacy64Bit(cipherAlgorithm))
+        {
+            error = $"Legacy 64-bit cipher {cipherAlgorithm} is not valid for AEAD Encrypted Data packets.";
+            return false;
+        }
+
         var aeadAlgorithm = (AeadAlgorithm)source[2];
         byte chunkSize = source[3];
 

@@ -149,6 +149,19 @@ public class PgpDataCipherPolicySecurityTests
     }
 
     [Theory]
+    [InlineData(SymmetricCipherAlgorithm.Plaintext, false)]
+    [InlineData(SymmetricCipherAlgorithm.Plaintext, true)]
+    [InlineData((SymmetricCipherAlgorithm)99, false)]
+    [InlineData((SymmetricCipherAlgorithm)99, true)]
+    public void Encrypt_UnsupportedCipherAndPolicyInEitherOrder_Rejects(SymmetricCipherAlgorithm cipher, bool policyFirst)
+    {
+        using var encryptor = PgpMessageEncryptor.Create().AddRecipient(Recipient.Value.Public);
+        if (policyFirst) encryptor.WithSecurityPolicy(SecurityPolicyOptions.Strict).WithSymmetricAlgorithm(cipher);
+        else encryptor.WithSymmetricAlgorithm(cipher).WithSecurityPolicy(SecurityPolicyOptions.Strict);
+        Assert.Throws<NotSupportedException>(() => encryptor.Encrypt(Plaintext));
+    }
+
+    [Theory]
     [InlineData(SymmetricCipherAlgorithm.Twofish, false)]
     [InlineData(SymmetricCipherAlgorithm.Twofish, true)]
     [InlineData(SymmetricCipherAlgorithm.Camellia128, false)]
@@ -157,12 +170,12 @@ public class PgpDataCipherPolicySecurityTests
     [InlineData(SymmetricCipherAlgorithm.Camellia192, true)]
     [InlineData(SymmetricCipherAlgorithm.Camellia256, false)]
     [InlineData(SymmetricCipherAlgorithm.Camellia256, true)]
-    public void Encrypt_UnsupportedCipherAndPolicyInEitherOrder_Rejects(SymmetricCipherAlgorithm cipher, bool policyFirst)
+    public void Encrypt_NonFipsCipher_RejectsUnderCompliancePolicyInEitherOrder(SymmetricCipherAlgorithm cipher, bool policyFirst)
     {
         using var encryptor = PgpMessageEncryptor.Create().AddRecipient(Recipient.Value.Public);
-        if (policyFirst) encryptor.WithSecurityPolicy(SecurityPolicyOptions.Strict).WithSymmetricAlgorithm(cipher);
-        else encryptor.WithSymmetricAlgorithm(cipher).WithSecurityPolicy(SecurityPolicyOptions.Strict);
-        Assert.Throws<NotSupportedException>(() => encryptor.Encrypt(Plaintext));
+        if (policyFirst) encryptor.WithSecurityPolicy(SecurityPolicyOptions.Compliance).WithSymmetricAlgorithm(cipher);
+        else encryptor.WithSymmetricAlgorithm(cipher).WithSecurityPolicy(SecurityPolicyOptions.Compliance);
+        Assert.Throws<SecurityPolicyException>(() => encryptor.Encrypt(Plaintext));
     }
 
     [Theory]

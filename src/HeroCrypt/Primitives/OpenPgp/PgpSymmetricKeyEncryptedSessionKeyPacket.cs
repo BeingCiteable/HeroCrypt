@@ -478,13 +478,20 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
     internal (SymmetricCipherAlgorithm Algorithm, byte[] SessionKey) DecryptSessionKeyWithAlgorithm(
         ReadOnlySpan<byte> passphrase, SymmetricCipherAlgorithm dataAlgorithm, SecurityPolicyOptions? policy = null)
     {
-        if (Version == Version6 || !EncryptedSessionKey.IsEmpty)
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+
+        if (Version == Version6)
         {
-            ValidateWrappingCipher(CipherAlgorithm);
+            ValidateV6WrappingCipher(CipherAlgorithm);
+        }
+        else if (!EncryptedSessionKey.IsEmpty)
+        {
+            ValidateV4WrappingCipher(CipherAlgorithm);
+            effectivePolicy.ValidateOpenPgpSymmetric((byte)CipherAlgorithm);
         }
 
         var s2kParams = S2KParameters.Parse(S2kSpecifier.Span);
-        var derived = s2kParams.DeriveKey(passphrase, GetKeySize(CipherAlgorithm), policy);
+        var derived = s2kParams.DeriveKey(passphrase, GetKeySize(CipherAlgorithm), effectivePolicy);
         try
         {
             if (Version == Version4)
@@ -499,7 +506,8 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
                     throw new CryptographicException("Encrypted v4 SKESK requires salted S2K.");
                 }
 
-                var plaintext = DecryptCfb(EncryptedSessionKey.Span, derived, CipherAlgorithm);
+                var plaintext = PgpSymmetricCipherHelper.DecryptCfb(
+                    EncryptedSessionKey.Span, derived, [], CipherAlgorithm, effectivePolicy);
                 try
                 {
                     if (plaintext.Length < 1)
@@ -522,7 +530,7 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
                 }
             }
 
-            var session = DecryptSessionKeyV6(derived, policy);
+            var session = DecryptSessionKeyV6(derived, effectivePolicy);
             // The container supplies the data algorithm. The public primitive returns
             // the key only; message decryption checks it against the container.
             return (dataAlgorithm, session);
@@ -572,54 +580,6 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
 #endif
     }
 
-    private static byte[] DecryptCfb(ReadOnlySpan<byte> ciphertext, byte[] key, SymmetricCipherAlgorithm algorithm)
-    {
-        // OpenPGP CFB decryption with zero IV
-        // Implemented manually to handle non-block-aligned input
-        int blockSize = GetBlockSize(algorithm);
-        var feedback = new byte[blockSize]; // Start with zero IV
-        var plaintext = new byte[ciphertext.Length];
-
-        using var aes = Aes.Create();
-        aes.Key = key;
-        // OpenPGP CFB encrypts feedback blocks into keystream; data is XORed separately.
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
-        using var encryptor = aes.CreateEncryptor();
-        var keystreamBlock = new byte[blockSize];
-
-        int offset = 0;
-        while (offset < ciphertext.Length)
-        {
-            // Encrypt the feedback to get keystream
-            encryptor.TransformBlock(feedback, 0, blockSize, keystreamBlock, 0);
-
-            // Process up to one block
-            int bytesToProcess = Math.Min(blockSize, ciphertext.Length - offset);
-            for (int i = 0; i < bytesToProcess; i++)
-            {
-                plaintext[offset + i] = (byte)(ciphertext[offset + i] ^ keystreamBlock[i]);
-            }
-
-            // Update feedback with ciphertext (for full-block CFB)
-            if (bytesToProcess == blockSize)
-            {
-                ciphertext.Slice(offset, blockSize).CopyTo(feedback);
-            }
-            else
-            {
-                // Partial block: shift feedback left and append ciphertext bytes
-                Array.Copy(feedback, bytesToProcess, feedback, 0, blockSize - bytesToProcess);
-                ciphertext.Slice(offset, bytesToProcess).CopyTo(feedback.AsSpan(blockSize - bytesToProcess));
-            }
-
-            offset += bytesToProcess;
-        }
-
-        return plaintext;
-    }
-
     /// <summary>
     /// Creates a new v4 SKESK packet for password-based encryption.
     /// </summary>
@@ -646,9 +606,12 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
             throw new ArgumentException("New SKESK packets require salted S2K.", nameof(s2kType));
         }
 
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+
         if (sessionKey != null)
         {
-            ValidateWrappingCipher(cipherAlgorithm);
+            ValidateV4WrappingCipher(cipherAlgorithm);
+            effectivePolicy.ValidateOpenPgpSymmetric((byte)cipherAlgorithm);
         }
 
         if (sessionKey != null && sessionKey.Length != GetKeySize(cipherAlgorithm))
@@ -663,7 +626,7 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
 
         // Derive the key encryption key
         int keySize = GetKeySize(cipherAlgorithm);
-        var kek = s2kParams.DeriveKey(passphrase, keySize, policy);
+        var kek = s2kParams.DeriveKey(passphrase, keySize, effectivePolicy);
 
         try
         {
@@ -683,7 +646,8 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
 
                 try
                 {
-                    encryptedSessionKey = EncryptCfb(plaintext, kek, cipherAlgorithm);
+                    encryptedSessionKey = PgpSymmetricCipherHelper.EncryptCfb(
+                        plaintext, kek, [], cipherAlgorithm, effectivePolicy);
                 }
                 finally
                 {
@@ -722,7 +686,7 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
 #if NETSTANDARD
         throw new PlatformNotSupportedException("AEAD encryption requires .NET Core 3.0 or later.");
 #else
-        ValidateWrappingCipher(cipherAlgorithm);
+        ValidateV6WrappingCipher(cipherAlgorithm);
         if (s2kType == S2KType.Simple)
         {
             throw new ArgumentException("New SKESK packets require salted S2K.", nameof(s2kType));
@@ -787,111 +751,27 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
         return s2kParams;
     }
 
-    private static void ValidateWrappingCipher(SymmetricCipherAlgorithm algorithm)
+    private static void ValidateV4WrappingCipher(SymmetricCipherAlgorithm algorithm)
     {
-        if (algorithm is not (SymmetricCipherAlgorithm.Aes128 or SymmetricCipherAlgorithm.Aes192 or SymmetricCipherAlgorithm.Aes256))
+        if (!PgpSymmetricCipherHelper.IsSupported(algorithm))
         {
-            throw new NotSupportedException("SKESK session wrapping currently supports only AES.");
+            throw new NotSupportedException($"SKESK v4 session wrapping does not support {algorithm}.");
         }
     }
 
-    private static byte[] EncryptCfb(byte[] plaintext, byte[] key, SymmetricCipherAlgorithm algorithm)
+    private static void ValidateV6WrappingCipher(SymmetricCipherAlgorithm algorithm)
     {
-        // OpenPGP CFB encryption with zero IV
-        // Implemented manually to handle non-block-aligned input
-        int blockSize = GetBlockSize(algorithm);
-        var feedback = new byte[blockSize]; // Start with zero IV
-        var ciphertext = new byte[plaintext.Length];
-
-        using var aes = Aes.Create();
-        aes.Key = key;
-        // OpenPGP CFB encrypts feedback blocks into keystream; data is XORed separately.
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
-        using var encryptor = aes.CreateEncryptor();
-        var keystreamBlock = new byte[blockSize];
-
-        int offset = 0;
-        while (offset < plaintext.Length)
+        if (algorithm is not (SymmetricCipherAlgorithm.Aes128 or SymmetricCipherAlgorithm.Aes192 or SymmetricCipherAlgorithm.Aes256))
         {
-            // Encrypt the feedback to get keystream
-            encryptor.TransformBlock(feedback, 0, blockSize, keystreamBlock, 0);
-
-            // Process up to one block
-            int bytesToProcess = Math.Min(blockSize, plaintext.Length - offset);
-            for (int i = 0; i < bytesToProcess; i++)
-            {
-                ciphertext[offset + i] = (byte)(plaintext[offset + i] ^ keystreamBlock[i]);
-            }
-
-            // Update feedback with ciphertext (for full-block CFB)
-            if (bytesToProcess == blockSize)
-            {
-                Array.Copy(ciphertext, offset, feedback, 0, blockSize);
-            }
-            else
-            {
-                // Partial block: shift feedback left and append ciphertext bytes
-                Array.Copy(feedback, bytesToProcess, feedback, 0, blockSize - bytesToProcess);
-                Array.Copy(ciphertext, offset, feedback, blockSize - bytesToProcess, bytesToProcess);
-            }
-
-            offset += bytesToProcess;
+            throw new NotSupportedException("SKESK v6 session wrapping currently supports only AES.");
         }
-
-        return ciphertext;
     }
 
     /// <summary>
     /// Gets the key size in bytes for a cipher algorithm.
     /// </summary>
     private static int GetKeySize(SymmetricCipherAlgorithm algorithm)
-    {
-#pragma warning disable CS0618 // Suppress obsolete warning for OpenPGP compatibility
-        return algorithm switch
-        {
-            SymmetricCipherAlgorithm.Idea => 16,
-            SymmetricCipherAlgorithm.TripleDes => 24,
-            SymmetricCipherAlgorithm.Cast5 => 16,
-            SymmetricCipherAlgorithm.Blowfish => 16,
-            SymmetricCipherAlgorithm.Aes128 => 16,
-            SymmetricCipherAlgorithm.Aes192 => 24,
-            SymmetricCipherAlgorithm.Aes256 => 32,
-            SymmetricCipherAlgorithm.Twofish => 32,
-            SymmetricCipherAlgorithm.Camellia128 => 16,
-            SymmetricCipherAlgorithm.Camellia192 => 24,
-            SymmetricCipherAlgorithm.Camellia256 => 32,
-            _ => throw new ArgumentException($"Unknown cipher algorithm: {algorithm}", nameof(algorithm))
-        };
-#pragma warning restore CS0618
-    }
-
-    /// <summary>
-    /// Gets the block size in bytes for a cipher algorithm.
-    /// </summary>
-    private static int GetBlockSize(SymmetricCipherAlgorithm algorithm)
-    {
-#pragma warning disable CS0618 // Suppress obsolete warning for OpenPGP compatibility
-        return algorithm switch
-        {
-            // 64-bit block size ciphers
-            SymmetricCipherAlgorithm.Idea => 8,
-            SymmetricCipherAlgorithm.TripleDes => 8,
-            SymmetricCipherAlgorithm.Cast5 => 8,
-            SymmetricCipherAlgorithm.Blowfish => 8,
-            // 128-bit block size ciphers
-            SymmetricCipherAlgorithm.Aes128 => 16,
-            SymmetricCipherAlgorithm.Aes192 => 16,
-            SymmetricCipherAlgorithm.Aes256 => 16,
-            SymmetricCipherAlgorithm.Twofish => 16,
-            SymmetricCipherAlgorithm.Camellia128 => 16,
-            SymmetricCipherAlgorithm.Camellia192 => 16,
-            SymmetricCipherAlgorithm.Camellia256 => 16,
-            _ => throw new ArgumentException($"Unknown cipher algorithm: {algorithm}", nameof(algorithm))
-        };
-#pragma warning restore CS0618
-    }
+        => PgpSymmetricCipherHelper.GetKeySize(algorithm);
 
     /// <summary>
     /// Returns a string representation of this packet.

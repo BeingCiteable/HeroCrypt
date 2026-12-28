@@ -571,6 +571,7 @@ internal static class PgpKeyEncryption
                         SymmetricCipherAlgorithm.Aes128 => 16,
                         SymmetricCipherAlgorithm.Aes192 => 24,
                         SymmetricCipherAlgorithm.Aes256 => 32,
+                        SymmetricCipherAlgorithm.Idea => 16,
                         SymmetricCipherAlgorithm.TripleDes => 24,
                         SymmetricCipherAlgorithm.Cast5 => 16,
                         SymmetricCipherAlgorithm.Blowfish => 16,
@@ -887,16 +888,10 @@ internal static class PgpKeyEncryption
             Array.Copy(plaintext, (i - 1) * 8, r[i], 0, 8);
         }
 
-        using var aes = Aes.Create();
-        aes.Key = kek;
-        // RFC 3394 key wrap encrypts one A || R[i] block per round, not a plaintext stream.
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
         byte[] block = new byte[16];
         byte[] encrypted = new byte[16];
 
-        using var encryptor = aes.CreateEncryptor();
+        using var encryptor = PgpSymmetricCipherHelper.CreateAesBlockEncryptor(kek);
 
         try
         {
@@ -910,7 +905,7 @@ internal static class PgpKeyEncryption
                     Array.Copy(r[i], 0, block, 8, 8);
 
                     // B = AES(K, A || R[i])
-                    encryptor.TransformBlock(block, 0, 16, encrypted, 0);
+                    encryptor.EncryptBlock(block, encrypted);
 
                     // A = MSB(64, B) XOR t where t = (n*j)+i
                     long t = (n * j) + i;
@@ -983,16 +978,10 @@ internal static class PgpKeyEncryption
             Array.Copy(ciphertext, i * 8, r[i], 0, 8);
         }
 
-        using var aes = Aes.Create();
-        aes.Key = kek;
-        // RFC 3394 key unwrap decrypts one A || R[i] block per round and checks the IV.
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
         byte[] block = new byte[16];
         byte[] decrypted = new byte[16];
 
-        using var decryptor = aes.CreateDecryptor();
+        using var decryptor = PgpSymmetricCipherHelper.CreateAesBlockDecryptor(kek);
 
         try
         {
@@ -1010,7 +999,7 @@ internal static class PgpKeyEncryption
                     Array.Copy(r[i], 0, block, 8, 8);
 
                     // B = AES^-1(K, (A XOR t) || R[i])
-                    decryptor.TransformBlock(block, 0, 16, decrypted, 0);
+                    decryptor.DecryptBlock(block, decrypted);
 
                     // A = MSB(64, B)
                     Array.Copy(decrypted, 0, a, 0, 8);

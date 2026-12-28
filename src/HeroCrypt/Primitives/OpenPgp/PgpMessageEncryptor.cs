@@ -224,6 +224,26 @@ public sealed class PgpMessageEncryptor : IDisposable
     public PgpMessageEncryptor WithAes256() => WithSymmetricAlgorithm(SymmetricCipherAlgorithm.Aes256);
 
     /// <summary>
+    /// Uses Twofish (256-bit key, 128-bit block) for message encryption.
+    /// </summary>
+    public PgpMessageEncryptor WithTwofish() => WithSymmetricAlgorithm(SymmetricCipherAlgorithm.Twofish);
+
+    /// <summary>
+    /// Uses Camellia-128 for message encryption.
+    /// </summary>
+    public PgpMessageEncryptor WithCamellia128() => WithSymmetricAlgorithm(SymmetricCipherAlgorithm.Camellia128);
+
+    /// <summary>
+    /// Uses Camellia-192 for message encryption.
+    /// </summary>
+    public PgpMessageEncryptor WithCamellia192() => WithSymmetricAlgorithm(SymmetricCipherAlgorithm.Camellia192);
+
+    /// <summary>
+    /// Uses Camellia-256 for message encryption.
+    /// </summary>
+    public PgpMessageEncryptor WithCamellia256() => WithSymmetricAlgorithm(SymmetricCipherAlgorithm.Camellia256);
+
+    /// <summary>
     /// Enables AEAD encryption (SEIPD v2) with the specified algorithm.
     /// </summary>
     /// <param name="algorithm">GCM, the supported AEAD mode; None selects CFB/MDC.</param>
@@ -298,9 +318,18 @@ public sealed class PgpMessageEncryptor : IDisposable
             throw new InvalidOperationException("At least one recipient or passphrase must be added before encryption.");
         }
 
-        if (symmetricAlgorithm is not (SymmetricCipherAlgorithm.Aes128 or SymmetricCipherAlgorithm.Aes192 or SymmetricCipherAlgorithm.Aes256))
-            throw new NotSupportedException("OpenPGP message encryption currently supports only AES-128, AES-192 and AES-256.");
+        if (!PgpSymmetricCipherHelper.IsSupported(symmetricAlgorithm))
+        {
+            throw new NotSupportedException($"OpenPGP message encryption does not support symmetric cipher algorithm {symmetricAlgorithm}.");
+        }
+
         securityPolicy.ValidateOpenPgpSymmetric((byte)symmetricAlgorithm);
+
+        if (aeadAlgorithm != AeadAlgorithm.None && PgpSymmetricCipherHelper.IsLegacy64Bit(symmetricAlgorithm))
+        {
+            throw new NotSupportedException(
+                $"Legacy 64-bit cipher {symmetricAlgorithm} cannot be used with AEAD (SEIPD v2). Use CFB/SEIPD v1 or a 128-bit cipher.");
+        }
 
         var atTime = DateTimeOffset.UtcNow;
         var encryptionRecipients = new List<PgpPublicKeyPacket>(recipients);
@@ -549,7 +578,8 @@ public sealed class PgpMessageEncryptor : IDisposable
         mdcHash.CopyTo(fullPlaintext.AsSpan(offset));
 
         // CFB encrypt
-        byte[] encrypted = CfbEncrypt(fullPlaintext, sessionKey, blockSize);
+        byte[] encrypted = PgpSymmetricCipherHelper.EncryptCfb(
+            fullPlaintext, sessionKey, [], symmetricAlgorithm, securityPolicy);
 
         // SEIPD v1 packet: version(1) || encrypted data
         byte[] seipdBody = new byte[1 + encrypted.Length];
@@ -557,96 +587,6 @@ public sealed class PgpMessageEncryptor : IDisposable
         encrypted.CopyTo(seipdBody.AsSpan(1));
 
         return seipdBody;
-    }
-
-    private byte[] CfbEncrypt(byte[] plaintext, byte[] key, int blockSize)
-    {
-        // OpenPGP CFB mode per RFC 4880 Section 13.9
-        // Note: The "resync" described in RFC 4880 is confusingly written. In practice:
-        // 1. Encrypt the blockSize+2 byte prefix using standard CFB
-        // 2. After the quick check, continue CFB using the REMAINING FRE bytes
-        // 3. This means we don't reset FRE, we continue from where we left off
-        //
-        // This matches the decryption approach and is compatible with BouncyCastle.
-
-        using var aes = Aes.Create();
-        aes.Key = key;
-        aes.Mode = CipherMode.ECB; // We implement CFB manually for OpenPGP variant
-        aes.Padding = PaddingMode.None;
-
-        byte[] ciphertext = new byte[plaintext.Length];
-        byte[] fr = new byte[blockSize]; // Feedback register (starts as zeros - this is the IV)
-        byte[] fre = new byte[blockSize]; // Encrypted feedback register
-
-        using var encryptor = aes.CreateEncryptor();
-
-        try
-        {
-            // Phase 1: Encrypt the first blockSize bytes
-            encryptor.TransformBlock(fr, 0, blockSize, fre, 0);
-            for (int i = 0; i < blockSize; i++)
-            {
-                ciphertext[i] = (byte)(plaintext[i] ^ fre[i]);
-            }
-
-            // Update FR to first ciphertext block
-            Array.Copy(ciphertext, 0, fr, 0, blockSize);
-
-            // Encrypt FR for the quick check and continuation
-            encryptor.TransformBlock(fr, 0, blockSize, fre, 0);
-
-            // Encrypt quick check bytes (positions blockSize and blockSize+1)
-            ciphertext[blockSize] = (byte)(plaintext[blockSize] ^ fre[0]);
-            ciphertext[blockSize + 1] = (byte)(plaintext[blockSize + 1] ^ fre[1]);
-
-            // Phase 2: Continue with remaining FRE bytes (no resync reset)
-            // We have fre[2..blockSize-1] still unused, use them for the first blockSize-2 bytes after prefix
-            int prefixLen = blockSize + 2;
-            int freOffset = 2; // We've used fre[0] and fre[1] for quick check
-            int pos = prefixLen;
-
-            // Use remaining FRE bytes for positions prefixLen to prefixLen+(blockSize-2)-1
-            while (freOffset < blockSize && pos < plaintext.Length)
-            {
-                ciphertext[pos] = (byte)(plaintext[pos] ^ fre[freOffset]);
-                freOffset++;
-                pos++;
-            }
-
-            // Update FR for continuation
-            // After using all of FRE, FR should be the ciphertext that aligned with FRE
-            // FRE was computed from ciphertext[0:blockSize], and was XORed with ciphertext[blockSize:2*blockSize]
-            // So FR = ciphertext[blockSize:2*blockSize]
-            Array.Copy(ciphertext, blockSize, fr, 0, blockSize);
-
-            // Phase 3: Continue with standard CFB for the rest
-            while (pos < plaintext.Length)
-            {
-                encryptor.TransformBlock(fr, 0, blockSize, fre, 0);
-
-                int bytesToProcess = Math.Min(blockSize, plaintext.Length - pos);
-                for (int i = 0; i < bytesToProcess; i++)
-                {
-                    ciphertext[pos + i] = (byte)(plaintext[pos + i] ^ fre[i]);
-                }
-
-                // Update FR with the ciphertext block we just produced
-                Array.Copy(ciphertext, pos, fr, 0, bytesToProcess);
-                if (bytesToProcess < blockSize)
-                {
-                    Array.Clear(fr, bytesToProcess, blockSize - bytesToProcess);
-                }
-
-                pos += bytesToProcess;
-            }
-
-            return ciphertext;
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(fr);
-            SecureMemoryOperations.SecureClear(fre);
-        }
     }
 
     private byte[] EncryptSeipdV2(byte[] plaintext, byte[] sessionKey)
@@ -661,26 +601,7 @@ public sealed class PgpMessageEncryptor : IDisposable
     }
 
     private static int GetBlockSize(SymmetricCipherAlgorithm algorithm)
-    {
-        // Suppress obsolete warnings - OpenPGP requires legacy algorithm support for interoperability
-#pragma warning disable CS0618
-        return algorithm switch
-        {
-            SymmetricCipherAlgorithm.Aes128 or
-            SymmetricCipherAlgorithm.Aes192 or
-            SymmetricCipherAlgorithm.Aes256 => 16,
-            SymmetricCipherAlgorithm.TripleDes or
-            SymmetricCipherAlgorithm.Cast5 or
-            SymmetricCipherAlgorithm.Blowfish or
-            SymmetricCipherAlgorithm.Idea => 8,
-            SymmetricCipherAlgorithm.Twofish or
-            SymmetricCipherAlgorithm.Camellia128 or
-            SymmetricCipherAlgorithm.Camellia192 or
-            SymmetricCipherAlgorithm.Camellia256 => 16,
-            _ => throw new ArgumentException($"Unknown symmetric algorithm: {algorithm}", nameof(algorithm))
-        };
-#pragma warning restore CS0618
-    }
+        => PgpSymmetricCipherHelper.GetBlockSize(algorithm);
 
 
 
