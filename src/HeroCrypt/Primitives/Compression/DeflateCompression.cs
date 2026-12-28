@@ -17,6 +17,12 @@ public static class DeflateCompression
         ReadOnlySpan<byte> data,
         CompressionLevel compressionLevel = CompressionLevel.Optimal)
     {
+        if (data.IsEmpty)
+        {
+            // Canonical RFC 1951 empty final fixed-Huffman DEFLATE block (BFINAL=1, BTYPE=01, EOB=0000000).
+            return [0x03, 0x00];
+        }
+
         var effectiveLevel = CompressionCore.NormalizeDeflateLevel(compressionLevel);
         using var output = new MemoryStream();
         using (var deflate = new DeflateStream(output, effectiveLevel, leaveOpen: true))

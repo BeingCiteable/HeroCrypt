@@ -82,6 +82,7 @@ public class WaveCCompressionTests
         foreach (var level in new[] { CompressionLevel.Fastest, CompressionLevel.Optimal, CompressionLevel.SmallestSize, CompressionLevel.NoCompression })
         {
             var compressed = DeflateCompression.Compress(payload, level);
+            Assert.NotEmpty(compressed);
             var decompressed = DeflateCompression.Decompress(compressed, Math.Max(1, payload.Length));
             CryptoAssertions.AssertBytesEqual(payload, decompressed);
 

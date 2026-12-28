@@ -26,6 +26,11 @@ public static class ZlibCompression
         ReadOnlySpan<byte> data,
         CompressionLevel compressionLevel = CompressionLevel.Optimal)
     {
+        if (data.IsEmpty)
+        {
+            return CreateEmptyZlibStream(compressionLevel);
+        }
+
 #if NET8_0_OR_GREATER
         using var output = new MemoryStream();
         using (var zlib = new ZLibStream(output, compressionLevel, leaveOpen: true))
@@ -99,24 +104,15 @@ public static class ZlibCompression
 
     internal static byte[] CompressManaged(ReadOnlySpan<byte> data, CompressionLevel compressionLevel)
     {
-        using var output = new MemoryStream();
-
-        byte flg = (int)compressionLevel switch
+        if (data.IsEmpty)
         {
-            (int)CompressionLevel.NoCompression => 0x01,
-            (int)CompressionLevel.Fastest => 0x01,
-            3 => 0xDA, // CompressionLevel.SmallestSize
-            _ => 0x9C, // CompressionLevel.Optimal
-        };
-
-        int check = (DefaultCmf * 256 + flg) % 31;
-        if (check != 0)
-        {
-            flg = (byte)(flg + (31 - check));
+            return CreateEmptyZlibStream(compressionLevel);
         }
 
+        using var output = new MemoryStream();
+
         output.WriteByte(DefaultCmf);
-        output.WriteByte(flg);
+        output.WriteByte(GetHeaderFlag(compressionLevel));
 
         var effectiveLevel = CompressionCore.NormalizeDeflateLevel(compressionLevel);
         using (var deflate = new DeflateStream(output, effectiveLevel, leaveOpen: true))
@@ -136,6 +132,31 @@ public static class ZlibCompression
         output.WriteByte((byte)adler);
 
         return output.ToArray();
+    }
+
+    private static byte[] CreateEmptyZlibStream(CompressionLevel compressionLevel)
+    {
+        // Canonical RFC 1950 empty ZLIB stream: 2-byte header + 2-byte empty DEFLATE block + 4-byte Adler-32 (1).
+        return [DefaultCmf, GetHeaderFlag(compressionLevel), 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
+    }
+
+    private static byte GetHeaderFlag(CompressionLevel compressionLevel)
+    {
+        byte flg = (int)compressionLevel switch
+        {
+            (int)CompressionLevel.NoCompression => 0x01,
+            (int)CompressionLevel.Fastest => 0x01,
+            3 => 0xDA, // CompressionLevel.SmallestSize
+            _ => 0x9C, // CompressionLevel.Optimal
+        };
+
+        int check = (DefaultCmf * 256 + flg) % 31;
+        if (check != 0)
+        {
+            flg = (byte)(flg + (31 - check));
+        }
+
+        return flg;
     }
 
     internal static byte[] DecompressManaged(ReadOnlySpan<byte> compressedData, int maxDecompressedSize)
