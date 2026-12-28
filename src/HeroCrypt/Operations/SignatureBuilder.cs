@@ -3,12 +3,14 @@ using HeroCrypt.Operations.Internal;
 using HeroCrypt.Primitives.AesCmac;
 using HeroCrypt.Primitives.Ecdsa;
 using HeroCrypt.Primitives.Ed25519;
+using HeroCrypt.Primitives.Ed448;
 using HeroCrypt.Primitives.Poly1305;
 using HeroCrypt.Primitives.Rsa;
 using HeroCrypt.Primitives.Secp256k1;
 using HeroCrypt.Security;
 #if NET10_0_OR_GREATER
 using HeroCrypt.Primitives.MLDsa;
+using HeroCrypt.Primitives.SlhDsa;
 #endif
 
 namespace HeroCrypt.Operations;
@@ -127,6 +129,8 @@ public sealed class SignatureBuilder : IDisposable
     public SignatureBuilder WithHmacSha384() => WithAlgorithm(SignatureAlgorithm.HmacSha384);
     /// <summary>Use HMAC-SHA512 for signing.</summary>
     public SignatureBuilder WithHmacSha512() => WithAlgorithm(SignatureAlgorithm.HmacSha512);
+    /// <summary>Use HMAC-SHA1 for signing (legacy compatibility only; blocked under Standard/Strict/Compliance policies).</summary>
+    public SignatureBuilder WithHmacSha1() => WithAlgorithm(SignatureAlgorithm.HmacSha1);
 
     // AES-CMAC (Symmetric MAC)
     /// <summary>Use AES-CMAC with 128-bit key.</summary>
@@ -171,6 +175,8 @@ public sealed class SignatureBuilder : IDisposable
     // EdDSA
     /// <summary>Use Ed25519 for signing (default, recommended).</summary>
     public SignatureBuilder WithEd25519() => WithAlgorithm(SignatureAlgorithm.Ed25519);
+    /// <summary>Use Ed448 for signing (224-bit security, RFC 8032).</summary>
+    public SignatureBuilder WithEd448() => WithAlgorithm(SignatureAlgorithm.Ed448);
 
 #if NET10_0_OR_GREATER
     // ML-DSA Post-Quantum Signatures
@@ -180,6 +186,20 @@ public sealed class SignatureBuilder : IDisposable
     public SignatureBuilder WithMLDsa65() => WithAlgorithm(SignatureAlgorithm.MLDsa65);
     /// <summary>Use ML-DSA-87 post-quantum signature (256-bit security).</summary>
     public SignatureBuilder WithMLDsa87() => WithAlgorithm(SignatureAlgorithm.MLDsa87);
+
+    // SLH-DSA Post-Quantum Signatures
+    /// <summary>Use SLH-DSA-SHA2-128f post-quantum signature (fast, 128-bit security).</summary>
+    public SignatureBuilder WithSlhDsaSha2_128f() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_128f);
+    /// <summary>Use SLH-DSA-SHA2-128s post-quantum signature (small, 128-bit security).</summary>
+    public SignatureBuilder WithSlhDsaSha2_128s() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_128s);
+    /// <summary>Use SLH-DSA-SHA2-192f post-quantum signature (fast, 192-bit security).</summary>
+    public SignatureBuilder WithSlhDsaSha2_192f() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_192f);
+    /// <summary>Use SLH-DSA-SHA2-192s post-quantum signature (small, 192-bit security).</summary>
+    public SignatureBuilder WithSlhDsaSha2_192s() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_192s);
+    /// <summary>Use SLH-DSA-SHA2-256f post-quantum signature (fast, 256-bit security).</summary>
+    public SignatureBuilder WithSlhDsaSha2_256f() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_256f);
+    /// <summary>Use SLH-DSA-SHA2-256s post-quantum signature (small, 256-bit security).</summary>
+    public SignatureBuilder WithSlhDsaSha2_256s() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_256s);
 #endif
 
     /// <summary>
@@ -445,6 +465,7 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.HmacSha256 => SignHmac(data, key, HashAlgorithmName.SHA256),
             SignatureAlgorithm.HmacSha384 => SignHmac(data, key, HashAlgorithmName.SHA384),
             SignatureAlgorithm.HmacSha512 => SignHmac(data, key, HashAlgorithmName.SHA512),
+            SignatureAlgorithm.HmacSha1 => SignHmac(data, key, HashAlgorithmName.SHA1),
             // AES-CMAC
             SignatureAlgorithm.AesCmac128 => SignAesCmac(data, key, 16),
             SignatureAlgorithm.AesCmac192 => SignAesCmac(data, key, 24),
@@ -467,11 +488,19 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.Secp256k1 => SignSecp256k1(data, key, policy),
             // EdDSA
             SignatureAlgorithm.Ed25519 => SignEd25519(data, key, policy),
+            SignatureAlgorithm.Ed448 => SignEd448(data, key, policy),
 #if NET10_0_OR_GREATER
             // ML-DSA
             SignatureAlgorithm.MLDsa44 => SignMLDsa(data, key, 44),
             SignatureAlgorithm.MLDsa65 => SignMLDsa(data, key, 65),
             SignatureAlgorithm.MLDsa87 => SignMLDsa(data, key, 87),
+            // SLH-DSA
+            SignatureAlgorithm.SlhDsaSha2_128f => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa128f, policy),
+            SignatureAlgorithm.SlhDsaSha2_128s => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa128s, policy),
+            SignatureAlgorithm.SlhDsaSha2_192f => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa192f, policy),
+            SignatureAlgorithm.SlhDsaSha2_192s => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa192s, policy),
+            SignatureAlgorithm.SlhDsaSha2_256f => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa256f, policy),
+            SignatureAlgorithm.SlhDsaSha2_256s => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa256s, policy),
 #endif
             _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
         };
@@ -486,6 +515,7 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.HmacSha256 => VerifyHmac(data, signature, key, HashAlgorithmName.SHA256),
             SignatureAlgorithm.HmacSha384 => VerifyHmac(data, signature, key, HashAlgorithmName.SHA384),
             SignatureAlgorithm.HmacSha512 => VerifyHmac(data, signature, key, HashAlgorithmName.SHA512),
+            SignatureAlgorithm.HmacSha1 => VerifyHmac(data, signature, key, HashAlgorithmName.SHA1),
             // AES-CMAC
             SignatureAlgorithm.AesCmac128 => VerifyAesCmac(data, signature, key, 16),
             SignatureAlgorithm.AesCmac192 => VerifyAesCmac(data, signature, key, 24),
@@ -508,11 +538,19 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.Secp256k1 => VerifySecp256k1(data, signature, key, policy),
             // EdDSA
             SignatureAlgorithm.Ed25519 => VerifyEd25519(data, signature, key, policy),
+            SignatureAlgorithm.Ed448 => VerifyEd448(data, signature, key, policy),
 #if NET10_0_OR_GREATER
             // ML-DSA
             SignatureAlgorithm.MLDsa44 => VerifyMLDsa(data, signature, key, 44),
             SignatureAlgorithm.MLDsa65 => VerifyMLDsa(data, signature, key, 65),
             SignatureAlgorithm.MLDsa87 => VerifyMLDsa(data, signature, key, 87),
+            // SLH-DSA
+            SignatureAlgorithm.SlhDsaSha2_128f => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa128f, policy),
+            SignatureAlgorithm.SlhDsaSha2_128s => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa128s, policy),
+            SignatureAlgorithm.SlhDsaSha2_192f => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa192f, policy),
+            SignatureAlgorithm.SlhDsaSha2_192s => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa192s, policy),
+            SignatureAlgorithm.SlhDsaSha2_256f => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa256f, policy),
+            SignatureAlgorithm.SlhDsaSha2_256s => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa256s, policy),
 #endif
             _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
         };
@@ -521,20 +559,30 @@ public sealed class SignatureBuilder : IDisposable
     // HMAC
     private static byte[] SignHmac(byte[] data, byte[] key, HashAlgorithmName hashAlgorithm)
     {
+#pragma warning disable CA5350 // HMACSHA1 is gated behind SecurityPolicyOptions (blocked in Standard/Strict/Compliance)
         using HMAC hmac = hashAlgorithm.Name switch
         {
+            "SHA1" => new HMACSHA1(key),
             "SHA256" => new HMACSHA256(key),
             "SHA384" => new HMACSHA384(key),
             "SHA512" => new HMACSHA512(key),
             _ => throw new NotSupportedException($"Hash algorithm {hashAlgorithm.Name} is not supported for HMAC")
         };
+#pragma warning restore CA5350
         return hmac.ComputeHash(data);
     }
 
     private static bool VerifyHmac(byte[] data, byte[] signature, byte[] key, HashAlgorithmName hashAlgorithm)
     {
         var computed = SignHmac(data, key, hashAlgorithm);
-        return CryptographicOperations.FixedTimeEquals(computed, signature);
+        try
+        {
+            return SecureMemoryOperations.ConstantTimeEquals(computed, signature);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(computed);
+        }
     }
 
     // AES-CMAC
@@ -610,6 +658,23 @@ public sealed class SignatureBuilder : IDisposable
         catch (CryptographicException) { return false; }
     }
 
+    // Ed448
+    private static byte[] SignEd448(byte[] data, byte[] privateKey, SecurityPolicyOptions policy)
+    {
+        var core = new Ed448Core(policy);
+        return core.Sign(data, privateKey);
+    }
+
+    private static bool VerifyEd448(byte[] data, byte[] signature, byte[] publicKey, SecurityPolicyOptions policy)
+    {
+        try
+        {
+            var core = new Ed448Core(policy);
+            return core.Verify(data, signature, publicKey);
+        }
+        catch (CryptographicException) { return false; }
+    }
+
     // Secp256k1
     private static byte[] SignSecp256k1(byte[] data, byte[] privateKey, SecurityPolicyOptions policy)
     {
@@ -669,6 +734,42 @@ public sealed class SignatureBuilder : IDisposable
                 87 => core.Verify(pem, data, signature),
                 _ => throw new ArgumentException($"Unsupported ML-DSA parameter set: {parameterSet}")
             };
+        }
+        catch (CryptographicException) { return false; }
+    }
+
+    // SLH-DSA
+    private static byte[] SignSlhDsa(byte[] data, byte[] privateKey, SlhDsaCore.SecurityLevel level, SecurityPolicyOptions policy)
+    {
+        var core = new SlhDsaCore(policy);
+        var algorithm = SlhDsaCore.ToSlhDsaAlgorithm(level);
+        using var keyPair = privateKey.Length == algorithm.PrivateKeySizeInBytes
+            ? core.ImportRawPrivateKey(level, privateKey)
+            : privateKey.Length > 0 && privateKey[0] == 0x30
+                ? core.ImportPrivateKeyFromDer(privateKey, level)
+                : core.ImportPrivateKey(System.Text.Encoding.UTF8.GetString(privateKey), level);
+        return keyPair.Sign(data);
+    }
+
+    private static bool VerifySlhDsa(byte[] data, byte[] signature, byte[] publicKey, SlhDsaCore.SecurityLevel level, SecurityPolicyOptions policy)
+    {
+        try
+        {
+            var core = new SlhDsaCore(policy);
+            var algorithm = SlhDsaCore.ToSlhDsaAlgorithm(level);
+            if (publicKey.Length == algorithm.PublicKeySizeInBytes)
+            {
+                return core.VerifyRaw(level, publicKey, data, signature);
+            }
+
+            if (publicKey.Length > 0 && publicKey[0] == 0x30)
+            {
+                using var key = core.ImportPublicKeyFromDer(publicKey, level);
+                return key.VerifyData(data, signature);
+            }
+
+            var pem = System.Text.Encoding.UTF8.GetString(publicKey);
+            return core.Verify(pem, data, signature, level);
         }
         catch (CryptographicException) { return false; }
     }

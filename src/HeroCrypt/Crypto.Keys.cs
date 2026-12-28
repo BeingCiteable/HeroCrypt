@@ -46,6 +46,14 @@ public static partial class Crypto
         => CryptoKeyGenerator.GenerateEd25519KeyPair();
 
     /// <summary>
+    /// Generates an RFC 8032 Ed448 key pair.
+    /// </summary>
+    /// <returns>A tuple containing the 57-byte private key seed and the 57-byte public key.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static (byte[] PrivateKeySeed, byte[] PublicKey) GenerateEd448KeyPair()
+        => CryptoKeyGenerator.GenerateEd448KeyPair();
+
+    /// <summary>
     /// Generates a new binary ML-DSA key pair returning PKCS#8 DER, SPKI DER, raw public key, and 32-byte private seed.
     /// </summary>
     /// <param name="level">The FIPS 204 parameter set (default: <see cref="MLDsaSecurityLevel.MLDsa65"/>).</param>
