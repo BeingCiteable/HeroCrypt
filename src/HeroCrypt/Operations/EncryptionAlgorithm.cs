@@ -317,13 +317,12 @@ public enum EncryptionAlgorithm
     /// <para><b>Curve:</b> NIST P-256 (secp256r1)</para>
     /// <para><b>KDF:</b> HKDF-SHA256</para>
     /// <para><b>AEAD:</b> AES-256-GCM</para>
-    /// <para><b>Platform Support:</b> All platforms (ECDiffieHellman via platform).</para>
+    /// <para><b>Platform Support:</b> .NET 8+ (ECDiffieHellman + AES-GCM). Not supported on .NET Standard 2.0/2.1.</para>
     /// <para>
-    /// Standard elliptic curve encryption using NIST curves.
+    /// Standard elliptic curve encryption using NIST curves with strict uncompressed SEC1 on-curve point validation.
     /// Widely supported in enterprise and government applications.
     /// </para>
     /// </remarks>
-    [NotImplemented("NIST curve ECIES for enterprise/government use", Priority = 3)]
     EciesP256,
 
     /// <summary>
@@ -334,13 +333,12 @@ public enum EncryptionAlgorithm
     /// <para><b>Curve:</b> NIST P-384 (secp384r1)</para>
     /// <para><b>KDF:</b> HKDF-SHA384</para>
     /// <para><b>AEAD:</b> AES-256-GCM</para>
-    /// <para><b>Platform Support:</b> All platforms (ECDiffieHellman via platform).</para>
+    /// <para><b>Platform Support:</b> .NET 8+ (ECDiffieHellman + AES-GCM). Not supported on .NET Standard 2.0/2.1.</para>
     /// <para>
-    /// Higher security variant for sensitive applications.
+    /// Higher security variant for sensitive applications with strict uncompressed SEC1 on-curve point validation.
     /// Required by some government standards (e.g., NSA Suite B).
     /// </para>
     /// </remarks>
-    [NotImplemented("P-384 ECIES for higher security requirements", Priority = 4)]
     EciesP384,
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -353,15 +351,14 @@ public enum EncryptionAlgorithm
     /// <remarks>
     /// <para><b>Standard:</b> RFC 9180</para>
     /// <para><b>KEM:</b> DHKEM(X25519, HKDF-SHA256)</para>
+    /// <para><b>KDF:</b> HKDF-SHA256</para>
     /// <para><b>AEAD:</b> ChaCha20-Poly1305</para>
-    /// <para><b>Platform Support:</b> All platforms (pure managed implementation planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation across .NET Standard 2.0/2.1 and .NET 8+).</para>
     /// <para>
-    /// Modern RFC-standardized hybrid public key encryption.
-    /// Supports single-shot encryption, authenticated modes, and secret export.
+    /// Modern RFC-standardized hybrid public key encryption (Base mode, single-shot and stateful contexts, secret export).
     /// Used in TLS Encrypted Client Hello (ECH) and MLS protocol.
     /// </para>
     /// </remarks>
-    [NotImplemented("RFC 9180 HPKE - modern standard for hybrid encryption", Priority = 1)]
     HpkeX25519ChaCha20Poly1305,
 
     /// <summary>
@@ -370,13 +367,13 @@ public enum EncryptionAlgorithm
     /// <remarks>
     /// <para><b>Standard:</b> RFC 9180</para>
     /// <para><b>KEM:</b> DHKEM(X25519, HKDF-SHA256)</para>
+    /// <para><b>KDF:</b> HKDF-SHA256</para>
     /// <para><b>AEAD:</b> AES-128-GCM</para>
-    /// <para><b>Platform Support:</b> All platforms.</para>
+    /// <para><b>Platform Support:</b> .NET 8+ (BCL AES-GCM). Throws <see cref="PlatformNotSupportedException"/> on .NET Standard 2.0/2.1.</para>
     /// <para>
-    /// HPKE variant with AES-GCM for hardware acceleration scenarios.
+    /// HPKE variant with AES-128-GCM for hardware acceleration scenarios.
     /// </para>
     /// </remarks>
-    [NotImplemented("HPKE with AES-128-GCM", Priority = 3)]
     HpkeX25519AesGcm128,
 
     /// <summary>
@@ -385,13 +382,13 @@ public enum EncryptionAlgorithm
     /// <remarks>
     /// <para><b>Standard:</b> RFC 9180</para>
     /// <para><b>KEM:</b> DHKEM(X25519, HKDF-SHA256)</para>
+    /// <para><b>KDF:</b> HKDF-SHA256</para>
     /// <para><b>AEAD:</b> AES-256-GCM</para>
-    /// <para><b>Platform Support:</b> All platforms.</para>
+    /// <para><b>Platform Support:</b> .NET 8+ (BCL AES-GCM). Throws <see cref="PlatformNotSupportedException"/> on .NET Standard 2.0/2.1.</para>
     /// <para>
     /// HPKE variant with AES-256-GCM for maximum symmetric security.
     /// </para>
     /// </remarks>
-    [NotImplemented("HPKE with AES-256-GCM", Priority = 3)]
     HpkeX25519AesGcm256,
 
     /// <summary>
@@ -400,13 +397,13 @@ public enum EncryptionAlgorithm
     /// <remarks>
     /// <para><b>Standard:</b> RFC 9180</para>
     /// <para><b>KEM:</b> DHKEM(P-256, HKDF-SHA256)</para>
+    /// <para><b>KDF:</b> HKDF-SHA256</para>
     /// <para><b>AEAD:</b> AES-128-GCM</para>
-    /// <para><b>Platform Support:</b> All platforms.</para>
+    /// <para><b>Platform Support:</b> .NET 8+ (ECDiffieHellman + AES-GCM). Throws <see cref="PlatformNotSupportedException"/> on .NET Standard 2.0/2.1.</para>
     /// <para>
     /// HPKE with NIST P-256 curve for enterprise/government compliance.
     /// </para>
     /// </remarks>
-    [NotImplemented("HPKE with NIST P-256 for compliance", Priority = 4)]
     HpkeP256AesGcm128,
 
     // ─────────────────────────────────────────────────────────────────────────

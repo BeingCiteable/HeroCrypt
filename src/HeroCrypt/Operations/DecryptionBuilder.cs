@@ -9,7 +9,9 @@ using HeroCrypt.Primitives.AesSiv;
 using HeroCrypt.Primitives.Ascon;
 using HeroCrypt.Primitives.ChaCha20Poly1305;
 using HeroCrypt.Primitives.Curve25519;
+using HeroCrypt.Primitives.Ecies;
 using HeroCrypt.Primitives.Hkdf;
+using HeroCrypt.Primitives.Hpke;
 using HeroCrypt.Primitives.XChaCha20Poly1305;
 using HeroCrypt.Security;
 #if NET10_0_OR_GREATER
@@ -202,6 +204,36 @@ public sealed class DecryptionBuilder : IDisposable
     /// Use RSA-OAEP with SHA-256 for decryption.
     /// </summary>
     public DecryptionBuilder WithRsaOaep() => WithAlgorithm(EncryptionAlgorithm.RsaOaepSha256);
+
+    /// <summary>
+    /// Use ECIES with NIST P-256, HKDF-SHA256, and AES-256-GCM for hybrid decryption.
+    /// </summary>
+    public DecryptionBuilder WithEciesP256() => WithAlgorithm(EncryptionAlgorithm.EciesP256);
+
+    /// <summary>
+    /// Use ECIES with NIST P-384, HKDF-SHA384, and AES-256-GCM for hybrid decryption.
+    /// </summary>
+    public DecryptionBuilder WithEciesP384() => WithAlgorithm(EncryptionAlgorithm.EciesP384);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(X25519, HKDF-SHA256) and ChaCha20-Poly1305 for hybrid decryption.
+    /// </summary>
+    public DecryptionBuilder WithHpkeX25519ChaCha20Poly1305() => WithAlgorithm(EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(X25519, HKDF-SHA256) and AES-128-GCM for hybrid decryption.
+    /// </summary>
+    public DecryptionBuilder WithHpkeX25519AesGcm128() => WithAlgorithm(EncryptionAlgorithm.HpkeX25519AesGcm128);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(X25519, HKDF-SHA256) and AES-256-GCM for hybrid decryption.
+    /// </summary>
+    public DecryptionBuilder WithHpkeX25519AesGcm256() => WithAlgorithm(EncryptionAlgorithm.HpkeX25519AesGcm256);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(P-256, HKDF-SHA256) and AES-128-GCM for hybrid decryption.
+    /// </summary>
+    public DecryptionBuilder WithHpkeP256AesGcm128() => WithAlgorithm(EncryptionAlgorithm.HpkeP256AesGcm128);
 
     /// <summary>
     /// Sets custom security policy options for this decryption operation using a configuration function.
@@ -719,15 +751,19 @@ public sealed class DecryptionBuilder : IDisposable
 
         InputValidator.ValidateByteArray(key, nameof(key));
 
-        var isRsaAlgorithm = algorithm is EncryptionAlgorithm.RsaOaepSha256
+        var isNoExternalNonceAlgorithm = algorithm is EncryptionAlgorithm.RsaOaepSha256
             or EncryptionAlgorithm.RsaOaepSha384
             or EncryptionAlgorithm.RsaOaepSha512
-            or EncryptionAlgorithm.RsaPkcs1v15;
+            or EncryptionAlgorithm.RsaPkcs1v15
+            or EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305
+            or EncryptionAlgorithm.HpkeX25519AesGcm128
+            or EncryptionAlgorithm.HpkeX25519AesGcm256
+            or EncryptionAlgorithm.HpkeP256AesGcm128;
 
         ReadOnlySpan<byte> nonceSpan;
         if (hasExplicitNonce)
         {
-            if (algorithm != EncryptionAlgorithm.AesSiv && !isRsaAlgorithm && explicitNonce.IsEmpty)
+            if (algorithm != EncryptionAlgorithm.AesSiv && !isNoExternalNonceAlgorithm && explicitNonce.IsEmpty)
                 throw new ArgumentException("Nonce cannot be empty.", nameof(explicitNonce));
             nonceSpan = explicitNonce;
         }
@@ -739,7 +775,7 @@ public sealed class DecryptionBuilder : IDisposable
             }
             nonceSpan = nonce ?? [];
         }
-        else if (!isRsaAlgorithm)
+        else if (!isNoExternalNonceAlgorithm)
         {
             if (nonce == null)
                 throw new InvalidOperationException("Nonce must be set using WithNonce()");
@@ -778,12 +814,12 @@ public sealed class DecryptionBuilder : IDisposable
             EncryptionAlgorithm.AesGcmSiv => DecryptAesGcmSiv(ciphertext, key, nonceSpan, aad),
             EncryptionAlgorithm.Ascon128 => DecryptAscon(ciphertext, key, nonceSpan, aad, AsconVariant.Ascon128),
             EncryptionAlgorithm.Ascon128a => DecryptAscon(ciphertext, key, nonceSpan, aad, AsconVariant.Ascon128a),
-            EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
-            EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.EciesP256 => DecryptEcies(ciphertext, key, nonceSpan, aad, encapsulatedKey, EciesCurve.P256),
+            EncryptionAlgorithm.EciesP384 => DecryptEcies(ciphertext, key, nonceSpan, aad, encapsulatedKey, EciesCurve.P384),
+            EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => DecryptHpke(ciphertext, key, aad, encapsulatedKey, HpkeCipherSuite.X25519HkdfSha256ChaCha20Poly1305),
+            EncryptionAlgorithm.HpkeX25519AesGcm128 => DecryptHpke(ciphertext, key, aad, encapsulatedKey, HpkeCipherSuite.X25519HkdfSha256Aes128Gcm),
+            EncryptionAlgorithm.HpkeX25519AesGcm256 => DecryptHpke(ciphertext, key, aad, encapsulatedKey, HpkeCipherSuite.X25519HkdfSha256Aes256Gcm),
+            EncryptionAlgorithm.HpkeP256AesGcm128 => DecryptHpke(ciphertext, key, aad, encapsulatedKey, HpkeCipherSuite.P256HkdfSha256Aes128Gcm),
             EncryptionAlgorithm.AesCbcHmacSha256 => DecryptAesCbcHmacSha256(ciphertext, key, nonceSpan, aad),
 #if NET10_0_OR_GREATER
             EncryptionAlgorithm.MLKem768AesGcm => DecryptMLKemAesGcm(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem768),
@@ -998,6 +1034,35 @@ public sealed class DecryptionBuilder : IDisposable
     {
         var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
         return new AesCbcHmacCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
+    }
+
+    private byte[] DecryptHpke(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> recipientPrivateKey, ReadOnlySpan<byte> aad, byte[]? encapsulatedKey, HpkeCipherSuite suite)
+    {
+        if (encapsulatedKey == null)
+            throw new InvalidOperationException("Encapsulated key must be set using WithEncapsulatedKey() or FromEncryptionResult()");
+
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        return new HpkeCore(effectivePolicy).OpenBase(
+            suite,
+            encapsulatedKey,
+            recipientPrivateKey,
+            ciphertext,
+            associatedData: aad);
+    }
+
+    private byte[] DecryptEcies(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> recipientPrivateKey, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad, byte[]? ephemeralPublicKey, EciesCurve curve)
+    {
+        if (ephemeralPublicKey == null)
+            throw new InvalidOperationException("Encapsulated key must be set using WithEncapsulatedKey() or FromEncryptionResult()");
+
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        return new EciesCore(effectivePolicy).Decrypt(
+            ciphertext,
+            ephemeralPublicKey,
+            nonce,
+            recipientPrivateKey,
+            curve,
+            associatedData: aad);
     }
 
 #if NETSTANDARD

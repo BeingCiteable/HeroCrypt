@@ -9,7 +9,9 @@ using HeroCrypt.Primitives.AesSiv;
 using HeroCrypt.Primitives.Ascon;
 using HeroCrypt.Primitives.ChaCha20Poly1305;
 using HeroCrypt.Primitives.Curve25519;
+using HeroCrypt.Primitives.Ecies;
 using HeroCrypt.Primitives.Hkdf;
+using HeroCrypt.Primitives.Hpke;
 using HeroCrypt.Primitives.XChaCha20Poly1305;
 using HeroCrypt.Security;
 #if NET10_0_OR_GREATER
@@ -216,6 +218,36 @@ public sealed class EncryptionBuilder : IDisposable
     /// Use RSA-OAEP with SHA-256 for encryption.
     /// </summary>
     public EncryptionBuilder WithRsaOaep() => WithAlgorithm(EncryptionAlgorithm.RsaOaepSha256);
+
+    /// <summary>
+    /// Use ECIES with NIST P-256, HKDF-SHA256, and AES-256-GCM for hybrid encryption.
+    /// </summary>
+    public EncryptionBuilder WithEciesP256() => WithAlgorithm(EncryptionAlgorithm.EciesP256);
+
+    /// <summary>
+    /// Use ECIES with NIST P-384, HKDF-SHA384, and AES-256-GCM for hybrid encryption.
+    /// </summary>
+    public EncryptionBuilder WithEciesP384() => WithAlgorithm(EncryptionAlgorithm.EciesP384);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(X25519, HKDF-SHA256) and ChaCha20-Poly1305 for hybrid encryption.
+    /// </summary>
+    public EncryptionBuilder WithHpkeX25519ChaCha20Poly1305() => WithAlgorithm(EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(X25519, HKDF-SHA256) and AES-128-GCM for hybrid encryption.
+    /// </summary>
+    public EncryptionBuilder WithHpkeX25519AesGcm128() => WithAlgorithm(EncryptionAlgorithm.HpkeX25519AesGcm128);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(X25519, HKDF-SHA256) and AES-256-GCM for hybrid encryption.
+    /// </summary>
+    public EncryptionBuilder WithHpkeX25519AesGcm256() => WithAlgorithm(EncryptionAlgorithm.HpkeX25519AesGcm256);
+
+    /// <summary>
+    /// Use RFC 9180 HPKE with DHKEM(P-256, HKDF-SHA256) and AES-128-GCM for hybrid encryption.
+    /// </summary>
+    public EncryptionBuilder WithHpkeP256AesGcm128() => WithAlgorithm(EncryptionAlgorithm.HpkeP256AesGcm128);
 
     /// <summary>
     /// Sets custom security policy options for this encryption operation using a configuration function.
@@ -558,6 +590,14 @@ public sealed class EncryptionBuilder : IDisposable
             EncryptionAlgorithm.X25519XChaCha20Poly1305 or
             EncryptionAlgorithm.X25519AesGcm =>
                 throw new NotSupportedException("X25519 hybrid encryption uses recipient public keys. Use WithKey() with the recipient's public key."),
+            EncryptionAlgorithm.EciesP256 or
+            EncryptionAlgorithm.EciesP384 =>
+                throw new NotSupportedException("ECIES hybrid encryption uses recipient public keys. Use WithKey() with the recipient's public key."),
+            EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 or
+            EncryptionAlgorithm.HpkeX25519AesGcm128 or
+            EncryptionAlgorithm.HpkeX25519AesGcm256 or
+            EncryptionAlgorithm.HpkeP256AesGcm128 =>
+                throw new NotSupportedException("HPKE hybrid encryption uses recipient public keys. Use WithKey() with the recipient's public key."),
 #if NET10_0_OR_GREATER
             EncryptionAlgorithm.MLKem768AesGcm or
             EncryptionAlgorithm.MLKem1024AesGcm or
@@ -788,6 +828,12 @@ public sealed class EncryptionBuilder : IDisposable
             if (algorithm is EncryptionAlgorithm.X25519ChaCha20Poly1305
                 or EncryptionAlgorithm.X25519XChaCha20Poly1305
                 or EncryptionAlgorithm.X25519AesGcm
+                or EncryptionAlgorithm.EciesP256
+                or EncryptionAlgorithm.EciesP384
+                or EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305
+                or EncryptionAlgorithm.HpkeX25519AesGcm128
+                or EncryptionAlgorithm.HpkeX25519AesGcm256
+                or EncryptionAlgorithm.HpkeP256AesGcm128
 #if NET10_0_OR_GREATER
                 or EncryptionAlgorithm.MLKem768AesGcm
                 or EncryptionAlgorithm.MLKem1024AesGcm
@@ -866,12 +912,12 @@ public sealed class EncryptionBuilder : IDisposable
             EncryptionAlgorithm.AesGcmSiv => EncryptAesGcmSiv(plaintext, key, nonceSpan, aad, deterministicMode),
             EncryptionAlgorithm.Ascon128 => EncryptAscon(plaintext, key, nonceSpan, aad, AsconVariant.Ascon128, deterministicMode),
             EncryptionAlgorithm.Ascon128a => EncryptAscon(plaintext, key, nonceSpan, aad, AsconVariant.Ascon128a, deterministicMode),
-            EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
-            EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
-            EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
+            EncryptionAlgorithm.EciesP256 => EncryptEcies(plaintext, key, nonceSpan, aad, EciesCurve.P256),
+            EncryptionAlgorithm.EciesP384 => EncryptEcies(plaintext, key, nonceSpan, aad, EciesCurve.P384),
+            EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => EncryptHpke(plaintext, key, nonceSpan, aad, HpkeCipherSuite.X25519HkdfSha256ChaCha20Poly1305),
+            EncryptionAlgorithm.HpkeX25519AesGcm128 => EncryptHpke(plaintext, key, nonceSpan, aad, HpkeCipherSuite.X25519HkdfSha256Aes128Gcm),
+            EncryptionAlgorithm.HpkeX25519AesGcm256 => EncryptHpke(plaintext, key, nonceSpan, aad, HpkeCipherSuite.X25519HkdfSha256Aes256Gcm),
+            EncryptionAlgorithm.HpkeP256AesGcm128 => EncryptHpke(plaintext, key, nonceSpan, aad, HpkeCipherSuite.P256HkdfSha256Aes128Gcm),
             EncryptionAlgorithm.AesCbcHmacSha256 => EncryptAesCbcHmacSha256(plaintext, key, nonceSpan, aad, deterministicMode),
 #if NET10_0_OR_GREATER
             EncryptionAlgorithm.MLKem768AesGcm => EncryptMLKemAesGcm(plaintext.ToArray(), key, aad, MLKemCore.SecurityLevel.MLKem768),
@@ -1013,6 +1059,54 @@ public sealed class EncryptionBuilder : IDisposable
             Ciphertext = result.Ciphertext,
             Nonce = result.Nonce
         };
+    }
+
+    private EncryptionResult EncryptHpke(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> recipientPublicKey, ReadOnlySpan<byte> explicitNonce, ReadOnlySpan<byte> aad, HpkeCipherSuite suite)
+    {
+        ValidateHybridOptions();
+        if (!explicitNonce.IsEmpty)
+        {
+            throw new InvalidOperationException("HPKE derives nonces internally via RFC 9180 KeySchedule; explicit nonces are not supported.");
+        }
+
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        var result = new HpkeCore(effectivePolicy).SealBase(
+            suite,
+            recipientPublicKey,
+            plaintext,
+            associatedData: aad);
+
+        return new EncryptionResult
+        {
+            Ciphertext = result.Ciphertext,
+            Nonce = [],
+            EncapsulatedKey = result.EncapsulatedKey
+        };
+    }
+
+    private EncryptionResult EncryptEcies(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> recipientPublicKey, ReadOnlySpan<byte> explicitNonce, ReadOnlySpan<byte> aad, EciesCurve curve)
+    {
+        ValidateHybridOptions();
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        var result = new EciesCore(effectivePolicy).Encrypt(
+            plaintext,
+            recipientPublicKey,
+            curve,
+            associatedData: aad,
+            nonce: explicitNonce);
+
+        return new EncryptionResult
+        {
+            Ciphertext = result.Ciphertext,
+            Nonce = result.Nonce,
+            EncapsulatedKey = result.EphemeralPublicKey
+        };
+    }
+
+    private void ValidateHybridOptions()
+    {
+        if (deterministicMode)
+            throw new InvalidOperationException("Hybrid encryption requires randomized ephemeral keys or encapsulation; deterministic mode is unsupported.");
     }
 
 #if NETSTANDARD
@@ -1158,12 +1252,6 @@ public sealed class EncryptionBuilder : IDisposable
     {
         var result = new AesGcmCore((securityPolicy ?? SecurityPolicy.CurrentPolicy)).Encrypt(plaintext, key, nonce ?? [], associatedData: aad);
         return (result.Ciphertext, result.Nonce);
-    }
-
-    private void ValidateHybridOptions()
-    {
-        if (deterministicMode)
-            throw new InvalidOperationException("Hybrid encryption requires randomized ephemeral keys or encapsulation; deterministic mode is unsupported.");
     }
 #endif
 
