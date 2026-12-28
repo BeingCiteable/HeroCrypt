@@ -10,10 +10,8 @@ public class PgpEncryptionCipherSecurityTests
         .WithVersion(4).WithKeySize(2048).WithUserId("cipher-fixture@example.invalid").GenerateRsa());
 
     [Theory]
-    [InlineData(SymmetricCipherAlgorithm.Twofish)]
-    [InlineData(SymmetricCipherAlgorithm.Camellia128)]
-    [InlineData(SymmetricCipherAlgorithm.Camellia192)]
-    [InlineData(SymmetricCipherAlgorithm.Camellia256)]
+    [InlineData(SymmetricCipherAlgorithm.Plaintext)]
+    [InlineData((SymmetricCipherAlgorithm)99)]
     public void Encrypt_UnsupportedDataCipher_RejectsBeforeProducingMislabeledCiphertext(SymmetricCipherAlgorithm cipher)
     {
         Assert.Throws<NotSupportedException>(() =>
@@ -28,7 +26,11 @@ public class PgpEncryptionCipherSecurityTests
     [InlineData(SymmetricCipherAlgorithm.Aes128)]
     [InlineData(SymmetricCipherAlgorithm.Aes192)]
     [InlineData(SymmetricCipherAlgorithm.Aes256)]
-    public void Encrypt_SupportedAesCipher_RoundTripsWithMatchingAlgorithm(SymmetricCipherAlgorithm cipher)
+    [InlineData(SymmetricCipherAlgorithm.Twofish)]
+    [InlineData(SymmetricCipherAlgorithm.Camellia128)]
+    [InlineData(SymmetricCipherAlgorithm.Camellia192)]
+    [InlineData(SymmetricCipherAlgorithm.Camellia256)]
+    public void Encrypt_SupportedModernCipher_RoundTripsWithMatchingAlgorithm(SymmetricCipherAlgorithm cipher)
     {
         using var encryptor = PgpMessageEncryptor.Create().AddRecipient(Recipient.Value.MasterPublicKey)
             .WithSymmetricAlgorithm(cipher);

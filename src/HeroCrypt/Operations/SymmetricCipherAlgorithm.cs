@@ -37,7 +37,6 @@ public enum SymmetricCipherAlgorithm : byte
     /// <para><b>Status:</b> DEPRECATED - 64-bit block size vulnerable to birthday attacks.</para>
     /// </remarks>
     [PgpAlgorithmId(1, Rfc = "RFC 4880")]
-    [NotImplemented("Legacy algorithm - 64-bit block size", Priority = 5)]
     [Obsolete("IDEA is deprecated due to 64-bit block size vulnerability. Use AES-256 for new applications. This algorithm is only provided for legacy compatibility.")]
     Idea = 1,
 
@@ -49,7 +48,6 @@ public enum SymmetricCipherAlgorithm : byte
     /// <para>MUST be implemented per RFC 4880 for backward compatibility.</para>
     /// </remarks>
     [PgpAlgorithmId(2, Rfc = "RFC 4880")]
-    [NotImplemented("Legacy - MUST implement per RFC 4880", Priority = 4)]
     [Obsolete("3DES is deprecated due to 64-bit block size vulnerability. Use AES-256 for new applications. This algorithm is only provided for OpenPGP legacy compatibility.")]
     TripleDes = 2,
 
@@ -61,7 +59,6 @@ public enum SymmetricCipherAlgorithm : byte
     /// <para>MUST be implemented per RFC 4880 for backward compatibility.</para>
     /// </remarks>
     [PgpAlgorithmId(3, Rfc = "RFC 4880")]
-    [NotImplemented("Legacy - MUST implement per RFC 4880", Priority = 4)]
     [Obsolete("CAST5 is deprecated due to 64-bit block size vulnerability. Use AES-256 for new applications. This algorithm is only provided for OpenPGP legacy compatibility.")]
     Cast5 = 3,
 
@@ -72,7 +69,6 @@ public enum SymmetricCipherAlgorithm : byte
     /// <para><b>Status:</b> DEPRECATED - 64-bit block size vulnerable.</para>
     /// </remarks>
     [PgpAlgorithmId(4, Rfc = "RFC 4880")]
-    [NotImplemented("Legacy algorithm - 64-bit block size", Priority = 5)]
     [Obsolete("Blowfish is deprecated due to 64-bit block size vulnerability. Use AES-256 or ChaCha20 for new applications. This algorithm is only provided for legacy compatibility.")]
     Blowfish = 4,
 
@@ -123,7 +119,6 @@ public enum SymmetricCipherAlgorithm : byte
     /// <para><b>Status:</b> Optional - AES finalist, good fallback.</para>
     /// </remarks>
     [PgpAlgorithmId(10, Rfc = "RFC 4880")]
-    [NotImplemented("Optional algorithm - AES finalist", Priority = 4)]
     Twofish = 10,
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -134,20 +129,17 @@ public enum SymmetricCipherAlgorithm : byte
     /// Camellia with 128-bit key.
     /// </summary>
     [PgpAlgorithmId(11, Rfc = "RFC 5581")]
-    [NotImplemented("Optional - Japanese government standard", Priority = 4)]
     Camellia128 = 11,
 
     /// <summary>
     /// Camellia with 192-bit key.
     /// </summary>
     [PgpAlgorithmId(12, Rfc = "RFC 5581")]
-    [NotImplemented("Optional - Camellia 192-bit variant", Priority = 4)]
     Camellia192 = 12,
 
     /// <summary>
     /// Camellia with 256-bit key.
     /// </summary>
     [PgpAlgorithmId(13, Rfc = "RFC 5581")]
-    [NotImplemented("Optional - Camellia 256-bit variant", Priority = 4)]
     Camellia256 = 13,
 }

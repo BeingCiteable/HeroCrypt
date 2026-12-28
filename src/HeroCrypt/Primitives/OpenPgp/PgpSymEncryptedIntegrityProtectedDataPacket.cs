@@ -151,6 +151,13 @@ public readonly struct PgpSymEncryptedIntegrityProtectedDataPacket : IEquatable<
             throw new ArgumentException($"Salt must be {SaltLength} bytes.", nameof(salt));
         }
 
+        if (PgpSymmetricCipherHelper.IsLegacy64Bit(cipherAlgorithm))
+        {
+            throw new ArgumentException(
+                $"Legacy 64-bit cipher {cipherAlgorithm} is not valid for SEIPD v2 AEAD packets.",
+                nameof(cipherAlgorithm));
+        }
+
         if (chunkSize > 16)
         {
             throw new ArgumentOutOfRangeException(nameof(chunkSize), "Chunk size must be between 0 and 16.");
@@ -314,6 +321,12 @@ public readonly struct PgpSymEncryptedIntegrityProtectedDataPacket : IEquatable<
         }
 
         var cipherAlgorithm = (SymmetricCipherAlgorithm)source[1];
+        if (PgpSymmetricCipherHelper.IsLegacy64Bit(cipherAlgorithm))
+        {
+            error = $"Legacy 64-bit cipher {cipherAlgorithm} is not valid for SEIPD v2 AEAD packets.";
+            return false;
+        }
+
         var aeadAlgorithm = (AeadAlgorithm)source[2];
         var chunkSize = source[3];
         if (chunkSize > 16)
