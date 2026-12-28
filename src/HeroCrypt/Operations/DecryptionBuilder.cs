@@ -1,9 +1,12 @@
 using System.Security.Cryptography;
 using HeroCrypt.Operations.Internal;
+using HeroCrypt.Primitives.AesCbcHmac;
 using HeroCrypt.Primitives.AesCcm;
 using HeroCrypt.Primitives.AesGcm;
+using HeroCrypt.Primitives.AesGcmSiv;
 using HeroCrypt.Primitives.AesOcb;
 using HeroCrypt.Primitives.AesSiv;
+using HeroCrypt.Primitives.Ascon;
 using HeroCrypt.Primitives.ChaCha20Poly1305;
 using HeroCrypt.Primitives.Curve25519;
 using HeroCrypt.Primitives.Hkdf;
@@ -159,6 +162,31 @@ public sealed class DecryptionBuilder : IDisposable
     /// Use AES-SIV for decryption (nonce-misuse resistant).
     /// </summary>
     public DecryptionBuilder WithAesSiv() => WithAlgorithm(EncryptionAlgorithm.AesSiv);
+
+    /// <summary>
+    /// Use AES-GCM-SIV (RFC 8452) for nonce-misuse-resistant decryption.
+    /// </summary>
+    public DecryptionBuilder WithAesGcmSiv() => WithAlgorithm(EncryptionAlgorithm.AesGcmSiv);
+
+    /// <summary>
+    /// Use Ascon-128 (v1.2) lightweight AEAD for decryption.
+    /// </summary>
+    public DecryptionBuilder WithAscon128() => WithAlgorithm(EncryptionAlgorithm.Ascon128);
+
+    /// <summary>
+    /// Use Ascon-128a (v1.2) high-throughput lightweight AEAD for decryption.
+    /// </summary>
+    public DecryptionBuilder WithAscon128a() => WithAlgorithm(EncryptionAlgorithm.Ascon128a);
+
+    /// <summary>
+    /// Use legacy AES-256-CBC + HMAC-SHA256 (RFC 7518 Section 5.2.2 Encrypt-then-MAC) for decryption.
+    /// </summary>
+    /// <remarks>
+    /// Expects a 64-byte split key (first 32 bytes HMAC-SHA256 MAC key, last 32 bytes AES-256-CBC key),
+    /// a 16-byte IV supplied via <see cref="WithNonce(byte[])"/>, and ciphertext formatted as <c>C || Tag</c>
+    /// (PKCS#7-padded CBC ciphertext followed by the full 32-byte HMAC-SHA256 tag).
+    /// </remarks>
+    public DecryptionBuilder WithAesCbcHmacSha256() => WithAlgorithm(EncryptionAlgorithm.AesCbcHmacSha256);
 
     /// <summary>
     /// Use ChaCha20-Poly1305 for decryption.
@@ -747,16 +775,16 @@ public sealed class DecryptionBuilder : IDisposable
             EncryptionAlgorithm.X25519ChaCha20Poly1305 => DecryptX25519ChaCha20Poly1305(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey),
             EncryptionAlgorithm.X25519XChaCha20Poly1305 => DecryptX25519XChaCha20Poly1305(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey),
             EncryptionAlgorithm.X25519AesGcm => DecryptX25519AesGcm(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey),
-            EncryptionAlgorithm.AesGcmSiv => throw new NotImplementedException(),
-            EncryptionAlgorithm.Ascon128 => throw new NotImplementedException(),
-            EncryptionAlgorithm.Ascon128a => throw new NotImplementedException(),
+            EncryptionAlgorithm.AesGcmSiv => DecryptAesGcmSiv(ciphertext, key, nonceSpan, aad),
+            EncryptionAlgorithm.Ascon128 => DecryptAscon(ciphertext, key, nonceSpan, aad, AsconVariant.Ascon128),
+            EncryptionAlgorithm.Ascon128a => DecryptAscon(ciphertext, key, nonceSpan, aad, AsconVariant.Ascon128a),
             EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
             EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
-            EncryptionAlgorithm.AesCbcHmacSha256 => throw new NotImplementedException(),
+            EncryptionAlgorithm.AesCbcHmacSha256 => DecryptAesCbcHmacSha256(ciphertext, key, nonceSpan, aad),
 #if NET10_0_OR_GREATER
             EncryptionAlgorithm.MLKem768AesGcm => DecryptMLKemAesGcm(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem768),
             EncryptionAlgorithm.MLKem1024AesGcm => DecryptMLKemAesGcm(ciphertext.ToArray(), key, nonceSpan.ToArray(), aad, encapsulatedKey, MLKemCore.SecurityLevel.MLKem1024),
@@ -952,6 +980,24 @@ public sealed class DecryptionBuilder : IDisposable
     {
         var effectivePolicy = securityPolicy ?? SecurityPolicy.CurrentPolicy;
         return new XChaCha20Poly1305Core(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
+    }
+
+    private byte[] DecryptAesGcmSiv(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        return new AesGcmSivCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
+    }
+
+    private byte[] DecryptAscon(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad, AsconVariant variant)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        return new AsconCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad, variant);
+    }
+
+    private byte[] DecryptAesCbcHmacSha256(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        return new AesCbcHmacCore(effectivePolicy).Decrypt(ciphertext, key, nonce, aad);
     }
 
 #if NETSTANDARD

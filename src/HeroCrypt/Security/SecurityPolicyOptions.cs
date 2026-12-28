@@ -60,6 +60,10 @@ public sealed record SecurityPolicyOptions(
         "AES-128", "AES128",
         "AES-192", "AES192",
         "CAMELLIA-128", "CAMELLIA-192",
+        // Legacy Encrypt-then-MAC composite mode
+        "AES-CBC-HMAC-SHA256", "AESCBCHMACSHA256", "A256CBC-HS256",
+        // Lightweight 128-bit-only AEAD (below 256-bit Strict minimum)
+        "ASCON", "ASCON-128", "ASCON128", "ASCON-128A", "ASCON128A",
         // Legacy RSA padding
         "RSAPKCS1V15", "RSA-PKCS1V15", "RSA-PKCS1-V1.5", "RSA-PKCS1"
     };
@@ -71,6 +75,9 @@ public sealed record SecurityPolicyOptions(
         "AES-OCB", "AESOCB",
         "AES-SIV", "AESSIV",
         "AES-GCM-SIV", "AESGCMSIV",
+        "AES-EAX", "AESEAX",
+        "AES-CBC-HMAC-SHA256", "AESCBCHMACSHA256", "A256CBC-HS256",
+        "ASCON", "ASCON-128", "ASCON128", "ASCON-128A", "ASCON128A",
         "TWOFISH", "CAMELLIA", "CAMELLIA-128", "CAMELLIA-192", "CAMELLIA-256",
         "HC-128", "HC128",
         "HC-256", "HC256",

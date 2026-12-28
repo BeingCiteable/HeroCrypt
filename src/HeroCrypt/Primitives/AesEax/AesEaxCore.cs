@@ -1,0 +1,602 @@
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using HeroCrypt.Primitives.Common;
+using HeroCrypt.Security;
+
+namespace HeroCrypt.Primitives.AesEax;
+
+/// <summary>
+/// Result of an AES-EAX encryption operation.
+/// </summary>
+public readonly struct AesEaxEncryptionResult
+{
+    /// <summary>The encrypted ciphertext followed by the authentication tag.</summary>
+    public readonly byte[] Ciphertext { get; init; }
+
+    /// <summary>The nonce used for encryption (needed for decryption).</summary>
+    public readonly byte[] Nonce { get; init; }
+
+    /// <summary>Size of the authentication tag in bytes (1-16, default 16).</summary>
+    public readonly int TagSize { get; init; }
+
+    /// <summary>Length of the ciphertext portion (excluding tag).</summary>
+    public readonly int CiphertextLength => Ciphertext.Length - TagSize;
+}
+
+/// <summary>
+/// AES-EAX (Encrypt-then-Authenticate-then-Translate) AEAD implementation
+/// per Bellare, Rogaway, and Wagner (2004).
+/// Supports 128-bit, 192-bit, and 256-bit AES keys, variable-length nonces,
+/// and variable-length authentication tags (1-16 bytes, default 16).
+/// </summary>
+internal sealed class AesEaxCore
+{
+    internal const int BlockSize = AesConstants.BlockSize;
+    internal const int DefaultNonceSize = 16;
+    internal const int DefaultTagSize = 16;
+    internal const int MinTagSize = 1;
+    internal const int MaxTagSize = 16;
+
+    private SecurityPolicyOptions? Policy { get; }
+
+    private SecurityPolicyOptions EffectivePolicy => SecurityPolicy.GetEffective(Policy);
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AesEaxCore"/> class.
+    /// </summary>
+    /// <param name="policy">Optional security policy; resolves <see cref="SecurityPolicy.CurrentPolicy"/> when omitted.</param>
+    public AesEaxCore(SecurityPolicyOptions? policy = null)
+    {
+        Policy = policy;
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-EAX into caller-provided buffers.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the authentication tag (length determines tag size when <paramref name="tagSize"/> is omitted).</param>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Nonce (any non-empty length; 16 bytes recommended).</param>
+    /// <param name="associatedData">Optional additional authenticated data (header).</param>
+    /// <param name="tagSize">Desired authentication tag length in bytes (1-16, default 16).</param>
+    /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if destination buffers are too small.</returns>
+    public bool TryEncrypt(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        int tagSize = DefaultTagSize)
+    {
+        return TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData, tagSize, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-EAX into a caller-provided buffer.
+    /// Authentication tag is verified in constant time before decrypting.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">Input ciphertext (excluding tag).</param>
+    /// <param name="tag">Authentication tag (1-16 bytes).</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Nonce used during encryption.</param>
+    /// <param name="associatedData">Optional additional authenticated data (header).</param>
+    /// <returns><see langword="true"/> if authentication and decryption succeeded; <see langword="false"/> if destination is too small or authentication failed.</returns>
+    public bool TryDecrypt(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Stateless AES-EAX encryption into caller-provided buffers.
+    /// </summary>
+    internal static bool TryEncryptStatic(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        int tagSize = DefaultTagSize,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-EAX");
+        ValidateKey(key);
+        ValidateNonce(nonce);
+        ValidateTagSize(tagSize);
+        effectivePolicy.ValidateKeySize("AES-EAX", key.Length * 8);
+
+        if (ciphertext.Length < plaintext.Length || tag.Length < tagSize)
+        {
+            return false;
+        }
+
+        EncryptUnvalidated(ciphertext[..plaintext.Length], tag[..tagSize], plaintext, key, nonce, associatedData, tagSize);
+        return true;
+    }
+
+    /// <summary>
+    /// Stateless AES-EAX decryption into a caller-provided buffer.
+    /// </summary>
+    internal static bool TryDecryptStatic(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-EAX");
+        ValidateKey(key);
+        ValidateNonce(nonce);
+        effectivePolicy.ValidateKeySize("AES-EAX", key.Length * 8);
+
+        if (plaintext.Length < ciphertext.Length)
+        {
+            return false;
+        }
+
+        var plaintextOut = plaintext[..ciphertext.Length];
+        if (tag.Length is < MinTagSize or > MaxTagSize)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
+
+        return DecryptUnvalidated(plaintextOut, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-EAX.
+    /// </summary>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Optional nonce (any length; default auto-generates 16 random bytes).</param>
+    /// <param name="associatedData">Optional additional authenticated data (header).</param>
+    /// <param name="tagSize">Authentication tag size in bytes (1-16, default 16).</param>
+    /// <param name="deterministicMode">When true and nonce is empty, uses an all-zero 16-byte nonce (testing only).</param>
+    /// <returns>Encryption result containing ciphertext + tag, nonce, and metadata.</returns>
+    public AesEaxEncryptionResult Encrypt(
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default,
+        int tagSize = DefaultTagSize,
+        bool deterministicMode = false)
+    {
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-EAX");
+        ValidateKey(key);
+        ValidateTagSize(tagSize);
+        effectivePolicy.ValidateKeySize("AES-EAX", key.Length * 8);
+
+        if (deterministicMode && !effectivePolicy.IsDeterministicNonSivAllowed)
+        {
+            throw new InvalidOperationException(
+                "AES-EAX deterministic mode is not permitted by the current security policy.");
+        }
+
+        byte[] nonceArray;
+        if (nonce.IsEmpty)
+        {
+            nonceArray = new byte[DefaultNonceSize];
+            if (!deterministicMode)
+            {
+                SecureRandomNumberGenerator.Fill(nonceArray);
+            }
+        }
+        else
+        {
+            nonceArray = nonce.ToArray();
+        }
+
+        var output = new byte[plaintext.Length + tagSize];
+        EncryptUnvalidated(
+            output.AsSpan(0, plaintext.Length),
+            output.AsSpan(plaintext.Length, tagSize),
+            plaintext,
+            key,
+            nonceArray,
+            associatedData,
+            tagSize);
+
+        return new AesEaxEncryptionResult
+        {
+            Ciphertext = output,
+            Nonce = nonceArray,
+            TagSize = tagSize
+        };
+    }
+
+    /// <summary>
+    /// Decrypts ciphertext (including trailing authentication tag) using AES-EAX.
+    /// </summary>
+    /// <param name="ciphertext">Input ciphertext followed by the authentication tag.</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Nonce used during encryption.</param>
+    /// <param name="associatedData">Optional additional authenticated data (header).</param>
+    /// <param name="tagSize">Authentication tag size in bytes (1-16, default 16).</param>
+    /// <returns>The decrypted plaintext.</returns>
+    /// <exception cref="CryptographicException">Thrown when authentication fails.</exception>
+    public byte[] Decrypt(
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        int tagSize = DefaultTagSize)
+    {
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-EAX");
+        ValidateKey(key);
+        ValidateNonce(nonce);
+        ValidateTagSize(tagSize);
+        effectivePolicy.ValidateKeySize("AES-EAX", key.Length * 8);
+
+        if (ciphertext.Length < tagSize)
+        {
+            throw new ArgumentException(
+                $"Ciphertext must be at least {tagSize} bytes, but was {ciphertext.Length} bytes.",
+                nameof(ciphertext));
+        }
+
+        var plaintextLength = ciphertext.Length - tagSize;
+        var ciphertextOnly = ciphertext[..plaintextLength];
+        var receivedTag = ciphertext.Slice(plaintextLength, tagSize);
+        var plaintext = new byte[plaintextLength];
+
+        if (!DecryptUnvalidated(plaintext, ciphertextOnly, receivedTag, key, nonce, associatedData))
+        {
+            SecureMemoryOperations.SecureClear(plaintext);
+            throw new CryptographicException("AES-EAX decryption failed: authentication tag mismatch.");
+        }
+
+        return plaintext;
+    }
+
+    private static void EncryptUnvalidated(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData,
+        int tagSize)
+    {
+        var keyArray = key.ToArray();
+        var workBuffer = new byte[BlockSize];
+        var prevCiphertext = new byte[BlockSize];
+
+        Span<byte> k1 = stackalloc byte[BlockSize];
+        Span<byte> k2 = stackalloc byte[BlockSize];
+        Span<byte> nTag = stackalloc byte[BlockSize];
+        Span<byte> hTag = stackalloc byte[BlockSize];
+        Span<byte> cTag = stackalloc byte[BlockSize];
+        Span<byte> counter = stackalloc byte[BlockSize];
+        Span<byte> keystream = stackalloc byte[BlockSize];
+
+        try
+        {
+            using var aes = CreateSingleBlockAes(keyArray);
+            using var encryptor = aes.CreateEncryptor();
+
+            GenerateCmacSubkeys(k1, k2, encryptor, workBuffer, prevCiphertext);
+
+            // N = OMAC_0(nonce), H = OMAC_1(associatedData)
+            ComputeOmac(nTag, 0, nonce, k1, k2, encryptor, workBuffer, prevCiphertext);
+            ComputeOmac(hTag, 1, associatedData, k1, k2, encryptor, workBuffer, prevCiphertext);
+
+            // C = CTR_K(N, plaintext)
+            if (!plaintext.IsEmpty)
+            {
+                nTag.CopyTo(counter);
+                ApplyCtr(encryptor, ciphertext, plaintext, counter, keystream, workBuffer, prevCiphertext);
+            }
+
+            // C_tag = OMAC_2(ciphertext)
+            ComputeOmac(cTag, 2, ciphertext, k1, k2, encryptor, workBuffer, prevCiphertext);
+
+            // Tag = (N ^ H ^ C_tag)[0..tagSize]
+            for (var i = 0; i < tagSize; i++)
+            {
+                tag[i] = (byte)(nTag[i] ^ hTag[i] ^ cTag[i]);
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+            SecureMemoryOperations.SecureClear(workBuffer);
+            SecureMemoryOperations.SecureClear(prevCiphertext);
+            SecureMemoryOperations.SecureClear(k1);
+            SecureMemoryOperations.SecureClear(k2);
+            SecureMemoryOperations.SecureClear(nTag);
+            SecureMemoryOperations.SecureClear(hTag);
+            SecureMemoryOperations.SecureClear(cTag);
+            SecureMemoryOperations.SecureClear(counter);
+            SecureMemoryOperations.SecureClear(keystream);
+        }
+    }
+
+    private static bool DecryptUnvalidated(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        var keyArray = key.ToArray();
+        var workBuffer = new byte[BlockSize];
+        var prevCiphertext = new byte[BlockSize];
+
+        Span<byte> k1 = stackalloc byte[BlockSize];
+        Span<byte> k2 = stackalloc byte[BlockSize];
+        Span<byte> nTag = stackalloc byte[BlockSize];
+        Span<byte> hTag = stackalloc byte[BlockSize];
+        Span<byte> cTag = stackalloc byte[BlockSize];
+        Span<byte> expectedTag = stackalloc byte[BlockSize];
+        Span<byte> counter = stackalloc byte[BlockSize];
+        Span<byte> keystream = stackalloc byte[BlockSize];
+
+        try
+        {
+            using var aes = CreateSingleBlockAes(keyArray);
+            using var encryptor = aes.CreateEncryptor();
+
+            GenerateCmacSubkeys(k1, k2, encryptor, workBuffer, prevCiphertext);
+
+            // Authenticate BEFORE decrypting: T' = (OMAC_0(N) ^ OMAC_1(H) ^ OMAC_2(C))[0..tau]
+            ComputeOmac(nTag, 0, nonce, k1, k2, encryptor, workBuffer, prevCiphertext);
+            ComputeOmac(hTag, 1, associatedData, k1, k2, encryptor, workBuffer, prevCiphertext);
+            ComputeOmac(cTag, 2, ciphertext, k1, k2, encryptor, workBuffer, prevCiphertext);
+
+            for (var i = 0; i < tag.Length; i++)
+            {
+                expectedTag[i] = (byte)(nTag[i] ^ hTag[i] ^ cTag[i]);
+            }
+
+            if (!SecureMemoryOperations.ConstantTimeEquals(tag, expectedTag[..tag.Length]))
+            {
+                SecureMemoryOperations.SecureClear(plaintext);
+                return false;
+            }
+
+            // Decrypt only after tag verification succeeds
+            if (!ciphertext.IsEmpty)
+            {
+                nTag.CopyTo(counter);
+                ApplyCtr(encryptor, plaintext, ciphertext, counter, keystream, workBuffer, prevCiphertext);
+            }
+
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+            SecureMemoryOperations.SecureClear(workBuffer);
+            SecureMemoryOperations.SecureClear(prevCiphertext);
+            SecureMemoryOperations.SecureClear(k1);
+            SecureMemoryOperations.SecureClear(k2);
+            SecureMemoryOperations.SecureClear(nTag);
+            SecureMemoryOperations.SecureClear(hTag);
+            SecureMemoryOperations.SecureClear(cTag);
+            SecureMemoryOperations.SecureClear(expectedTag);
+            SecureMemoryOperations.SecureClear(counter);
+            SecureMemoryOperations.SecureClear(keystream);
+        }
+    }
+
+    private static void GenerateCmacSubkeys(
+        Span<byte> k1,
+        Span<byte> k2,
+        ICryptoTransform encryptor,
+        byte[] workBuffer,
+        byte[] prevCiphertext)
+    {
+        Span<byte> zeros = stackalloc byte[BlockSize];
+        zeros.Clear();
+        EncryptSingleBlockCbc(encryptor, zeros, k1, workBuffer, prevCiphertext);
+        DblConstantTime(k1);
+        k1.CopyTo(k2);
+        DblConstantTime(k2);
+    }
+
+    /// <summary>
+    /// Computes OMAC_t(data) = CMAC([t]_16 || data) without allocating or copying data.
+    /// </summary>
+    private static void ComputeOmac(
+        Span<byte> output,
+        byte tweak,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> k1,
+        ReadOnlySpan<byte> k2,
+        ICryptoTransform encryptor,
+        byte[] workBuffer,
+        byte[] prevCiphertext)
+    {
+        Span<byte> mac = stackalloc byte[BlockSize];
+        Span<byte> block = stackalloc byte[BlockSize];
+        block.Clear();
+        block[BlockSize - 1] = tweak;
+
+        try
+        {
+            if (data.IsEmpty)
+            {
+                // [t]_16 || empty is a single complete 16-byte block: E_K([t]_16 ^ K1)
+                XorBlock(block, k1);
+                EncryptSingleBlockCbc(encryptor, block, output, workBuffer, prevCiphertext);
+                return;
+            }
+
+            // First block is always [t]_16 (non-final since data is non-empty)
+            EncryptSingleBlockCbc(encryptor, block, mac, workBuffer, prevCiphertext);
+
+            var blockCount = (data.Length + BlockSize - 1) / BlockSize;
+            for (var i = 0; i < blockCount - 1; i++)
+            {
+                XorBlock(mac, data.Slice(i * BlockSize, BlockSize));
+                EncryptSingleBlockCbc(encryptor, mac, mac, workBuffer, prevCiphertext);
+            }
+
+            var lastStart = (blockCount - 1) * BlockSize;
+            var lastLength = data.Length - lastStart;
+
+            if (lastLength == BlockSize)
+            {
+                XorBlock(mac, data.Slice(lastStart, BlockSize));
+                XorBlock(mac, k1);
+            }
+            else
+            {
+                block.Clear();
+                data.Slice(lastStart, lastLength).CopyTo(block);
+                block[lastLength] = 0x80;
+                XorBlock(mac, block);
+                XorBlock(mac, k2);
+            }
+
+            EncryptSingleBlockCbc(encryptor, mac, output, workBuffer, prevCiphertext);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(mac);
+            SecureMemoryOperations.SecureClear(block);
+        }
+    }
+
+    private static void ApplyCtr(
+        ICryptoTransform encryptor,
+        Span<byte> destination,
+        ReadOnlySpan<byte> source,
+        Span<byte> counter,
+        Span<byte> keystream,
+        byte[] workBuffer,
+        byte[] prevCiphertext)
+    {
+        var offset = 0;
+        while (offset < source.Length)
+        {
+            EncryptSingleBlockCbc(encryptor, counter, keystream, workBuffer, prevCiphertext);
+
+            var blockLen = Math.Min(BlockSize, source.Length - offset);
+            for (var i = 0; i < blockLen; i++)
+            {
+                destination[offset + i] = (byte)(source[offset + i] ^ keystream[i]);
+            }
+
+            offset += blockLen;
+            IncrementBigEndianCounter(counter);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void IncrementBigEndianCounter(Span<byte> counter)
+    {
+        for (var i = BlockSize - 1; i >= 0; i--)
+        {
+            if (++counter[i] != 0)
+            {
+                break;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void DblConstantTime(Span<byte> value)
+    {
+        var msb = (byte)(value[0] >> 7);
+        byte carry = 0;
+        for (var i = BlockSize - 1; i >= 0; i--)
+        {
+            var nextCarry = (byte)(value[i] >> 7);
+            value[i] = (byte)((value[i] << 1) | carry);
+            carry = nextCarry;
+        }
+
+        // Constant-time XOR with 0x87 when original MSB was 1
+        value[BlockSize - 1] ^= (byte)(0x87 & (0 - msb));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void XorBlock(Span<byte> target, ReadOnlySpan<byte> other)
+    {
+        for (var i = 0; i < BlockSize; i++)
+        {
+            target[i] ^= other[i];
+        }
+    }
+
+    /// <summary>
+    /// Creates an AES instance configured for single-block CBC with a zero IV (never uses ECB mode).
+    /// </summary>
+    private static Aes CreateSingleBlockAes(byte[] key)
+    {
+        var aes = Aes.Create();
+        aes.Key = key;
+        aes.Mode = CipherMode.CBC;
+        aes.Padding = PaddingMode.None;
+        aes.IV = new byte[BlockSize];
+        return aes;
+    }
+
+    /// <summary>
+    /// Encrypts a single 16-byte block using a stateful CBC encryptor by XORing out the prior ciphertext block.
+    /// Avoids ECB mode across all target frameworks.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EncryptSingleBlockCbc(
+        ICryptoTransform encryptor,
+        ReadOnlySpan<byte> input,
+        Span<byte> output,
+        byte[] workBuffer,
+        byte[] prevCiphertext)
+    {
+        for (var i = 0; i < BlockSize; i++)
+        {
+            workBuffer[i] = (byte)(input[i] ^ prevCiphertext[i]);
+        }
+
+        encryptor.TransformBlock(workBuffer, 0, BlockSize, prevCiphertext, 0);
+        prevCiphertext.AsSpan(0, BlockSize).CopyTo(output);
+    }
+
+    private static void ValidateKey(ReadOnlySpan<byte> key)
+    {
+        if (!AesConstants.IsValidKeySize(key.Length))
+        {
+            throw new ArgumentException(
+                $"AES-EAX key must be 16, 24, or 32 bytes (AES-128/192/256), but was {key.Length} bytes.",
+                nameof(key));
+        }
+    }
+
+    private static void ValidateNonce(ReadOnlySpan<byte> nonce)
+    {
+        if (nonce.IsEmpty)
+        {
+            throw new ArgumentException("AES-EAX nonce cannot be empty.", nameof(nonce));
+        }
+    }
+
+    private static void ValidateTagSize(int tagSize)
+    {
+        if (tagSize is < MinTagSize or > MaxTagSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(tagSize),
+                tagSize,
+                $"AES-EAX tag size must be between {MinTagSize} and {MaxTagSize} bytes.");
+        }
+    }
+}
