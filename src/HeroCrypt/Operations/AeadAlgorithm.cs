@@ -29,11 +29,10 @@ public enum AeadAlgorithm : byte
     /// <remarks>
     /// <para><b>Nonce size:</b> 16 bytes (128 bits)</para>
     /// <para><b>Tag size:</b> 16 bytes (128 bits)</para>
-    /// <para><b>Status:</b> Optional in RFC 9580.</para>
+    /// <para><b>Status:</b> IMPLEMENTED - Optional in RFC 9580.</para>
     /// <para>Two-pass mode, simpler than GCM but slower.</para>
     /// </remarks>
     [PgpAlgorithmId(1, Rfc = "RFC 9580")]
-    [NotImplemented("Optional AEAD mode - two-pass design", Priority = 4)]
     Eax = 1,
 
     /// <summary>

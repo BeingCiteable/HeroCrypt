@@ -1,0 +1,648 @@
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using HeroCrypt.Polyfills;
+using HeroCrypt.Primitives.Common;
+using HeroCrypt.Security;
+
+namespace HeroCrypt.Primitives.AesGcmSiv;
+
+/// <summary>
+/// Result of an AES-GCM-SIV encryption operation.
+/// </summary>
+public readonly struct AesGcmSivEncryptionResult
+{
+    /// <summary>The encrypted ciphertext followed by the 16-byte authentication tag.</summary>
+    public readonly byte[] Ciphertext { get; init; }
+
+    /// <summary>The 12-byte nonce used for encryption (needed for decryption).</summary>
+    public readonly byte[] Nonce { get; init; }
+
+    /// <summary>Size of the authentication tag in bytes (always 16).</summary>
+    public readonly int TagSize { get; init; }
+
+    /// <summary>Length of the ciphertext portion (excluding tag).</summary>
+    public readonly int CiphertextLength => Ciphertext.Length - TagSize;
+}
+
+/// <summary>
+/// AES-GCM-SIV (Nonce-Misuse-Resistant Authenticated Encryption) implementation per RFC 8452.
+/// Supports 128-bit and 256-bit keys, 96-bit nonces, and 128-bit authentication tags.
+/// </summary>
+internal sealed class AesGcmSivCore
+{
+    internal const int BlockSize = AesConstants.BlockSize;
+    internal const int NonceSize = 12;
+    internal const int TagSize = 16;
+    internal const int Aes128KeySize = AesConstants.Aes128KeySize;
+    internal const int Aes256KeySize = AesConstants.Aes256KeySize;
+
+    // Reduction constant for x^-1 mod (x^128 + x^127 + x^126 + x^121 + 1):
+    // x^-1 = x^127 + x^126 + x^125 + x^120 => high 64-bit word = 0xE100_0000_0000_0000.
+    private const ulong PolyvalReduceHi = 0xE100_0000_0000_0000UL;
+
+    private SecurityPolicyOptions? Policy { get; }
+
+    private SecurityPolicyOptions EffectivePolicy => SecurityPolicy.GetEffective(Policy);
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AesGcmSivCore"/> class.
+    /// </summary>
+    /// <param name="policy">Optional security policy; resolves <see cref="SecurityPolicy.CurrentPolicy"/> when omitted.</param>
+    public AesGcmSivCore(SecurityPolicyOptions? policy = null)
+    {
+        Policy = policy;
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-GCM-SIV (RFC 8452) into caller-provided buffers.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte authentication tag.</param>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">16-byte (AES-128) or 32-byte (AES-256) key-generating key.</param>
+    /// <param name="nonce">12-byte nonce.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if destination buffers are too small.</returns>
+    public bool TryEncrypt(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-GCM-SIV (RFC 8452) into a caller-provided buffer.
+    /// On authentication failure, <paramref name="plaintext"/> is securely cleared and <see langword="false"/> is returned.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">Input ciphertext (excluding tag).</param>
+    /// <param name="tag">16-byte authentication tag.</param>
+    /// <param name="key">16-byte (AES-128) or 32-byte (AES-256) key-generating key.</param>
+    /// <param name="nonce">12-byte nonce.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns><see langword="true"/> if authentication and decryption succeeded; <see langword="false"/> if destination is too small or authentication failed.</returns>
+    public bool TryDecrypt(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Stateless AES-GCM-SIV encryption into caller-provided buffers.
+    /// </summary>
+    internal static bool TryEncryptStatic(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-GCM-SIV");
+        ValidateParameters(key, nonce);
+        effectivePolicy.ValidateKeySize("AES-GCM-SIV", key.Length * 8);
+
+        if (ciphertext.Length < plaintext.Length || tag.Length < TagSize)
+        {
+            return false;
+        }
+
+        return TryEncryptUnvalidated(ciphertext[..plaintext.Length], tag[..TagSize], plaintext, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Stateless AES-GCM-SIV decryption into a caller-provided buffer.
+    /// </summary>
+    internal static bool TryDecryptStatic(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-GCM-SIV");
+        ValidateParameters(key, nonce);
+        effectivePolicy.ValidateKeySize("AES-GCM-SIV", key.Length * 8);
+
+        if (plaintext.Length < ciphertext.Length)
+        {
+            return false;
+        }
+
+        var plaintextOut = plaintext[..ciphertext.Length];
+        if (tag.Length != TagSize)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
+
+        return TryDecryptUnvalidated(plaintextOut, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-GCM-SIV (RFC 8452).
+    /// </summary>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">16-byte (AES-128) or 32-byte (AES-256) key-generating key.</param>
+    /// <param name="nonce">12-byte nonce. Default: auto-generated 12-byte random nonce.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <param name="deterministicMode">When true and nonce is empty, uses an all-zero 12-byte nonce.</param>
+    /// <returns>Encryption result containing ciphertext + tag, nonce, and metadata.</returns>
+    public AesGcmSivEncryptionResult Encrypt(
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default,
+        bool deterministicMode = false)
+    {
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-GCM-SIV");
+        ValidateKey(key);
+        effectivePolicy.ValidateKeySize("AES-GCM-SIV", key.Length * 8);
+
+        if (deterministicMode && !effectivePolicy.IsDeterministicNonSivAllowed)
+        {
+            throw new InvalidOperationException(
+                "AES-GCM-SIV deterministic mode with an implicit zero nonce is not permitted by the current security policy.");
+        }
+
+        byte[] nonceArray;
+        if (nonce.IsEmpty)
+        {
+            nonceArray = new byte[NonceSize];
+            if (!deterministicMode)
+            {
+                SecureRandomNumberGenerator.Fill(nonceArray);
+            }
+        }
+        else
+        {
+            if (nonce.Length != NonceSize)
+            {
+                throw new ArgumentException($"Nonce must be {NonceSize} bytes, but was {nonce.Length} bytes.", nameof(nonce));
+            }
+            nonceArray = nonce.ToArray();
+        }
+
+        var output = new byte[plaintext.Length + TagSize];
+        TryEncryptUnvalidated(
+            output.AsSpan(0, plaintext.Length),
+            output.AsSpan(plaintext.Length, TagSize),
+            plaintext,
+            key,
+            nonceArray,
+            associatedData);
+
+        return new AesGcmSivEncryptionResult
+        {
+            Ciphertext = output,
+            Nonce = nonceArray,
+            TagSize = TagSize
+        };
+    }
+
+    /// <summary>
+    /// Decrypts ciphertext (including trailing 16-byte tag) using AES-GCM-SIV (RFC 8452).
+    /// </summary>
+    /// <param name="ciphertext">Input ciphertext followed by the 16-byte authentication tag.</param>
+    /// <param name="key">16-byte (AES-128) or 32-byte (AES-256) key-generating key.</param>
+    /// <param name="nonce">12-byte nonce used during encryption.</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns>The decrypted plaintext.</returns>
+    /// <exception cref="CryptographicException">Thrown when authentication fails.</exception>
+    public byte[] Decrypt(
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-GCM-SIV");
+        ValidateParameters(key, nonce);
+        effectivePolicy.ValidateKeySize("AES-GCM-SIV", key.Length * 8);
+
+        if (ciphertext.Length < TagSize)
+        {
+            throw new ArgumentException(
+                $"Ciphertext must be at least {TagSize} bytes, but was {ciphertext.Length} bytes.",
+                nameof(ciphertext));
+        }
+
+        var plaintextLength = ciphertext.Length - TagSize;
+        var ciphertextOnly = ciphertext[..plaintextLength];
+        var receivedTag = ciphertext.Slice(plaintextLength, TagSize);
+        var plaintext = new byte[plaintextLength];
+
+        if (!TryDecryptUnvalidated(plaintext, ciphertextOnly, receivedTag, key, nonce, associatedData))
+        {
+            SecureMemoryOperations.SecureClear(plaintext);
+            throw new CryptographicException("AES-GCM-SIV decryption failed: authentication tag mismatch.");
+        }
+
+        return plaintext;
+    }
+
+    /// <summary>
+    /// Computes RFC 8452 Section 3 POLYVAL over a sequence of 16-byte blocks.
+    /// Exposed internally for RFC 8452 Appendix A KAT verification.
+    /// </summary>
+    internal static void ComputePolyval(Span<byte> output, ReadOnlySpan<byte> h, ReadOnlySpan<byte> data)
+    {
+        if (output.Length < BlockSize)
+        {
+            throw new ArgumentException($"Output must be at least {BlockSize} bytes.", nameof(output));
+        }
+        if (h.Length != BlockSize)
+        {
+            throw new ArgumentException($"H must be {BlockSize} bytes.", nameof(h));
+        }
+
+        var hLo = BinaryHelpers.ReadUInt64LittleEndian(h, 0);
+        var hHi = BinaryHelpers.ReadUInt64LittleEndian(h, 8);
+        ulong sLo = 0;
+        ulong sHi = 0;
+
+        PolyvalUpdate(ref sLo, ref sHi, hLo, hHi, data);
+
+        BinaryHelpers.WriteUInt64LittleEndian(output, 0, sLo);
+        BinaryHelpers.WriteUInt64LittleEndian(output, 8, sHi);
+    }
+
+    private static bool TryEncryptUnvalidated(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        var keySize = key.Length;
+        var msgEncKey = new byte[keySize];
+        var workBuffer = new byte[BlockSize];
+        var prevCiphertext = new byte[BlockSize];
+
+        Span<byte> msgAuthKey = stackalloc byte[BlockSize];
+        Span<byte> s = stackalloc byte[BlockSize];
+        Span<byte> counterBlock = stackalloc byte[BlockSize];
+        Span<byte> keystream = stackalloc byte[BlockSize];
+
+        try
+        {
+            DeriveKeys(key, nonce, msgAuthKey, msgEncKey, workBuffer, prevCiphertext);
+
+            // Compute S = POLYVAL(msg_auth_key, pad(AAD), pad(plaintext), len64_le(AAD_bits) || len64_le(PT_bits))
+            ComputePolyvalForMessage(s, msgAuthKey, associatedData, plaintext);
+
+            // XOR nonce into first 12 bytes of S and clear MSB of byte 15
+            for (var i = 0; i < NonceSize; i++)
+            {
+                s[i] ^= nonce[i];
+            }
+            s[15] &= 0x7F;
+
+            // Encrypt S with msg_enc_key to produce the 16-byte tag, then run AES-CTR
+            using var aes = CreateSingleBlockAes(msgEncKey);
+            using var encryptor = aes.CreateEncryptor();
+            Array.Clear(prevCiphertext, 0, BlockSize);
+
+            EncryptSingleBlockCbc(encryptor, s, tag, workBuffer, prevCiphertext);
+
+            if (!plaintext.IsEmpty)
+            {
+                tag.CopyTo(counterBlock);
+                counterBlock[15] |= 0x80;
+                ApplyCtr(encryptor, ciphertext, plaintext, counterBlock, keystream, workBuffer, prevCiphertext);
+            }
+
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(msgAuthKey);
+            SecureMemoryOperations.SecureClear(msgEncKey);
+            SecureMemoryOperations.SecureClear(s);
+            SecureMemoryOperations.SecureClear(counterBlock);
+            SecureMemoryOperations.SecureClear(keystream);
+            SecureMemoryOperations.SecureClear(workBuffer);
+            SecureMemoryOperations.SecureClear(prevCiphertext);
+        }
+    }
+
+    private static bool TryDecryptUnvalidated(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        var keySize = key.Length;
+        var msgEncKey = new byte[keySize];
+        var workBuffer = new byte[BlockSize];
+        var prevCiphertext = new byte[BlockSize];
+
+        Span<byte> msgAuthKey = stackalloc byte[BlockSize];
+        Span<byte> s = stackalloc byte[BlockSize];
+        Span<byte> expectedTag = stackalloc byte[TagSize];
+        Span<byte> counterBlock = stackalloc byte[BlockSize];
+        Span<byte> keystream = stackalloc byte[BlockSize];
+
+        try
+        {
+            DeriveKeys(key, nonce, msgAuthKey, msgEncKey, workBuffer, prevCiphertext);
+
+            using var aes = CreateSingleBlockAes(msgEncKey);
+            using var encryptor = aes.CreateEncryptor();
+            Array.Clear(prevCiphertext, 0, BlockSize);
+
+            // Decrypt ciphertext via AES-CTR using received tag with bit 127 set as initial counter
+            if (!ciphertext.IsEmpty)
+            {
+                tag.CopyTo(counterBlock);
+                counterBlock[15] |= 0x80;
+                ApplyCtr(encryptor, plaintext, ciphertext, counterBlock, keystream, workBuffer, prevCiphertext);
+            }
+
+            // Recompute expected tag over AAD and candidate plaintext
+            ComputePolyvalForMessage(s, msgAuthKey, associatedData, plaintext);
+            for (var i = 0; i < NonceSize; i++)
+            {
+                s[i] ^= nonce[i];
+            }
+            s[15] &= 0x7F;
+
+            EncryptSingleBlockCbc(encryptor, s, expectedTag, workBuffer, prevCiphertext);
+
+            if (!SecureMemoryOperations.ConstantTimeEquals(tag, expectedTag))
+            {
+                SecureMemoryOperations.SecureClear(plaintext);
+                return false;
+            }
+
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(msgAuthKey);
+            SecureMemoryOperations.SecureClear(msgEncKey);
+            SecureMemoryOperations.SecureClear(s);
+            SecureMemoryOperations.SecureClear(expectedTag);
+            SecureMemoryOperations.SecureClear(counterBlock);
+            SecureMemoryOperations.SecureClear(keystream);
+            SecureMemoryOperations.SecureClear(workBuffer);
+            SecureMemoryOperations.SecureClear(prevCiphertext);
+        }
+    }
+
+    /// <summary>
+    /// Derives the 16-byte message authentication key and 16/32-byte message encryption key per RFC 8452 Section 4.
+    /// </summary>
+    private static void DeriveKeys(
+        ReadOnlySpan<byte> keyGeneratingKey,
+        ReadOnlySpan<byte> nonce,
+        Span<byte> msgAuthKey,
+        Span<byte> msgEncKey,
+        byte[] workBuffer,
+        byte[] prevCiphertext)
+    {
+        var kgkArray = keyGeneratingKey.ToArray();
+        Span<byte> inputBlock = stackalloc byte[BlockSize];
+        Span<byte> outputBlock = stackalloc byte[BlockSize];
+
+        try
+        {
+            using var aes = CreateSingleBlockAes(kgkArray);
+            using var encryptor = aes.CreateEncryptor();
+            Array.Clear(prevCiphertext, 0, BlockSize);
+
+            nonce.CopyTo(inputBlock.Slice(4, NonceSize));
+
+            // Derive 16-byte msg_auth_key from counters 0 and 1 (first 8 bytes of each encrypted block)
+            BinaryHelpers.WriteUInt32LittleEndian(inputBlock, 0, 0u);
+            EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, workBuffer, prevCiphertext);
+            outputBlock[..8].CopyTo(msgAuthKey[..8]);
+
+            BinaryHelpers.WriteUInt32LittleEndian(inputBlock, 0, 1u);
+            EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, workBuffer, prevCiphertext);
+            outputBlock[..8].CopyTo(msgAuthKey.Slice(8, 8));
+
+            // Derive 16-byte (AES-128) or 32-byte (AES-256) msg_enc_key from counters 2..3 or 2..5
+            var encBlocks = keyGeneratingKey.Length == Aes128KeySize ? 2 : 4;
+            for (var i = 0; i < encBlocks; i++)
+            {
+                BinaryHelpers.WriteUInt32LittleEndian(inputBlock, 0, (uint)(2 + i));
+                EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, workBuffer, prevCiphertext);
+                outputBlock[..8].CopyTo(msgEncKey.Slice(i * 8, 8));
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(kgkArray);
+            SecureMemoryOperations.SecureClear(inputBlock);
+            SecureMemoryOperations.SecureClear(outputBlock);
+        }
+    }
+
+    private static void ComputePolyvalForMessage(
+        Span<byte> output,
+        ReadOnlySpan<byte> msgAuthKey,
+        ReadOnlySpan<byte> associatedData,
+        ReadOnlySpan<byte> plaintext)
+    {
+        var hLo = BinaryHelpers.ReadUInt64LittleEndian(msgAuthKey, 0);
+        var hHi = BinaryHelpers.ReadUInt64LittleEndian(msgAuthKey, 8);
+        ulong sLo = 0;
+        ulong sHi = 0;
+
+        PolyvalUpdate(ref sLo, ref sHi, hLo, hHi, associatedData);
+        PolyvalUpdate(ref sLo, ref sHi, hLo, hHi, plaintext);
+
+        // Final length block: 64-bit little-endian bit lengths of AAD and plaintext
+        var aadBits = (ulong)associatedData.Length * 8UL;
+        var ptBits = (ulong)plaintext.Length * 8UL;
+        sLo ^= aadBits;
+        sHi ^= ptBits;
+        PolyvalMul(ref sLo, ref sHi, hLo, hHi);
+
+        BinaryHelpers.WriteUInt64LittleEndian(output, 0, sLo);
+        BinaryHelpers.WriteUInt64LittleEndian(output, 8, sHi);
+    }
+
+    private static void PolyvalUpdate(
+        ref ulong sLo,
+        ref ulong sHi,
+        ulong hLo,
+        ulong hHi,
+        ReadOnlySpan<byte> data)
+    {
+        var offset = 0;
+        var fullEnd = data.Length - (data.Length % BlockSize);
+
+        while (offset < fullEnd)
+        {
+            sLo ^= BinaryHelpers.ReadUInt64LittleEndian(data, offset);
+            sHi ^= BinaryHelpers.ReadUInt64LittleEndian(data, offset + 8);
+            PolyvalMul(ref sLo, ref sHi, hLo, hHi);
+            offset += BlockSize;
+        }
+
+        var remaining = data.Length - offset;
+        if (remaining > 0)
+        {
+            Span<byte> padded = stackalloc byte[BlockSize];
+            padded.Clear();
+            data.Slice(offset, remaining).CopyTo(padded);
+
+            sLo ^= BinaryHelpers.ReadUInt64LittleEndian(padded, 0);
+            sHi ^= BinaryHelpers.ReadUInt64LittleEndian(padded, 8);
+            PolyvalMul(ref sLo, ref sHi, hLo, hHi);
+
+            SecureMemoryOperations.SecureClear(padded);
+        }
+    }
+
+    /// <summary>
+    /// Constant-time POLYVAL field multiplication: S = dot(S, H) = S * H * x^-128 mod (x^128 + x^127 + x^126 + x^121 + 1).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PolyvalMul(ref ulong sLo, ref ulong sHi, ulong hLo, ulong hHi)
+    {
+        var aLo = sLo;
+        var aHi = sHi;
+        ulong zLo = 0;
+        ulong zHi = 0;
+
+        // Process bits 0..63 of H (from hLo)
+        var b = hLo;
+        for (var i = 0; i < 64; i++)
+        {
+            var mask = 0UL - (b & 1UL);
+            zLo ^= aLo & mask;
+            zHi ^= aHi & mask;
+
+            var lsbMask = 0UL - (zLo & 1UL);
+            zLo = (zLo >> 1) | (zHi << 63);
+            zHi = (zHi >> 1) ^ (PolyvalReduceHi & lsbMask);
+
+            b >>= 1;
+        }
+
+        // Process bits 64..127 of H (from hHi)
+        b = hHi;
+        for (var i = 0; i < 64; i++)
+        {
+            var mask = 0UL - (b & 1UL);
+            zLo ^= aLo & mask;
+            zHi ^= aHi & mask;
+
+            var lsbMask = 0UL - (zLo & 1UL);
+            zLo = (zLo >> 1) | (zHi << 63);
+            zHi = (zHi >> 1) ^ (PolyvalReduceHi & lsbMask);
+
+            b >>= 1;
+        }
+
+        sLo = zLo;
+        sHi = zHi;
+    }
+
+    /// <summary>
+    /// Applies RFC 8452 Section 4 AES-CTR using a 32-bit little-endian counter in bytes 0..3.
+    /// </summary>
+    private static void ApplyCtr(
+        ICryptoTransform encryptor,
+        Span<byte> destination,
+        ReadOnlySpan<byte> source,
+        Span<byte> counterBlock,
+        Span<byte> keystream,
+        byte[] workBuffer,
+        byte[] prevCiphertext)
+    {
+        var offset = 0;
+        var counter = BinaryHelpers.ReadUInt32LittleEndian(counterBlock, 0);
+
+        while (offset < source.Length)
+        {
+            EncryptSingleBlockCbc(encryptor, counterBlock, keystream, workBuffer, prevCiphertext);
+
+            var blockLen = Math.Min(BlockSize, source.Length - offset);
+            for (var i = 0; i < blockLen; i++)
+            {
+                destination[offset + i] = (byte)(source[offset + i] ^ keystream[i]);
+            }
+
+            offset += blockLen;
+            counter = unchecked(counter + 1u);
+            BinaryHelpers.WriteUInt32LittleEndian(counterBlock, 0, counter);
+        }
+    }
+
+    /// <summary>
+    /// Creates an AES instance configured for single-block CBC with a zero IV (never uses ECB mode).
+    /// </summary>
+    private static Aes CreateSingleBlockAes(byte[] key)
+    {
+        var aes = Aes.Create();
+        aes.Key = key;
+        aes.Mode = CipherMode.CBC;
+        aes.Padding = PaddingMode.None;
+        aes.IV = new byte[BlockSize];
+        return aes;
+    }
+
+    /// <summary>
+    /// Encrypts a single 16-byte block using a stateful CBC encryptor by XORing out the prior ciphertext block.
+    /// Avoids ECB mode across all target frameworks.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EncryptSingleBlockCbc(
+        ICryptoTransform encryptor,
+        ReadOnlySpan<byte> input,
+        Span<byte> output,
+        byte[] workBuffer,
+        byte[] prevCiphertext)
+    {
+        for (var i = 0; i < BlockSize; i++)
+        {
+            workBuffer[i] = (byte)(input[i] ^ prevCiphertext[i]);
+        }
+
+        encryptor.TransformBlock(workBuffer, 0, BlockSize, prevCiphertext, 0);
+        prevCiphertext.AsSpan(0, BlockSize).CopyTo(output);
+    }
+
+    private static void ValidateKey(ReadOnlySpan<byte> key)
+    {
+        if (key.Length is not (Aes128KeySize or Aes256KeySize))
+        {
+            throw new ArgumentException(
+                $"AES-GCM-SIV key must be {Aes128KeySize} or {Aes256KeySize} bytes (128 or 256 bits), but was {key.Length} bytes.",
+                nameof(key));
+        }
+    }
+
+    private static void ValidateParameters(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce)
+    {
+        ValidateKey(key);
+        if (nonce.Length != NonceSize)
+        {
+            throw new ArgumentException(
+                $"AES-GCM-SIV nonce must be {NonceSize} bytes, but was {nonce.Length} bytes.",
+                nameof(nonce));
+        }
+    }
+}

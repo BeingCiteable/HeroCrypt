@@ -90,14 +90,13 @@ public enum EncryptionAlgorithm
     /// <para><b>Key sizes:</b> 128 or 256 bits</para>
     /// <para><b>Nonce size:</b> 12 bytes (96 bits)</para>
     /// <para><b>Tag size:</b> 16 bytes (128 bits)</para>
-    /// <para><b>Platform Support:</b> All platforms (pure managed implementation planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
     /// Provides security even if a nonce is accidentally reused. If nonce reuse occurs,
     /// only reveals whether the same plaintext was encrypted twice (no key recovery).
     /// Recommended when nonce uniqueness cannot be guaranteed.
     /// </para>
     /// </remarks>
-    [NotImplemented("Nonce-misuse resistant variant - high priority for safety", Priority = 1)]
     AesGcmSiv,
 
     /// <summary>
@@ -181,14 +180,13 @@ public enum EncryptionAlgorithm
     /// <para><b>Key size:</b> 128 bits (16 bytes)</para>
     /// <para><b>Nonce size:</b> 128 bits (16 bytes)</para>
     /// <para><b>Tag size:</b> 128 bits (16 bytes)</para>
-    /// <para><b>Platform Support:</b> All platforms (pure managed implementation planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
     /// NIST's selected algorithm for lightweight cryptography standard.
     /// Designed for constrained devices (IoT, embedded systems, smart cards).
     /// Efficient in both software and hardware implementations.
     /// </para>
     /// </remarks>
-    [NotImplemented("NIST lightweight crypto winner - important for IoT", Priority = 2)]
     Ascon128,
 
     /// <summary>
@@ -199,13 +197,12 @@ public enum EncryptionAlgorithm
     /// <para><b>Key size:</b> 128 bits (16 bytes)</para>
     /// <para><b>Nonce size:</b> 128 bits (16 bytes)</para>
     /// <para><b>Tag size:</b> 128 bits (16 bytes)</para>
-    /// <para><b>Platform Support:</b> All platforms (pure managed implementation planned).</para>
+    /// <para><b>Platform Support:</b> All platforms (pure managed implementation).</para>
     /// <para>
     /// Higher throughput variant of Ascon for less constrained devices.
     /// Processes 128 bits per round instead of 64 bits.
     /// </para>
     /// </remarks>
-    [NotImplemented("High-throughput Ascon variant", Priority = 3)]
     Ascon128a,
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -426,12 +423,13 @@ public enum EncryptionAlgorithm
     /// <para><b>Tag size:</b> 32 bytes (256 bits, can be truncated)</para>
     /// <para><b>Platform Support:</b> All platforms.</para>
     /// <para>
-    /// <b>Legacy algorithm.</b> Use Encrypt-then-MAC construction.
+    /// <b>Legacy algorithm.</b> Uses RFC 7518 Section 5.2.2 Encrypt-then-MAC construction
+    /// with 64-byte split key (first 32 bytes HMAC-SHA256 key, last 32 bytes AES-256-CBC key),
+    /// 16-byte IV, PKCS#7 padding, and full 32-byte HMAC-SHA256 tag over <c>AAD || IV || C || AL</c>.
     /// Prefer AEAD ciphers (AES-GCM, ChaCha20-Poly1305) for new applications.
-    /// Provided for compatibility with legacy systems.
+    /// Provided for compatibility with legacy systems; blocked under Strict and Compliance policies.
     /// </para>
     /// </remarks>
-    [NotImplemented("Legacy - for compatibility with older systems only", Priority = 5)]
     AesCbcHmacSha256,
 
     /// <summary>

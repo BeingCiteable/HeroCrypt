@@ -1,9 +1,12 @@
 using System.Security.Cryptography;
 using HeroCrypt.Operations.Internal;
+using HeroCrypt.Primitives.AesCbcHmac;
 using HeroCrypt.Primitives.AesCcm;
 using HeroCrypt.Primitives.AesGcm;
+using HeroCrypt.Primitives.AesGcmSiv;
 using HeroCrypt.Primitives.AesOcb;
 using HeroCrypt.Primitives.AesSiv;
+using HeroCrypt.Primitives.Ascon;
 using HeroCrypt.Primitives.ChaCha20Poly1305;
 using HeroCrypt.Primitives.Curve25519;
 using HeroCrypt.Primitives.Hkdf;
@@ -172,6 +175,32 @@ public sealed class EncryptionBuilder : IDisposable
     /// Use AES-SIV for encryption (nonce-misuse resistant).
     /// </summary>
     public EncryptionBuilder WithAesSiv() => WithAlgorithm(EncryptionAlgorithm.AesSiv);
+
+    /// <summary>
+    /// Use AES-GCM-SIV (RFC 8452) for nonce-misuse-resistant encryption.
+    /// </summary>
+    public EncryptionBuilder WithAesGcmSiv() => WithAlgorithm(EncryptionAlgorithm.AesGcmSiv);
+
+    /// <summary>
+    /// Use Ascon-128 (v1.2) lightweight AEAD for encryption (16-byte key, 16-byte nonce, 16-byte tag).
+    /// </summary>
+    public EncryptionBuilder WithAscon128() => WithAlgorithm(EncryptionAlgorithm.Ascon128);
+
+    /// <summary>
+    /// Use Ascon-128a (v1.2) high-throughput lightweight AEAD for encryption (16-byte key, 16-byte nonce, 16-byte tag).
+    /// </summary>
+    public EncryptionBuilder WithAscon128a() => WithAlgorithm(EncryptionAlgorithm.Ascon128a);
+
+    /// <summary>
+    /// Use legacy AES-256-CBC + HMAC-SHA256 (RFC 7518 Section 5.2.2 Encrypt-then-MAC) for compatibility.
+    /// </summary>
+    /// <remarks>
+    /// Expects a 64-byte split key (first 32 bytes HMAC-SHA256 MAC key, last 32 bytes AES-256-CBC encryption key).
+    /// <see cref="EncryptionResult.Nonce"/> carries the 16-byte CBC IV and <see cref="EncryptionResult.Ciphertext"/>
+    /// carries the PKCS#7-padded CBC ciphertext followed by the full 32-byte HMAC-SHA256 tag over <c>AAD || IV || C || AL</c>.
+    /// Blocked under <see cref="SecurityLevel.Strict"/> and <see cref="SecurityLevel.Compliance"/> policies.
+    /// </remarks>
+    public EncryptionBuilder WithAesCbcHmacSha256() => WithAlgorithm(EncryptionAlgorithm.AesCbcHmacSha256);
 
     /// <summary>
     /// Use ChaCha20-Poly1305 for encryption.
@@ -513,9 +542,13 @@ public sealed class EncryptionBuilder : IDisposable
             EncryptionAlgorithm.AesGcm => 32,
             EncryptionAlgorithm.AesCcm => 32,
             EncryptionAlgorithm.AesOcb => 32,
+            EncryptionAlgorithm.AesGcmSiv => 32,
             EncryptionAlgorithm.ChaCha20Poly1305 => 32,
             EncryptionAlgorithm.XChaCha20Poly1305 => 32,
+            EncryptionAlgorithm.Ascon128 => 16,
+            EncryptionAlgorithm.Ascon128a => 16,
             EncryptionAlgorithm.AesSiv => 64,
+            EncryptionAlgorithm.AesCbcHmacSha256 => 64,
             EncryptionAlgorithm.RsaOaepSha256 or
             EncryptionAlgorithm.RsaOaepSha384 or
             EncryptionAlgorithm.RsaOaepSha512 or
@@ -830,16 +863,16 @@ public sealed class EncryptionBuilder : IDisposable
             EncryptionAlgorithm.X25519ChaCha20Poly1305 => EncryptX25519ChaCha20Poly1305(plaintext.ToArray(), key, aad),
             EncryptionAlgorithm.X25519XChaCha20Poly1305 => EncryptX25519XChaCha20Poly1305(plaintext.ToArray(), key, aad),
             EncryptionAlgorithm.X25519AesGcm => EncryptX25519AesGcm(plaintext.ToArray(), key, aad),
-            EncryptionAlgorithm.AesGcmSiv => throw new NotImplementedException(),
-            EncryptionAlgorithm.Ascon128 => throw new NotImplementedException(),
-            EncryptionAlgorithm.Ascon128a => throw new NotImplementedException(),
+            EncryptionAlgorithm.AesGcmSiv => EncryptAesGcmSiv(plaintext, key, nonceSpan, aad, deterministicMode),
+            EncryptionAlgorithm.Ascon128 => EncryptAscon(plaintext, key, nonceSpan, aad, AsconVariant.Ascon128, deterministicMode),
+            EncryptionAlgorithm.Ascon128a => EncryptAscon(plaintext, key, nonceSpan, aad, AsconVariant.Ascon128a, deterministicMode),
             EncryptionAlgorithm.EciesP256 => throw new NotImplementedException(),
             EncryptionAlgorithm.EciesP384 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeX25519ChaCha20Poly1305 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeX25519AesGcm128 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeX25519AesGcm256 => throw new NotImplementedException(),
             EncryptionAlgorithm.HpkeP256AesGcm128 => throw new NotImplementedException(),
-            EncryptionAlgorithm.AesCbcHmacSha256 => throw new NotImplementedException(),
+            EncryptionAlgorithm.AesCbcHmacSha256 => EncryptAesCbcHmacSha256(plaintext, key, nonceSpan, aad, deterministicMode),
 #if NET10_0_OR_GREATER
             EncryptionAlgorithm.MLKem768AesGcm => EncryptMLKemAesGcm(plaintext.ToArray(), key, aad, MLKemCore.SecurityLevel.MLKem768),
             EncryptionAlgorithm.MLKem1024AesGcm => EncryptMLKemAesGcm(plaintext.ToArray(), key, aad, MLKemCore.SecurityLevel.MLKem1024),
@@ -938,6 +971,42 @@ public sealed class EncryptionBuilder : IDisposable
     {
         var effectivePolicy = securityPolicy ?? SecurityPolicy.CurrentPolicy;
         var result = new XChaCha20Poly1305Core(effectivePolicy).Encrypt(plaintext, key, nonce, aad, deterministicMode);
+
+        return new EncryptionResult
+        {
+            Ciphertext = result.Ciphertext,
+            Nonce = result.Nonce
+        };
+    }
+
+    private EncryptionResult EncryptAesGcmSiv(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad, bool deterministicMode)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        var result = new AesGcmSivCore(effectivePolicy).Encrypt(plaintext, key, nonce, aad, deterministicMode);
+
+        return new EncryptionResult
+        {
+            Ciphertext = result.Ciphertext,
+            Nonce = result.Nonce
+        };
+    }
+
+    private EncryptionResult EncryptAscon(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad, AsconVariant variant, bool deterministicMode)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        var result = new AsconCore(effectivePolicy).Encrypt(plaintext, key, nonce, aad, variant, deterministicMode);
+
+        return new EncryptionResult
+        {
+            Ciphertext = result.Ciphertext,
+            Nonce = result.Nonce
+        };
+    }
+
+    private EncryptionResult EncryptAesCbcHmacSha256(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> aad, bool deterministicMode)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(securityPolicy);
+        var result = new AesCbcHmacCore(effectivePolicy).Encrypt(plaintext, key, nonce, aad, deterministicMode);
 
         return new EncryptionResult
         {
