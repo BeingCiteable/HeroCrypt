@@ -1,5 +1,5 @@
-using System.Buffers;
 using System.IO.Compression;
+using HeroCrypt.Primitives.Compression;
 
 namespace HeroCrypt.Primitives.OpenPgp;
 
@@ -65,9 +65,9 @@ public readonly struct PgpCompressedDataPacket : IEquatable<PgpCompressedDataPac
         byte[] compressedData = algorithm switch
         {
             PgpCompressionAlgorithm.Uncompressed => data.ToArray(),
-            PgpCompressionAlgorithm.Zip => CompressDeflate(data, compressionLevel),
-            PgpCompressionAlgorithm.Zlib => CompressZlib(data, compressionLevel),
-            PgpCompressionAlgorithm.BZip2 => throw new NotSupportedException("BZip2 compression is not supported. Use Zip or Zlib instead."),
+            PgpCompressionAlgorithm.Zip => DeflateCompression.Compress(data, compressionLevel),
+            PgpCompressionAlgorithm.Zlib => ZlibCompression.Compress(data, compressionLevel),
+            PgpCompressionAlgorithm.BZip2 => Bzip2Compression.Compress(data, compressionLevel),
             _ => throw new NotSupportedException($"Unknown compression algorithm: {algorithm}"),
         };
 
@@ -102,9 +102,9 @@ public readonly struct PgpCompressedDataPacket : IEquatable<PgpCompressedDataPac
         return Algorithm switch
         {
             PgpCompressionAlgorithm.Uncompressed => CopyUncompressed(maxDecompressedSize),
-            PgpCompressionAlgorithm.Zip => DecompressDeflate(CompressedData.Span, maxDecompressedSize),
-            PgpCompressionAlgorithm.Zlib => DecompressZlib(CompressedData.Span, maxDecompressedSize),
-            PgpCompressionAlgorithm.BZip2 => throw new NotSupportedException("BZip2 decompression is not supported."),
+            PgpCompressionAlgorithm.Zip => DeflateCompression.Decompress(CompressedData.Span, maxDecompressedSize),
+            PgpCompressionAlgorithm.Zlib => ZlibCompression.Decompress(CompressedData.Span, maxDecompressedSize),
+            PgpCompressionAlgorithm.BZip2 => Bzip2Compression.Decompress(CompressedData.Span, maxDecompressedSize),
             _ => throw new NotSupportedException($"Unknown compression algorithm: {Algorithm}"),
         };
     }
@@ -273,158 +273,4 @@ public readonly struct PgpCompressedDataPacket : IEquatable<PgpCompressedDataPac
     /// Inequality operator.
     /// </summary>
     public static bool operator !=(PgpCompressedDataPacket left, PgpCompressedDataPacket right) => !left.Equals(right);
-
-    private static byte[] CompressDeflate(ReadOnlySpan<byte> data, CompressionLevel level)
-    {
-        using var output = new MemoryStream();
-        using (var deflate = new DeflateStream(output, level, leaveOpen: true))
-        {
-#if NETSTANDARD2_0
-            var array = data.ToArray();
-            deflate.Write(array, 0, array.Length);
-#else
-            deflate.Write(data);
-#endif
-        }
-
-        return output.ToArray();
-    }
-
-    private static byte[] DecompressDeflate(ReadOnlySpan<byte> data, int maxDecompressedSize)
-    {
-        using var input = new MemoryStream(data.ToArray());
-        using var deflate = new DeflateStream(input, CompressionMode.Decompress);
-        return ReadBounded(deflate, maxDecompressedSize);
-    }
-
-    private static byte[] CompressZlib(ReadOnlySpan<byte> data, CompressionLevel level)
-    {
-        using var output = new MemoryStream();
-
-        // Write zlib header (CMF + FLG)
-        // CMF: CM=8 (deflate), CINFO=7 (32K window) => 0x78
-        // FLG: FCHECK=0x9C for level 6 (default), 0x01 for fastest, 0xDA for best
-        // FLG values for different compression levels
-        // SmallestSize (value 3) was added in .NET 7
-        byte flg = (int)level switch
-        {
-            (int)CompressionLevel.Fastest => 0x01,
-            3 => 0xDA, // SmallestSize
-            _ => 0x9C, // Optimal/default
-        };
-
-        // Adjust FCHECK so (CMF * 256 + FLG) is divisible by 31
-        byte cmf = 0x78;
-        int check = (cmf * 256 + flg) % 31;
-        if (check != 0)
-        {
-            flg = (byte)(flg + (31 - check));
-        }
-
-        output.WriteByte(cmf);
-        output.WriteByte(flg);
-
-        // Write deflate-compressed data
-        using (var deflate = new DeflateStream(output, level, leaveOpen: true))
-        {
-#if NETSTANDARD2_0
-            var array = data.ToArray();
-            deflate.Write(array, 0, array.Length);
-#else
-            deflate.Write(data);
-#endif
-        }
-
-        // Calculate and write Adler-32 checksum (big-endian)
-        uint adler = ComputeAdler32(data);
-        output.WriteByte((byte)(adler >> 24));
-        output.WriteByte((byte)(adler >> 16));
-        output.WriteByte((byte)(adler >> 8));
-        output.WriteByte((byte)adler);
-
-        return output.ToArray();
-    }
-
-    private static byte[] DecompressZlib(ReadOnlySpan<byte> data, int maxDecompressedSize)
-    {
-        if (data.Length < 6)
-        {
-            throw new InvalidDataException("Zlib data too short. Need at least 6 bytes for header and checksum.");
-        }
-
-        // Verify zlib header
-        byte cmf = data[0];
-        byte flg = data[1];
-
-        if ((cmf & 0x0F) != 8)
-        {
-            throw new InvalidDataException($"Invalid zlib compression method: {cmf & 0x0F}. Expected 8 (deflate).");
-        }
-
-        if ((cmf * 256 + flg) % 31 != 0)
-        {
-            throw new InvalidDataException("Invalid zlib header checksum.");
-        }
-
-        // Skip header (2 bytes), decompress, verify checksum
-        var compressedData = data.Slice(2, data.Length - 6);
-
-        using var input = new MemoryStream(compressedData.ToArray());
-        using var deflate = new DeflateStream(input, CompressionMode.Decompress);
-        var decompressed = ReadBounded(deflate, maxDecompressedSize);
-
-        // Verify Adler-32 checksum
-        uint expectedAdler = (uint)((data[data.Length - 4] << 24) |
-                                    (data[data.Length - 3] << 16) |
-                                    (data[data.Length - 2] << 8) |
-                                    data[data.Length - 1]);
-        uint actualAdler = ComputeAdler32(decompressed);
-
-        if (expectedAdler != actualAdler)
-        {
-            throw new InvalidDataException("Zlib checksum mismatch.");
-        }
-
-        return decompressed;
-    }
-
-    private static byte[] ReadBounded(Stream input, int maxDecompressedSize)
-    {
-        using var output = new MemoryStream();
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
-        try
-        {
-            int bytesRead;
-            while ((bytesRead = input.Read(buffer, 0, buffer.Length)) > 0)
-            {
-                if (output.Length > maxDecompressedSize - bytesRead)
-                {
-                    throw new InvalidDataException("Decompressed data exceeds the maximum allowed size.");
-                }
-
-                output.Write(buffer, 0, bytesRead);
-            }
-
-            return output.ToArray();
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
-        }
-    }
-
-    private static uint ComputeAdler32(ReadOnlySpan<byte> data)
-    {
-        const uint MOD_ADLER = 65521;
-        uint a = 1;
-        uint b = 0;
-
-        foreach (byte d in data)
-        {
-            a = (a + d) % MOD_ADLER;
-            b = (b + a) % MOD_ADLER;
-        }
-
-        return (b << 16) | a;
-    }
 }
