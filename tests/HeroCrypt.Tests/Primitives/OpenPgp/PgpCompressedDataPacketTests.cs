@@ -74,10 +74,28 @@ public class PgpCompressedDataPacketTests
         }
 
         [Fact]
-        public void Create_BZip2_ThrowsNotSupportedException()
+        public void Create_BZip2_CompressesData()
         {
-            Assert.Throws<NotSupportedException>(() =>
-                PgpCompressedDataPacket.Create(TestData, PgpCompressionAlgorithm.BZip2));
+            var packet = PgpCompressedDataPacket.Create(TestData, PgpCompressionAlgorithm.BZip2);
+
+            Assert.Equal(PgpCompressionAlgorithm.BZip2, packet.Algorithm);
+            Assert.True(packet.CompressedData.Length >= 14);
+            Assert.Equal((byte)'B', packet.CompressedData.Span[0]);
+            Assert.Equal((byte)'Z', packet.CompressedData.Span[1]);
+            Assert.Equal((byte)'h', packet.CompressedData.Span[2]);
+            Assert.Equal(TestData, packet.Decompress());
+        }
+
+        [Theory]
+        [InlineData(CompressionLevel.Fastest)]
+        [InlineData(CompressionLevel.Optimal)]
+        [InlineData(CompressionLevel.SmallestSize)]
+        public void Create_BZip2_DifferentLevels_AllDecompress(CompressionLevel level)
+        {
+            var packet = PgpCompressedDataPacket.Create(TestData, PgpCompressionAlgorithm.BZip2, level);
+            var decompressed = packet.Decompress();
+
+            Assert.Equal(TestData, decompressed);
         }
 
         [Theory]
@@ -115,6 +133,7 @@ public class PgpCompressedDataPacketTests
         [Theory]
         [InlineData(PgpCompressionAlgorithm.Zip)]
         [InlineData(PgpCompressionAlgorithm.Zlib)]
+        [InlineData(PgpCompressionAlgorithm.BZip2)]
         public void Decompress_ExpansionPastLimit_Throws(PgpCompressionAlgorithm algorithm)
         {
             var data = new byte[4096];
@@ -168,11 +187,20 @@ public class PgpCompressedDataPacketTests
         }
 
         [Fact]
-        public void Decompress_BZip2_ThrowsNotSupportedException()
+        public void Decompress_BZip2_RoundTrips()
+        {
+            var packet = PgpCompressedDataPacket.Create(TestData, PgpCompressionAlgorithm.BZip2);
+            var decompressed = packet.Decompress();
+
+            Assert.Equal(TestData, decompressed);
+        }
+
+        [Fact]
+        public void Decompress_BZip2_InvalidData_ThrowsInvalidDataException()
         {
             var packet = new PgpCompressedDataPacket(PgpCompressionAlgorithm.BZip2, new byte[] { 0x42, 0x5A });
 
-            Assert.Throws<NotSupportedException>(packet.Decompress);
+            Assert.Throws<InvalidDataException>(packet.Decompress);
         }
 
         [Fact]
@@ -343,6 +371,7 @@ public class PgpCompressedDataPacketTests
         [InlineData(PgpCompressionAlgorithm.Uncompressed)]
         [InlineData(PgpCompressionAlgorithm.Zip)]
         [InlineData(PgpCompressionAlgorithm.Zlib)]
+        [InlineData(PgpCompressionAlgorithm.BZip2)]
         public void RoundTrip_AllAlgorithms_Preserved(PgpCompressionAlgorithm algorithm)
         {
             var original = PgpCompressedDataPacket.Create(TestData, algorithm);

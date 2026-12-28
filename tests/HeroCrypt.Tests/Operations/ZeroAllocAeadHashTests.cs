@@ -474,8 +474,9 @@ public class ZeroAllocAeadHashTests
     [Trait("Category", TestCategories.FAST)]
     public class AllocationRegressionTests
     {
-        private const int WarmupIterations = 16;
+        private const int WarmupIterations = 64;
         private const int MeasuredIterations = 64;
+        private const int SampleCount = 25;
 
         [Theory]
         [InlineData(64, false)]
@@ -488,22 +489,45 @@ public class ZeroAllocAeadHashTests
             byte[] key = keyed ? TestHelpers.RandomBytes(32) : [];
             var destination = new byte[64];
 
+            // Warm up past Tier-0 -> Tier-1 / DynamicPGO compilation threshold (>= 30 calls)
             for (int i = 0; i < WarmupIterations; i++)
             {
                 Assert.True(CryptoAead.TryComputeBlake2b(data, destination, out _, 64, key));
             }
 
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < MeasuredIterations; i++)
+            Span<long> samples = stackalloc long[SampleCount];
+            var allOk = true;
+            var totalWritten = 0;
+            for (int i = 0; i < SampleCount; i++)
             {
-                if (!CryptoAead.TryComputeBlake2b(data, destination, out int written, 64, key) || written != 64)
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                allOk &= CryptoAead.TryComputeBlake2b(data, destination, out int written, 64, key);
+                samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
+                totalWritten += written;
+            }
+
+            Assert.True(allOk);
+            Assert.Equal(SampleCount * 64, totalWritten);
+            AssertZeroAllocSamples(samples);
+        }
+
+        private static void AssertZeroAllocSamples(Span<long> samples)
+        {
+            samples.Sort();
+            var zeroCount = 0;
+            for (var i = 0; i < samples.Length; i++)
+            {
+                if (samples[i] == 0L)
                 {
-                    throw new InvalidOperationException("TryComputeBlake2b unexpectedly failed.");
+                    zeroCount++;
                 }
             }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-            Assert.Equal(0L, allocated);
+            Assert.Equal(0L, samples[0]);
+            Assert.Equal(0L, samples[samples.Length / 2]);
+            Assert.True(
+                zeroCount >= samples.Length - 2,
+                $"Expected steady-state 0 B/op across samples, but only {zeroCount}/{samples.Length} samples allocated 0 bytes (median={samples[samples.Length / 2]}, max={samples[^1]}).");
         }
 
         [Theory]

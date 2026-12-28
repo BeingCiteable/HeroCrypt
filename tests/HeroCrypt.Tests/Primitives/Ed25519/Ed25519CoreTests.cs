@@ -413,11 +413,26 @@ public class Ed25519CoreTests
         [Fact]
         public void DerivePublicKey_InvalidSize_ThrowsArgumentException()
         {
-            var invalidKey = TestHelpers.RandomBytes(PRIVATE_KEY_SIZE - 1);
+            // Non-DER buffers (first byte != 0x30 ASN.1 SEQUENCE tag) of invalid lengths must throw ArgumentException.
+            int[] invalidLengths = [0, 1, 16, PRIVATE_KEY_SIZE - 1, PRIVATE_KEY_SIZE + 1, 48, 63, 65];
+            foreach (var length in invalidLengths)
+            {
+                var invalidKey = new byte[length];
+                Array.Fill(invalidKey, (byte)0x42);
 
-            CryptoAssertions.AssertExceptionContains<ArgumentException>(
-                () => core.DerivePublicKey(invalidKey),
-                "32-byte seed");
+                CryptoAssertions.AssertExceptionContains<ArgumentException>(
+                    () => core.DerivePublicKey(invalidKey),
+                    "32-byte seed");
+            }
+
+            // Buffers starting with ASN.1 SEQUENCE tag 0x30 are parsed as RFC 8410 DER PKCS#8 and throw KeyFormatException when malformed.
+            var malformedDer31 = new byte[PRIVATE_KEY_SIZE - 1];
+            malformedDer31[0] = 0x30;
+            Assert.Throws<KeyFormatException>(() => core.DerivePublicKey(malformedDer31));
+
+            var malformedDer48 = new byte[48];
+            malformedDer48[0] = 0x30;
+            Assert.Throws<KeyFormatException>(() => core.DerivePublicKey(malformedDer48));
         }
 
         [Fact]

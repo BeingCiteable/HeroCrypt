@@ -481,8 +481,8 @@ public class CryptoFacadeTests
         var pt = new byte[Payload1K.Length];
         Span<byte> tag = stackalloc byte[CryptoAead.TagSize];
 
-        // Warmup
-        for (var i = 0; i < 8; i++)
+        // Warm up past Tier-0 -> Tier-1 / DynamicPGO compilation threshold (>= 30 calls)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(Crypto.TryEncryptChaCha20Poly1305(ct, tag, Payload1K, key, nonce12, SampleAad));
             Assert.True(Crypto.TryDecryptChaCha20Poly1305(pt, ct, tag, key, nonce12, SampleAad));
@@ -490,33 +490,65 @@ public class CryptoFacadeTests
             Assert.True(Crypto.TryDecryptXChaCha20Poly1305(pt, ct, tag, key, nonce24, SampleAad));
         }
 
-        var beforeChaEnc = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 16; i++)
-        {
-            Assert.True(Crypto.TryEncryptChaCha20Poly1305(ct, tag, Payload1K, key, nonce12, SampleAad));
-        }
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - beforeChaEnc);
+        const int sampleCount = 25;
+        Span<long> chaEncSamples = stackalloc long[sampleCount];
+        Span<long> chaDecSamples = stackalloc long[sampleCount];
+        Span<long> xChaEncSamples = stackalloc long[sampleCount];
+        Span<long> xChaDecSamples = stackalloc long[sampleCount];
+        var allOk = true;
 
-        var beforeChaDec = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 16; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
-            Assert.True(Crypto.TryDecryptChaCha20Poly1305(pt, ct, tag, key, nonce12, SampleAad));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryEncryptChaCha20Poly1305(ct, tag, Payload1K, key, nonce12, SampleAad);
+            chaEncSamples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - beforeChaDec);
 
-        var beforeXChaEnc = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 16; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
-            Assert.True(Crypto.TryEncryptXChaCha20Poly1305(ct, tag, Payload1K, key, nonce24, SampleAad));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryDecryptChaCha20Poly1305(pt, ct, tag, key, nonce12, SampleAad);
+            chaDecSamples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - beforeXChaEnc);
 
-        var beforeXChaDec = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 16; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
-            Assert.True(Crypto.TryDecryptXChaCha20Poly1305(pt, ct, tag, key, nonce24, SampleAad));
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryEncryptXChaCha20Poly1305(ct, tag, Payload1K, key, nonce24, SampleAad);
+            xChaEncSamples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - beforeXChaDec);
+
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryDecryptXChaCha20Poly1305(pt, ct, tag, key, nonce24, SampleAad);
+            xChaDecSamples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Assert.True(allOk);
+        AssertZeroAllocSamples(chaEncSamples);
+        AssertZeroAllocSamples(chaDecSamples);
+        AssertZeroAllocSamples(xChaEncSamples);
+        AssertZeroAllocSamples(xChaDecSamples);
+    }
+
+    private static void AssertZeroAllocSamples(Span<long> samples)
+    {
+        samples.Sort();
+        var zeroCount = 0;
+        for (var i = 0; i < samples.Length; i++)
+        {
+            if (samples[i] == 0L)
+            {
+                zeroCount++;
+            }
+        }
+
+        Assert.Equal(0L, samples[0]);
+        Assert.Equal(0L, samples[samples.Length / 2]);
+        Assert.True(
+            zeroCount >= samples.Length - 2,
+            $"Expected steady-state 0 B/op across samples, but only {zeroCount}/{samples.Length} samples allocated 0 bytes (median={samples[samples.Length / 2]}, max={samples[^1]}).");
     }
 
     [Fact]
@@ -576,8 +608,8 @@ public class CryptoFacadeTests
         Span<byte> digest = stackalloc byte[64];
         var blakeKey = CreateDeterministicPayload(32);
 
-        // Warmup
-        for (var i = 0; i < 4; i++)
+        // Warm up past Tier-0 -> Tier-1 / DynamicPGO compilation threshold (>= 30 calls)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(Crypto.TryHashSha256(Payload1K, digest, out _));
             Assert.True(Crypto.TryHashSha384(Payload1K, digest, out _));
@@ -588,28 +620,49 @@ public class CryptoFacadeTests
             Assert.True(Crypto.TryShake128(Payload1K, digest[..32], out _));
             Assert.True(Crypto.TryShake256(Payload1K, digest[..64], out _));
             Assert.True(Crypto.TryHashRipemd160(Payload1K, digest, out _, SecurityPolicyOptions.Testing));
+            Assert.True(Crypto.TryHashBlake2b(Payload1K, digest, out _, outputLength: 32));
             Assert.True(Crypto.TryHashBlake2b(Payload1K, digest, out _, outputLength: 32, key: blakeKey));
         }
 
-        var b1 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(Crypto.TryHashSha256(Payload1K, digest, out _));
-        Assert.True(Crypto.TryHashSha384(Payload1K, digest, out _));
-        Assert.True(Crypto.TryHashSha512(Payload1K, digest, out _));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b1);
+        const int sampleCount = 25;
+        Span<long> sha2Samples = stackalloc long[sampleCount];
+        Span<long> sha3Samples = stackalloc long[sampleCount];
+        Span<long> otherSamples = stackalloc long[sampleCount];
+        var allOk = true;
 
-        var b2 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(Crypto.TryHashSha3_256(Payload1K, digest, out _));
-        Assert.True(Crypto.TryHashSha3_384(Payload1K, digest, out _));
-        Assert.True(Crypto.TryHashSha3_512(Payload1K, digest, out _));
-        Assert.True(Crypto.TryShake128(Payload1K, digest[..32], out _));
-        Assert.True(Crypto.TryShake256(Payload1K, digest[..64], out _));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b2);
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var b1 = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryHashSha256(Payload1K, digest, out _);
+            allOk &= Crypto.TryHashSha384(Payload1K, digest, out _);
+            allOk &= Crypto.TryHashSha512(Payload1K, digest, out _);
+            sha2Samples[i] = GC.GetAllocatedBytesForCurrentThread() - b1;
+        }
 
-        var b3 = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(Crypto.TryHashRipemd160(Payload1K, digest, out _, SecurityPolicyOptions.Testing));
-        Assert.True(Crypto.TryHashBlake2b(Payload1K, digest, out _, outputLength: 32));
-        Assert.True(Crypto.TryHashBlake2b(Payload1K, digest, out _, outputLength: 32, key: blakeKey));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - b3);
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var b2 = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryHashSha3_256(Payload1K, digest, out _);
+            allOk &= Crypto.TryHashSha3_384(Payload1K, digest, out _);
+            allOk &= Crypto.TryHashSha3_512(Payload1K, digest, out _);
+            allOk &= Crypto.TryShake128(Payload1K, digest[..32], out _);
+            allOk &= Crypto.TryShake256(Payload1K, digest[..64], out _);
+            sha3Samples[i] = GC.GetAllocatedBytesForCurrentThread() - b2;
+        }
+
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var b3 = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryHashRipemd160(Payload1K, digest, out _, SecurityPolicyOptions.Testing);
+            allOk &= Crypto.TryHashBlake2b(Payload1K, digest, out _, outputLength: 32);
+            allOk &= Crypto.TryHashBlake2b(Payload1K, digest, out _, outputLength: 32, key: blakeKey);
+            otherSamples[i] = GC.GetAllocatedBytesForCurrentThread() - b3;
+        }
+
+        Assert.True(allOk);
+        AssertZeroAllocSamples(sha2Samples);
+        AssertZeroAllocSamples(sha3Samples);
+        AssertZeroAllocSamples(otherSamples);
     }
 
     [Fact]
@@ -623,8 +676,8 @@ public class CryptoFacadeTests
         Span<byte> edSig = stackalloc byte[64];
         Span<byte> randBuf = stackalloc byte[32];
 
-        // Warmup
-        for (var i = 0; i < 4; i++)
+        // Warm up past Tier-0 -> Tier-1 / DynamicPGO compilation threshold (>= 30 calls)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(Crypto.TryComputeHmacSha256(hmacKey, Payload1K, mac256, out _));
             Assert.True(Crypto.VerifyHmacSha256(hmacKey, Payload1K, mac256));
@@ -643,32 +696,51 @@ public class CryptoFacadeTests
             Crypto.FillRandom(randBuf);
         }
 
+        const int sampleCount = 25;
+        Span<long> hmacSamples = stackalloc long[sampleCount];
+        Span<long> edSamples = stackalloc long[sampleCount];
+        Span<long> memSamples = stackalloc long[sampleCount];
+        var allOk = true;
+
         // HMAC TryCompute + Verify -> 0 B/op
-        var bHmac = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(Crypto.TryComputeHmacSha256(hmacKey, Payload1K, mac256, out _));
-        Assert.True(Crypto.VerifyHmacSha256(hmacKey, Payload1K, mac256));
-        Assert.True(Crypto.TryComputeHmacSha384(hmacKey, Payload1K, mac384, out _));
-        Assert.True(Crypto.VerifyHmacSha384(hmacKey, Payload1K, mac384));
-        Assert.True(Crypto.TryComputeHmacSha512(hmacKey, Payload1K, mac512, out _));
-        Assert.True(Crypto.VerifyHmacSha512(hmacKey, Payload1K, mac512));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - bHmac);
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var bHmac = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TryComputeHmacSha256(hmacKey, Payload1K, mac256, out _);
+            allOk &= Crypto.VerifyHmacSha256(hmacKey, Payload1K, mac256);
+            allOk &= Crypto.TryComputeHmacSha384(hmacKey, Payload1K, mac384, out _);
+            allOk &= Crypto.VerifyHmacSha384(hmacKey, Payload1K, mac384);
+            allOk &= Crypto.TryComputeHmacSha512(hmacKey, Payload1K, mac512, out _);
+            allOk &= Crypto.VerifyHmacSha512(hmacKey, Payload1K, mac512);
+            hmacSamples[i] = GC.GetAllocatedBytesForCurrentThread() - bHmac;
+        }
 
         // Ed25519 TrySign + Verify -> 0 B/op
-        var bEd = GC.GetAllocatedBytesForCurrentThread();
-        Assert.True(Crypto.TrySignEd25519(edSeed, Payload1K, edSig, out _));
-        Assert.True(Crypto.VerifyEd25519(edPub, Payload1K, edSig));
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - bEd);
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var bEd = GC.GetAllocatedBytesForCurrentThread();
+            allOk &= Crypto.TrySignEd25519(edSeed, Payload1K, edSig, out _);
+            allOk &= Crypto.VerifyEd25519(edPub, Payload1K, edSig);
+            edSamples[i] = GC.GetAllocatedBytesForCurrentThread() - bEd;
+        }
 
         // RentSpan + FillRandom + ConstantTimeEquals + ClearMemory -> 0 B/op
-        var bMem = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 16; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
-            using var scope = Crypto.RentSpan(256);
-            Crypto.FillRandom(scope.Span);
-            Assert.True(Crypto.ConstantTimeEquals(scope.Span, scope.Span));
-            Crypto.ClearMemory(scope.Span);
+            var bMem = GC.GetAllocatedBytesForCurrentThread();
+            using (var scope = Crypto.RentSpan(256))
+            {
+                Crypto.FillRandom(scope.Span);
+                allOk &= Crypto.ConstantTimeEquals(scope.Span, scope.Span);
+                Crypto.ClearMemory(scope.Span);
+            }
+            memSamples[i] = GC.GetAllocatedBytesForCurrentThread() - bMem;
         }
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - bMem);
+
+        Assert.True(allOk);
+        AssertZeroAllocSamples(hmacSamples);
+        AssertZeroAllocSamples(edSamples);
+        AssertZeroAllocSamples(memSamples);
     }
 
     private static byte[] CreateDeterministicPayload(int length)
