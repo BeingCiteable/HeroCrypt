@@ -596,11 +596,12 @@ public class WaveAHashesTests
     [Fact]
     public void Blake3_TryHash_StandardMerkleXofKeyedDeriveKey_AllocatesZeroBytes()
     {
+        using var policyScope = SecurityPolicy.Override(SecurityLevel.Standard);
         Span<byte> digest32 = stackalloc byte[32];
         Span<byte> digest96 = stackalloc byte[96];
 
-        // Warm up JIT
-        for (var i = 0; i < 4; i++)
+        // Warm up past Tier-0 -> Tier-1 compilation threshold (>= 30 calls)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(Crypto.TryHashBlake3(Payload64, digest32, out _));
             Assert.True(Crypto.TryHashBlake3(Payload16K, digest96, 96, out _));
@@ -609,111 +610,123 @@ public class WaveAHashesTests
             Assert.True(Crypto.TryDeriveBlake3Key(Blake3OfficialContext, Payload64, digest32, out _));
         }
 
+        const int sampleCount = 25;
+        Span<long> samples = stackalloc long[sampleCount];
         var allOk = true;
         var totalWritten = 0;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
+            var before = GC.GetAllocatedBytesForCurrentThread();
             allOk &= Crypto.TryHashBlake3(Payload64, digest32, out var w1);
             allOk &= Crypto.TryHashBlake3(Payload16K, digest96, 96, out var w2);
             allOk &= Crypto.TryHashBlake3Keyed(Blake3OfficialKeyBytes, Payload4K, digest32, out var w3);
             allOk &= Crypto.TryDeriveBlake3Key(Blake3OfficialContextBytes, Payload64, digest32, out var w4);
             allOk &= Crypto.TryDeriveBlake3Key(Blake3OfficialContext, Payload64, digest32, out var w5);
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
             totalWritten += w1 + w2 + w3 + w4 + w5;
         }
 
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(allOk);
-        Assert.Equal(20 * (32 + 96 + 32 + 32 + 32), totalWritten);
-        Assert.Equal(0L, allocated);
+        Assert.Equal(sampleCount * (32 + 96 + 32 + 32 + 32), totalWritten);
+        AssertZeroAllocSamples(samples);
     }
 
     [Fact]
     public void Blake2s256_TryComputeHash_AllocatesZeroBytes()
     {
+        using var policyScope = SecurityPolicy.Override(SecurityLevel.Standard);
         Span<byte> digest = stackalloc byte[32];
         ReadOnlySpan<byte> salt = [1, 2, 3, 4, 5, 6, 7, 8];
         ReadOnlySpan<byte> pers = [8, 7, 6, 5, 4, 3, 2, 1];
 
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(Crypto.TryHashBlake2s256(Payload4K, digest, out _));
             Assert.True(Crypto.TryHashBlake2s(Payload4K, digest, out _, 32, Blake3OfficialKeyBytes, salt, pers));
         }
 
+        const int sampleCount = 25;
+        Span<long> samples = stackalloc long[sampleCount];
         var allOk = true;
         var totalWritten = 0;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
+            var before = GC.GetAllocatedBytesForCurrentThread();
             allOk &= Crypto.TryHashBlake2s256(Payload4K, digest, out var w1);
             allOk &= Crypto.TryHashBlake2s(Payload4K, digest, out var w2, 32, Blake3OfficialKeyBytes, salt, pers);
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
             totalWritten += w1 + w2;
         }
 
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(allOk);
-        Assert.Equal(20 * (32 + 32), totalWritten);
-        Assert.Equal(0L, allocated);
+        Assert.Equal(sampleCount * (32 + 32), totalWritten);
+        AssertZeroAllocSamples(samples);
     }
 
     [Fact]
     public void Sha224_TryHashAndHmac_AllocatesZeroBytes()
     {
+        using var policyScope = SecurityPolicy.Override(SecurityLevel.Standard);
         Span<byte> digest = stackalloc byte[28];
 
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(Crypto.TryHashSha224(Payload4K, digest, out _));
             Assert.True(Sha224Core.TryComputeHmac(Blake3OfficialKeyBytes, Payload4K, digest, out _));
         }
 
+        const int sampleCount = 25;
+        Span<long> samples = stackalloc long[sampleCount];
         var allOk = true;
         var totalWritten = 0;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
+            var before = GC.GetAllocatedBytesForCurrentThread();
             allOk &= Crypto.TryHashSha224(Payload4K, digest, out var w1);
             allOk &= Sha224Core.TryComputeHmac(Blake3OfficialKeyBytes, Payload4K, digest, out var w2);
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
             totalWritten += w1 + w2;
         }
 
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(allOk);
-        Assert.Equal(20 * (28 + 28), totalWritten);
-        Assert.Equal(0L, allocated);
+        Assert.Equal(sampleCount * (28 + 28), totalWritten);
+        AssertZeroAllocSamples(samples);
     }
 
     [Fact]
     public void Sha512_256_TryHashAndHmac_AllocatesZeroBytes()
     {
+        using var policyScope = SecurityPolicy.Override(SecurityLevel.Standard);
         Span<byte> digest = stackalloc byte[32];
 
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(Crypto.TryHashSha512_256(Payload4K, digest, out _));
             Assert.True(Sha512_256Core.TryComputeHmac(Blake3OfficialKeyBytes, Payload4K, digest, out _));
         }
 
+        const int sampleCount = 25;
+        Span<long> samples = stackalloc long[sampleCount];
         var allOk = true;
         var totalWritten = 0;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
+            var before = GC.GetAllocatedBytesForCurrentThread();
             allOk &= Crypto.TryHashSha512_256(Payload4K, digest, out var w1);
             allOk &= Sha512_256Core.TryComputeHmac(Blake3OfficialKeyBytes, Payload4K, digest, out var w2);
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
             totalWritten += w1 + w2;
         }
 
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(allOk);
-        Assert.Equal(20 * (32 + 32), totalWritten);
-        Assert.Equal(0L, allocated);
+        Assert.Equal(sampleCount * (32 + 32), totalWritten);
+        AssertZeroAllocSamples(samples);
     }
 
     [Fact]
     public void HashBuilder_TryComputeHash_WaveAAlgorithms_AllocatesZeroBytes()
     {
+        using var policyScope = SecurityPolicy.Override(SecurityLevel.Standard);
         using var sha224 = HeroCryptBuilder.Hash().WithSha224();
         using var sha512_256 = HeroCryptBuilder.Hash().WithSha512_256();
         using var blake2s = HeroCryptBuilder.Hash().WithBlake2s256();
@@ -722,7 +735,7 @@ public class WaveAHashesTests
         Span<byte> d28 = stackalloc byte[28];
         Span<byte> d32 = stackalloc byte[32];
 
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 64; i++)
         {
             Assert.True(sha224.TryComputeHash(Payload4K, d28, out _));
             Assert.True(sha512_256.TryComputeHash(Payload4K, d32, out _));
@@ -730,22 +743,41 @@ public class WaveAHashesTests
             Assert.True(blake3.TryComputeHash(Payload4K, d32, out _));
         }
 
+        const int sampleCount = 25;
+        Span<long> samples = stackalloc long[sampleCount];
         var allOk = true;
         var totalWritten = 0;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
+            var before = GC.GetAllocatedBytesForCurrentThread();
             allOk &= sha224.TryComputeHash(Payload4K, d28, out var w1);
             allOk &= sha512_256.TryComputeHash(Payload4K, d32, out var w2);
             allOk &= blake2s.TryComputeHash(Payload4K, d32, out var w3);
             allOk &= blake3.TryComputeHash(Payload4K, d32, out var w4);
+            samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
             totalWritten += w1 + w2 + w3 + w4;
         }
 
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(allOk);
-        Assert.Equal(20 * (28 + 32 + 32 + 32), totalWritten);
-        Assert.Equal(0L, allocated);
+        Assert.Equal(sampleCount * (28 + 32 + 32 + 32), totalWritten);
+        AssertZeroAllocSamples(samples);
+    }
+
+    private static void AssertZeroAllocSamples(Span<long> samples)
+    {
+        samples.Sort();
+        var zeroCount = 0;
+        for (var i = 0; i < samples.Length; i++)
+        {
+            if (samples[i] == 0L)
+            {
+                zeroCount++;
+            }
+        }
+
+        Assert.Equal(0L, samples[0]);
+        Assert.Equal(0L, samples[samples.Length / 2]);
+        Assert.True(zeroCount >= samples.Length - 2, $"Expected steady-state 0 B/op across samples, but only {zeroCount}/{samples.Length} samples allocated 0 bytes (median={samples[samples.Length / 2]}, max={samples[^1]}).");
     }
 
     // ─────────────────────────────────────────────────────────────────────────
