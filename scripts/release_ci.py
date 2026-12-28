@@ -12,10 +12,19 @@ import subprocess
 WORKFLOW_PATH = ".github/workflows/ci.yml"
 WORKFLOW_NAME = "Build and Test"
 REQUIRED_JOBS = {
-    f"Build and Test ({os}, {framework})": ("Build", "Run tests")
-    for os in ("ubuntu-latest", "windows-latest", "macos-latest")
+    f"Build and Test ({os}, {framework})"
+    for os in ("ubuntu-latest", "windows-latest")
     for framework in ("net8.0", "net9.0", "net10.0", "net11.0")
 }
+REQUIRED_JOBS = {
+    job: ("Build", "Run tests") for job in REQUIRED_JOBS
+}
+REQUIRED_JOBS["Build and Test (macos-latest)"] = (
+    "Build (net8.0)", "Run tests (net8.0)",
+    "Build (net9.0)", "Run tests (net9.0)",
+    "Build (net10.0)", "Run tests (net10.0)",
+    "Build (net11.0)", "Run tests (net11.0)",
+)
 REQUIRED_JOBS.update({
     "Extract Build Configuration": ("Extract configuration",),
     "Verify coverage report": ("Validate coverage and publish summary",),
