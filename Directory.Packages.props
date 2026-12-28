@@ -19,7 +19,7 @@
     <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Build.Tasks.Git" Version="11.0.101" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
-    <PackageVersion Include="System.Formats.Asn1" Version="10.0.16" />
+    <PackageVersion Include="System.Formats.Asn1" Version="11.0.1" />
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
   </ItemGroup>
 
