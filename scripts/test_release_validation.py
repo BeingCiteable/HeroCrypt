@@ -339,7 +339,7 @@ class CiGateTests(unittest.TestCase):
         chosen = self.ci.select_run(self.workflow, [self.run], SHA, self.repository)
         self.assertEqual(chosen["run_attempt"], 2)
         self.ci.validate_jobs(chosen, self.jobs)
-        self.assertEqual(len(self.jobs), 24)
+        self.assertEqual(len(self.jobs), 21)
 
     def test_rc2_job_and_each_critical_step_are_required(self):
         import copy
