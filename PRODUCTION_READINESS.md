@@ -85,9 +85,18 @@ freshness. A mathematically valid key is not necessarily an authorized recipient
 | AEAD | AES and ChaCha-family implementations and platform backends | Unique nonces where required; verify associated context and handle authentication failure |
 | Ed25519/X25519 | Managed implementations with test vectors | No blanket constant-time or independent-audit certification |
 | RSA/ECDSA | Runtime cryptography; secp256k1 uses HeroCrypt's managed SEC 2/RFC 6979 implementation | Validate runtime support, key sizes and usage; managed secp256k1 is variable-time and not qualified against timing/cache side channels |
-| ML-KEM/ML-DSA/SLH-DSA | .NET 10 native APIs, platform dependent | Probe support at runtime; a standardized primitive is not an audited application protocol |
+| ML-KEM/ML-DSA/SLH-DSA | .NET 10+ native APIs (platform dependent); ML-DSA also includes HeroCrypt's pure-managed FIPS 204 `ManagedMLDsa` fallback across `netstandard2.0`–`net9.0` and OSes without native ML-DSA | Prefer .NET 10+ native OS providers for high-assurance signing; see ML-DSA native and managed readiness below |
 | BIP39/BIP32 | Official English mnemonic list; checksum validation; private-parent HD derivation | No public-parent derivation or xprv/xpub import/export; review historical recovery guidance |
 | Shamir sharing | Trusted-dealer confidentiality primitive | Authenticate shares and session metadata separately; enforce the original threshold |
+
+### ML-DSA native and managed readiness
+
+`MLDsaOperations` and `MLDsaKeyHandle` operate across all six target frameworks (`netstandard2.0`, `netstandard2.1`, `net8.0`, `net9.0`, `net10.0`, `net11.0`) and all operating systems:
+
+- **Native backend (`.NET 10+` when `System.Security.Cryptography.MLDsa.IsSupported` is true):** Delegates directly to OS-backed native ML-DSA (Windows CNG / OpenSSL 3.5+). Reusable handles (`MLDsaKeyHandle.TrySign`, `MLDsaKeyHandle.Verify`, `MLDsaBinaryKeyPair.TrySign`, `MLDsaBinaryKeyPair.Verify`) allocate `0 B/op` in steady state on `.NET 11` `win-x64`.
+- **Managed fallback (`ManagedMLDsa` on `netstandard2.0`–`net9.0`, and `.NET 10+` platforms without native OS ML-DSA such as macOS):** Implements NIST FIPS 204 (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) in pure managed C#.
+- **Interoperability & vector verification:** `ManagedMLDsa` is verified byte-for-byte for key generation, deterministic signing, hedged signing/verification, external-mu signing/verification, and RFC 9881 DER SPKI/PKCS#8 encodings against BouncyCastle 2.7.0 (`ManagedMLDsaTests`), native `.NET 10+` / `.NET 11` `System.Security.Cryptography.MLDsa`, and FIPS 204 deterministic known-answer vectors (`Jose131FeedbackTests`), alongside negative canonical-hint, norm-bound, and raw private-key validation checks. No independent NIST ACVP lab certification or third-party security audit is claimed.
+- **Constant-time and timing-channel caveat below `.NET 10`:** Although `ManagedMLDsa` uses fixed-point reciprocals in `Decompose` to avoid variable-time integer division, pure-managed C# running under the CLR/JIT on `netstandard2.0`–`net9.0` does **not** carry a hardware-verified constant-time guarantee against JIT codegen differences, cache-timing, branch-prediction, garbage-collector pauses, or microarchitectural side channels during signing. For remotely observable or high-assurance production signing workloads, deploy on `.NET 10+` with native OS `MLDsa` (`MLDsa.IsSupported == true`) or isolate private keys in an HSM/KMS. Public-key signature verification operates on public inputs only and does not expose secret signing material.
 
 .NET Standard 2.0 compatibility does not guarantee that all APIs work on every
 .NET Standard consumer. Native and newer-runtime features may throw. The .NET

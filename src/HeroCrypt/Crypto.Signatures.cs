@@ -225,6 +225,45 @@ public static partial class Crypto
         => CryptoSignatures.TrySignEcdsa(privateKey, data, curveSizeBits, hashAlgorithm, destination, out bytesWritten);
 
     /// <summary>
+    /// Signs data using a pre-imported <see cref="ECDsa"/> key instance into a caller-provided buffer in IEEE P1363 (r || s) format
+    /// using the canonical JOSE hash for the curve (ES256/ES384/ES512).
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> private key instance.</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="destination">The destination buffer (at least 64, 96, or 132 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><see langword="true"/> if the signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TrySignEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        int curveSizeBits,
+        Span<byte> destination,
+        out int bytesWritten)
+        => CryptoSignatures.TrySignEcdsa(key, data, curveSizeBits, destination, out bytesWritten);
+
+    /// <summary>
+    /// Signs data using a pre-imported <see cref="ECDsa"/> key instance into a caller-provided buffer in IEEE P1363 (r || s) format.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> private key instance.</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="destination">The destination buffer (at least 64, 96, or 132 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><see langword="true"/> if the signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TrySignEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        int curveSizeBits,
+        HashAlgorithmName hashAlgorithm,
+        Span<byte> destination,
+        out int bytesWritten)
+        => CryptoSignatures.TrySignEcdsa(key, data, curveSizeBits, hashAlgorithm, destination, out bytesWritten);
+
+    /// <summary>
     /// Verifies an IEEE P1363 ECDSA signature using an ECDSA SubjectPublicKeyInfo DER public key
     /// and the canonical JOSE hash for the curve (ES256/ES384/ES512).
     /// </summary>
@@ -258,6 +297,41 @@ public static partial class Crypto
         int curveSizeBits,
         HashAlgorithmName hashAlgorithm)
         => CryptoSignatures.VerifyEcdsa(publicKeySpki, data, signature, curveSizeBits, hashAlgorithm);
+
+    /// <summary>
+    /// Verifies an IEEE P1363 ECDSA signature using a pre-imported <see cref="ECDsa"/> key instance
+    /// and the canonical JOSE hash for the curve (ES256/ES384/ES512).
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> public or private key instance.</param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The IEEE P1363 (r || s) signature bytes (64, 96, or 132 bytes).</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature is invalid or does not match.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool VerifyEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        int curveSizeBits)
+        => CryptoSignatures.VerifyEcdsa(key, data, signature, curveSizeBits);
+
+    /// <summary>
+    /// Verifies an IEEE P1363 ECDSA signature using a pre-imported <see cref="ECDsa"/> key instance.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="ECDsa"/> public or private key instance.</param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The IEEE P1363 (r || s) signature bytes (64, 96, or 132 bytes).</param>
+    /// <param name="curveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature is invalid or does not match.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool VerifyEcdsa(
+        ECDsa key,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        int curveSizeBits,
+        HashAlgorithmName hashAlgorithm)
+        => CryptoSignatures.VerifyEcdsa(key, data, signature, curveSizeBits, hashAlgorithm);
 
     // ═══════════════════════════════════════════════════════════════════════════
     // RSA (RS256/384/512 & PS256/384/512)
@@ -300,6 +374,27 @@ public static partial class Crypto
         => CryptoSignatures.TrySignRsa(privateKeyPkcs8, data, hashAlgorithm, padding, destination, out bytesWritten);
 
     /// <summary>
+    /// Signs data using a pre-imported <see cref="RSA"/> key instance into a caller-provided buffer
+    /// (JOSE RS256/384/512 and PS256/384/512), enforcing the 2048-bit minimum key size contract.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="RSA"/> private key instance (minimum 2048 bits).</param>
+    /// <param name="data">The message bytes to sign.</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="padding">The signature padding (<see cref="RSASignaturePadding.Pkcs1"/> or <see cref="RSASignaturePadding.Pss"/>).</param>
+    /// <param name="destination">The destination buffer for the signature bytes.</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of signature bytes written.</param>
+    /// <returns><see langword="true"/> if the signature was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TrySignRsa(
+        RSA key,
+        ReadOnlySpan<byte> data,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding,
+        Span<byte> destination,
+        out int bytesWritten)
+        => CryptoSignatures.TrySignRsa(key, data, hashAlgorithm, padding, destination, out bytesWritten);
+
+    /// <summary>
     /// Verifies an RSA signature using an RSA SubjectPublicKeyInfo DER public key (JOSE RS256/384/512 and PS256/384/512).
     /// </summary>
     /// <param name="publicKeySpki">The RFC 5280 DER-encoded SubjectPublicKeyInfo RSA public key (minimum 2048 bits).</param>
@@ -316,6 +411,25 @@ public static partial class Crypto
         HashAlgorithmName hashAlgorithm,
         RSASignaturePadding padding)
         => CryptoSignatures.VerifyRsa(publicKeySpki, data, signature, hashAlgorithm, padding);
+
+    /// <summary>
+    /// Verifies an RSA signature using a pre-imported <see cref="RSA"/> key instance
+    /// (JOSE RS256/384/512 and PS256/384/512), enforcing the 2048-bit minimum key size contract.
+    /// </summary>
+    /// <param name="key">The pre-imported <see cref="RSA"/> public or private key instance (minimum 2048 bits).</param>
+    /// <param name="data">The message bytes that were signed.</param>
+    /// <param name="signature">The RSA signature bytes to verify.</param>
+    /// <param name="hashAlgorithm">The hash algorithm (SHA-256, SHA-384, or SHA-512).</param>
+    /// <param name="padding">The signature padding (<see cref="RSASignaturePadding.Pkcs1"/> or <see cref="RSASignaturePadding.Pss"/>).</param>
+    /// <returns><see langword="true"/> if the signature is valid; <see langword="false"/> if the signature does not match.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool VerifyRsa(
+        RSA key,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        HashAlgorithmName hashAlgorithm,
+        RSASignaturePadding padding)
+        => CryptoSignatures.VerifyRsa(key, data, signature, hashAlgorithm, padding);
 
     // ═══════════════════════════════════════════════════════════════════════════
     // ML-DSA (FIPS 204 Post-Quantum Digital Signatures)

@@ -55,11 +55,78 @@ public static partial class Crypto
         => MLDsaOperations.GenerateKeyPair(level);
 
     // ═══════════════════════════════════════════════════════════════════════════
+    // Reusable Imported Key Handles
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Imports and strictly validates a DER-encoded ECDSA PKCS#8 or SEC1 private key into a reusable handle.
+    /// </summary>
+    /// <param name="privateKeyDer">The RFC 5208 PKCS#8 or RFC 5915 SEC1 DER-encoded ECDSA private key.</param>
+    /// <param name="expectedCurveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <returns>A disposable <see cref="EcdsaKeyHandle"/> for repeated low-allocation signing and verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static EcdsaKeyHandle ImportEcdsaPrivateKeyHandle(ReadOnlySpan<byte> privateKeyDer, int expectedCurveSizeBits)
+        => EcdsaKeyHandle.ImportPrivateKey(privateKeyDer, expectedCurveSizeBits);
+
+    /// <summary>
+    /// Imports and strictly validates a DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> public key into a reusable handle.
+    /// </summary>
+    /// <param name="publicKeySpki">The RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> bytes.</param>
+    /// <param name="expectedCurveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <returns>A disposable <see cref="EcdsaKeyHandle"/> for repeated low-allocation verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static EcdsaKeyHandle ImportEcdsaPublicKeyHandle(ReadOnlySpan<byte> publicKeySpki, int expectedCurveSizeBits)
+        => EcdsaKeyHandle.ImportPublicKey(publicKeySpki, expectedCurveSizeBits);
+
+    /// <summary>
+    /// Imports and strictly validates an RFC 5208 DER-encoded PKCS#8 RSA private key (minimum 2048 bits) into a reusable handle.
+    /// </summary>
+    /// <param name="pkcs8PrivateKey">The RFC 5208 DER-encoded PKCS#8 RSA private key.</param>
+    /// <returns>A disposable <see cref="RsaKeyHandle"/> for repeated low-allocation signing and verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static RsaKeyHandle ImportRsaPrivateKeyHandle(ReadOnlySpan<byte> pkcs8PrivateKey)
+        => RsaKeyHandle.ImportPrivateKey(pkcs8PrivateKey);
+
+    /// <summary>
+    /// Imports and strictly validates an RFC 5280 DER-encoded SubjectPublicKeyInfo RSA public key (minimum 2048 bits) into a reusable handle.
+    /// </summary>
+    /// <param name="spkiPublicKey">The RFC 5280 DER-encoded SubjectPublicKeyInfo RSA public key.</param>
+    /// <returns>A disposable <see cref="RsaKeyHandle"/> for repeated low-allocation verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static RsaKeyHandle ImportRsaPublicKeyHandle(ReadOnlySpan<byte> spkiPublicKey)
+        => RsaKeyHandle.ImportPublicKey(spkiPublicKey);
+
+    /// <summary>
+    /// Imports and strictly validates a binary ML-DSA private key into a reusable handle.
+    /// </summary>
+    /// <param name="privateKey">PKCS#8 DER private key, or raw 32-byte seed / raw ML-DSA private key when <paramref name="expectedLevel"/> is supplied.</param>
+    /// <param name="expectedLevel">Optional required ML-DSA parameter set. Enforced when provided.</param>
+    /// <returns>A disposable <see cref="MLDsaKeyHandle"/> for repeated signing and verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static MLDsaKeyHandle ImportMlDsaPrivateKeyHandle(
+        ReadOnlySpan<byte> privateKey,
+        MLDsaSecurityLevel? expectedLevel = null)
+        => MLDsaKeyHandle.ImportPrivateKey(privateKey, expectedLevel);
+
+    /// <summary>
+    /// Imports and strictly validates a binary ML-DSA public key into a reusable handle.
+    /// </summary>
+    /// <param name="publicKey">SubjectPublicKeyInfo DER public key, or raw ML-DSA public key when <paramref name="expectedLevel"/> is supplied.</param>
+    /// <param name="expectedLevel">Optional required ML-DSA parameter set. Enforced when provided.</param>
+    /// <returns>A disposable <see cref="MLDsaKeyHandle"/> for repeated verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static MLDsaKeyHandle ImportMlDsaPublicKeyHandle(
+        ReadOnlySpan<byte> publicKey,
+        MLDsaSecurityLevel? expectedLevel = null)
+        => MLDsaKeyHandle.ImportPublicKey(publicKey, expectedLevel);
+
+    // ═══════════════════════════════════════════════════════════════════════════
     // Key Conversion & Coordinate Extraction
     // ═══════════════════════════════════════════════════════════════════════════
 
     /// <summary>
-    /// Strictly parses an RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> public key
+    /// Strictly parses an RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> public key,
+    /// validates that the point lies on the expected NIST prime curve,
     /// and extracts its fixed-length big-endian <c>(X, Y)</c> affine coordinates.
     /// </summary>
     /// <param name="publicKeySpki">The RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> bytes.</param>
@@ -72,8 +139,35 @@ public static partial class Crypto
         => CryptoKeyConverter.ExtractEcdsaPublicKeyCoordinates(publicKeySpki, expectedCurveSizeBits);
 
     /// <summary>
-    /// Encodes fixed-length big-endian ECDSA <c>(X, Y)</c> affine coordinates into a canonical
-    /// RFC 5280 DER-encoded <c>SubjectPublicKeyInfo</c> using uncompressed point encoding (<c>0x04 || X || Y</c>).
+    /// Strictly parses an RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> public key,
+    /// validates that the point lies on the expected NIST prime curve,
+    /// and copies its fixed-length big-endian <c>(X, Y)</c> affine coordinates into caller-provided buffers
+    /// with zero heap allocations (0 B/op).
+    /// </summary>
+    /// <param name="publicKeySpki">The RFC 5280 DER-encoded ECDSA <c>SubjectPublicKeyInfo</c> bytes.</param>
+    /// <param name="expectedCurveSizeBits">The expected NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="xDestination">The destination buffer for the big-endian X coordinate (at least 32, 48, or 66 bytes).</param>
+    /// <param name="yDestination">The destination buffer for the big-endian Y coordinate (at least 32, 48, or 66 bytes).</param>
+    /// <param name="coordinateLength">When this method returns, contains the coordinate length in bytes on success, or 0 if either destination is too small.</param>
+    /// <returns><see langword="true"/> if coordinates were written; <see langword="false"/> if either destination buffer is too small.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryExtractEcdsaPublicKeyCoordinates(
+        ReadOnlySpan<byte> publicKeySpki,
+        int expectedCurveSizeBits,
+        Span<byte> xDestination,
+        Span<byte> yDestination,
+        out int coordinateLength)
+        => CryptoKeyConverter.TryExtractEcdsaPublicKeyCoordinates(
+            publicKeySpki,
+            expectedCurveSizeBits,
+            xDestination,
+            yDestination,
+            out coordinateLength);
+
+    /// <summary>
+    /// Validates fixed-length big-endian ECDSA <c>(X, Y)</c> affine coordinates on the specified NIST prime curve
+    /// and encodes them into a canonical RFC 5280 DER-encoded <c>SubjectPublicKeyInfo</c> using uncompressed point
+    /// encoding (<c>0x04 || X || Y</c>).
     /// </summary>
     /// <param name="x">The big-endian X coordinate (32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
     /// <param name="y">The big-endian Y coordinate (32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
@@ -85,6 +179,26 @@ public static partial class Crypto
         ReadOnlySpan<byte> y,
         int curveSizeBits)
         => CryptoKeyConverter.EncodeEcdsaSubjectPublicKeyInfo(x, y, curveSizeBits);
+
+    /// <summary>
+    /// Validates fixed-length big-endian ECDSA <c>(X, Y)</c> affine coordinates on the specified NIST prime curve
+    /// and encodes them into a caller-provided buffer as canonical RFC 5280 DER-encoded <c>SubjectPublicKeyInfo</c>
+    /// (<c>0x04 || X || Y</c>) with zero heap allocations (0 B/op).
+    /// </summary>
+    /// <param name="x">The big-endian X coordinate (32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
+    /// <param name="y">The big-endian Y coordinate (32 bytes for P-256, 48 bytes for P-384, or 66 bytes for P-521).</param>
+    /// <param name="curveSizeBits">The NIST curve size in bits (256, 384, or 521).</param>
+    /// <param name="destination">The destination buffer (at least 91 bytes for P-256, 120 bytes for P-384, or 158 bytes for P-521).</param>
+    /// <param name="bytesWritten">When this method returns, contains the number of SPKI bytes written on success, or 0 if <paramref name="destination"/> is too small.</param>
+    /// <returns><see langword="true"/> if the SPKI DER was written; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryEncodeEcdsaSubjectPublicKeyInfo(
+        ReadOnlySpan<byte> x,
+        ReadOnlySpan<byte> y,
+        int curveSizeBits,
+        Span<byte> destination,
+        out int bytesWritten)
+        => CryptoKeyConverter.TryEncodeEcdsaSubjectPublicKeyInfo(x, y, curveSizeBits, destination, out bytesWritten);
 
     /// <summary>
     /// Derives the 32-byte raw Ed25519 public key from a private key.
