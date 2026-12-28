@@ -8,15 +8,15 @@
     "render:still": "remotion still src/index.tsx HeroCryptCover out/HeroCryptCover.png"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-mono": "^5.3.0",
-    "@fontsource/space-grotesk": "^5.3.0",
-    "@remotion/transitions": "^4.0.539",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/space-grotesk": "^5.3.1",
+    "@remotion/transitions": "^4.0.551",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "remotion": "^4.0.539"
+    "remotion": "^4.0.551"
   },
   "devDependencies": {
-    "@remotion/cli": "^4.0.539",
+    "@remotion/cli": "^4.0.551",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
