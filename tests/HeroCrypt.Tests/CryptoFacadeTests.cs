@@ -88,14 +88,7 @@ public class CryptoFacadeTests
 #if NET10_0_OR_GREATER
         Assert.IsType<MLKemBuilder>(Crypto.MLKem());
         Assert.IsType<MLDsaBuilder>(Crypto.MLDsa());
-        if (SlhDsa.IsSupported)
-        {
-            Assert.IsType<SlhDsaBuilder>(Crypto.SlhDsa());
-        }
-        else
-        {
-            Assert.Throws<PlatformNotSupportedException>(Crypto.SlhDsa);
-        }
+        Assert.IsType<SlhDsaBuilder>(Crypto.SlhDsa());
 #endif
 
         // Quick end-to-end round-trip through Crypto fluent builders
