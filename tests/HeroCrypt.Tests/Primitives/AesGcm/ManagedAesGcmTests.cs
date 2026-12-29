@@ -191,9 +191,17 @@ public class ManagedAesGcmTests
         var key = TestHelpers.RandomBytes(keySize);
         var nonce = TestHelpers.RandomBytes(12);
 
+        var supportedSizes = System.Security.Cryptography.AesGcm.TagByteSizes;
+
         foreach (var tagSize in tagSizes)
         {
-            using var bcl = new System.Security.Cryptography.AesGcm(key, tagSize);
+            var bclSupportsTagSize = tagSize >= supportedSizes.MinSize
+                && tagSize <= supportedSizes.MaxSize
+                && (supportedSizes.SkipSize == 0 || (tagSize - supportedSizes.MinSize) % supportedSizes.SkipSize == 0);
+
+            using var bcl = bclSupportsTagSize
+                ? new System.Security.Cryptography.AesGcm(key, tagSize)
+                : new System.Security.Cryptography.AesGcm(key, 16);
 
             foreach (var ptLen in lengths)
             {
@@ -202,7 +210,7 @@ public class ManagedAesGcmTests
                 var aad = TestHelpers.RandomBytes(aadLen);
 
                 var bclCt = new byte[ptLen];
-                var bclTag = new byte[tagSize];
+                var bclTag = new byte[bclSupportsTagSize ? tagSize : 16];
                 bcl.Encrypt(nonce, pt, bclCt, bclTag, aad);
 
                 var managedCt = new byte[ptLen];
@@ -210,17 +218,29 @@ public class ManagedAesGcmTests
                 ManagedAesGcm.Encrypt(key, nonce, pt, managedCt, managedTag, aad);
 
                 CryptoAssertions.AssertBytesEqual(bclCt, managedCt);
-                CryptoAssertions.AssertBytesEqual(bclTag, managedTag);
+                if (bclSupportsTagSize)
+                {
+                    CryptoAssertions.AssertBytesEqual(bclTag, managedTag);
 
-                // Cross-decrypt: Managed decrypts BCL ciphertext
-                var decryptedByManaged = new byte[ptLen];
-                Assert.True(ManagedAesGcm.TryDecrypt(key, nonce, bclCt, bclTag, decryptedByManaged, aad));
-                CryptoAssertions.AssertBytesEqual(pt, decryptedByManaged);
+                    // Cross-decrypt: Managed decrypts BCL ciphertext
+                    var decryptedByManaged = new byte[ptLen];
+                    Assert.True(ManagedAesGcm.TryDecrypt(key, nonce, bclCt, bclTag, decryptedByManaged, aad));
+                    CryptoAssertions.AssertBytesEqual(pt, decryptedByManaged);
 
-                // Cross-decrypt: BCL decrypts Managed ciphertext
-                var decryptedByBcl = new byte[ptLen];
-                bcl.Decrypt(nonce, managedCt, managedTag, decryptedByBcl, aad);
-                CryptoAssertions.AssertBytesEqual(pt, decryptedByBcl);
+                    // Cross-decrypt: BCL decrypts Managed ciphertext
+                    var decryptedByBcl = new byte[ptLen];
+                    bcl.Decrypt(nonce, managedCt, managedTag, decryptedByBcl, aad);
+                    CryptoAssertions.AssertBytesEqual(pt, decryptedByBcl);
+                }
+                else
+                {
+                    // macOS Apple CryptoKit only accepts 16-byte tags; verify NIST SP 800-38D §5.2.1.2 truncated tag.
+                    CryptoAssertions.AssertBytesEqual(bclTag[..tagSize], managedTag);
+
+                    var decryptedByManaged = new byte[ptLen];
+                    Assert.True(ManagedAesGcm.TryDecrypt(key, nonce, managedCt, managedTag, decryptedByManaged, aad));
+                    CryptoAssertions.AssertBytesEqual(pt, decryptedByManaged);
+                }
             }
         }
     }
