@@ -92,7 +92,7 @@ jobs:
     name: Build and Test (macos-26)
     needs: setup
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
       checks: write
