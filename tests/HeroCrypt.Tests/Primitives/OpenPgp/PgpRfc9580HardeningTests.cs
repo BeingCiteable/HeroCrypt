@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using HeroCrypt.Primitives.AesEax;
 using HeroCrypt.Primitives.AesOcb;
 using HeroCrypt.Primitives.Hkdf;
 using HeroCrypt.Primitives.OpenPgp;
@@ -177,14 +178,39 @@ public class PgpRfc9580HardeningTests
         Assert.Throws<CryptographicException>(() => parsed.Decrypt("wrong-passphrase", SmallArgon2Limits));
     }
 
-    [Fact]
-    public void V6AeadSecretKey_Eax_ThrowsNotSupportedException()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void V6AeadSecretKey_Eax_RoundTripsAndDecryptsWithPacketHeaderAad(bool isSubkey)
     {
-        var publicKey = PgpPublicKeyPacket.CreateEd25519(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000), TestHelpers.RandomBytes(32));
+        const string passphrase = "v6-aead-eax-passphrase";
+        var publicKey = PgpPublicKeyPacket.CreateEd25519(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000), TestHelpers.RandomBytes(32), isSubkey);
+        var secretMaterial = TestHelpers.RandomBytes(32);
+        var nonce = TestHelpers.RandomBytes(16);
         var s2k = PgpS2KSpecifier.CreateArgon2(0, Argon2Salt, passes: 1, parallelism: 1, memoryExponent: 3);
-        var packet = PgpSecretKeyPacket.CreateEncrypted(publicKey, PgpS2KUsage.Aead, 9, s2k, TestHelpers.RandomBytes(16), TestHelpers.RandomBytes(48), aeadAlgorithm: 1);
 
-        Assert.Throws<NotSupportedException>(() => packet.Decrypt("passphrase", SmallArgon2Limits));
+        var policy = SecurityPolicyOptions.Default with { S2KLimits = SmallArgon2Limits };
+        var derived = new S2KCore(policy)
+            .Argon2S2K(System.Text.Encoding.UTF8.GetBytes(passphrase), Argon2Salt, 1, 1, 3, 32);
+        byte packetTag = isSubkey ? (byte)0xC7 : (byte)0xC5;
+        byte[] info = [packetTag, 6, 9, 1];
+        byte[] aad = [packetTag, .. publicKey.ToArray()];
+        var aeadKey = new HkdfCore(policy).DeriveKey(derived, [], info, 32, HashAlgorithmName.SHA256);
+        var encResult = new AesEaxCore(policy).Encrypt(secretMaterial, aeadKey, nonce, aad);
+
+        var packet = PgpSecretKeyPacket.CreateEncrypted(publicKey, PgpS2KUsage.Aead, 9, s2k, nonce, encResult.Ciphertext, aeadAlgorithm: 1);
+        var parsed = PgpSecretKeyPacket.Read(packet.ToArray(), isSubkey);
+
+        var decrypted = parsed.Decrypt(passphrase, SmallArgon2Limits);
+        Assert.False(decrypted.IsEncrypted);
+        Assert.Equal(secretMaterial, decrypted.SecretKeyMaterial.ToArray());
+
+        Assert.Throws<CryptographicException>(() => parsed.Decrypt("wrong-passphrase", SmallArgon2Limits));
+
+        var tampered = (byte[])encResult.Ciphertext.Clone();
+        tampered[0] ^= 0x01;
+        var tamperedPacket = PgpSecretKeyPacket.CreateEncrypted(publicKey, PgpS2KUsage.Aead, 9, s2k, nonce, tampered, aeadAlgorithm: 1);
+        Assert.Throws<CryptographicException>(() => tamperedPacket.Decrypt(passphrase, SmallArgon2Limits));
     }
 
     [Fact]

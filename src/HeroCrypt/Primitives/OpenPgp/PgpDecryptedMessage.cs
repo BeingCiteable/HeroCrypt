@@ -19,6 +19,8 @@ namespace HeroCrypt.Primitives.OpenPgp;
 public readonly struct PgpDecryptedMessage : IEquatable<PgpDecryptedMessage>
 {
     private readonly byte[] data;
+    private readonly PgpSignaturePacket[]? signatures;
+    private readonly PgpSignatureResult[]? signatureResults;
 
     /// <summary>
     /// Gets the decrypted plaintext data.
@@ -61,6 +63,33 @@ public readonly struct PgpDecryptedMessage : IEquatable<PgpDecryptedMessage>
     public int SeipdVersion { get; }
 
     /// <summary>
+    /// Gets the embedded OpenPGP signature packets found inside the decrypted message (empty if unsigned).
+    /// </summary>
+    public IReadOnlyList<PgpSignaturePacket> Signatures => signatures ?? [];
+
+    /// <summary>
+    /// Gets the signature verification results produced when verification keys or key rings were configured
+    /// on <see cref="PgpMessageDecryptor"/> (empty if the message was unsigned or verification was not requested).
+    /// </summary>
+    public IReadOnlyList<PgpSignatureResult> SignatureResults => signatureResults ?? [];
+
+    /// <summary>
+    /// Gets the verified signature result when a nested signature passed cryptographic and key-ring policy
+    /// verification; otherwise <see langword="null"/>.
+    /// </summary>
+    public PgpSignatureResult? VerifiedSignature { get; }
+
+    /// <summary>
+    /// Gets whether the decrypted message contained one or more embedded OpenPGP signatures.
+    /// </summary>
+    public bool IsSigned => Signatures.Count > 0;
+
+    /// <summary>
+    /// Gets whether an embedded signature was verified as valid against the configured verification keys or key rings.
+    /// </summary>
+    public bool IsSignatureVerified => VerifiedSignature is { IsValid: true };
+
+    /// <summary>
     /// Initializes a new decrypted message.
     /// </summary>
     /// <param name="data">The decrypted plaintext data.</param>
@@ -80,6 +109,37 @@ public readonly struct PgpDecryptedMessage : IEquatable<PgpDecryptedMessage>
         bool wasCompressed = false,
         PgpCompressionAlgorithm compressionAlgorithm = PgpCompressionAlgorithm.Uncompressed,
         int seipdVersion = 1)
+        : this(data, fileName, date, format, decryptionKeyId, wasCompressed, compressionAlgorithm, seipdVersion,
+            signatures: null, signatureResults: null, verifiedSignature: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new decrypted message with optional embedded signature and verification metadata.
+    /// </summary>
+    /// <param name="data">The decrypted plaintext data.</param>
+    /// <param name="fileName">The filename from the literal data packet.</param>
+    /// <param name="date">The date from the literal data packet.</param>
+    /// <param name="format">The data format.</param>
+    /// <param name="decryptionKeyId">The key ID used for decryption.</param>
+    /// <param name="wasCompressed">Whether the message was compressed.</param>
+    /// <param name="compressionAlgorithm">The compression algorithm used.</param>
+    /// <param name="seipdVersion">The SEIPD version used.</param>
+    /// <param name="signatures">Optional embedded signature packets.</param>
+    /// <param name="signatureResults">Optional verification results for embedded signatures.</param>
+    /// <param name="verifiedSignature">Optional verified signature result (must have <see cref="PgpSignatureResult.IsValid"/> set).</param>
+    public PgpDecryptedMessage(
+        byte[] data,
+        string fileName,
+        DateTimeOffset date,
+        PgpLiteralDataFormat format,
+        byte[] decryptionKeyId,
+        bool wasCompressed,
+        PgpCompressionAlgorithm compressionAlgorithm,
+        int seipdVersion,
+        IReadOnlyList<PgpSignaturePacket>? signatures,
+        IReadOnlyList<PgpSignatureResult>? signatureResults,
+        PgpSignatureResult? verifiedSignature)
     {
         this.data = data ?? throw new ArgumentNullException(nameof(data));
         FileName = fileName ?? string.Empty;
@@ -89,6 +149,9 @@ public readonly struct PgpDecryptedMessage : IEquatable<PgpDecryptedMessage>
         WasCompressed = wasCompressed;
         CompressionAlgorithm = compressionAlgorithm;
         SeipdVersion = seipdVersion;
+        this.signatures = signatures is { Count: > 0 } ? [.. signatures] : null;
+        this.signatureResults = signatureResults is { Count: > 0 } ? [.. signatureResults] : null;
+        VerifiedSignature = verifiedSignature is { IsValid: true } valid ? valid : null;
     }
 
     /// <summary>
@@ -165,13 +228,19 @@ public readonly struct PgpDecryptedMessage : IEquatable<PgpDecryptedMessage>
     /// <param name="wasCompressed">Whether the message was compressed.</param>
     /// <param name="compressionAlgorithm">The compression algorithm.</param>
     /// <param name="seipdVersion">The SEIPD version.</param>
+    /// <param name="signatures">Optional embedded signature packets.</param>
+    /// <param name="signatureResults">Optional verification results for embedded signatures.</param>
+    /// <param name="verifiedSignature">Optional verified signature result.</param>
     /// <returns>A new decrypted message.</returns>
     internal static PgpDecryptedMessage FromLiteralPacket(
         PgpLiteralDataPacket literalPacket,
         byte[] decryptionKeyId,
         bool wasCompressed = false,
         PgpCompressionAlgorithm compressionAlgorithm = PgpCompressionAlgorithm.Uncompressed,
-        int seipdVersion = 1)
+        int seipdVersion = 1,
+        IReadOnlyList<PgpSignaturePacket>? signatures = null,
+        IReadOnlyList<PgpSignatureResult>? signatureResults = null,
+        PgpSignatureResult? verifiedSignature = null)
     {
         return new PgpDecryptedMessage(
             literalPacket.Data.ToArray(),
@@ -181,7 +250,10 @@ public readonly struct PgpDecryptedMessage : IEquatable<PgpDecryptedMessage>
             decryptionKeyId,
             wasCompressed,
             compressionAlgorithm,
-            seipdVersion);
+            seipdVersion,
+            signatures,
+            signatureResults,
+            verifiedSignature);
     }
 
     /// <inheritdoc />

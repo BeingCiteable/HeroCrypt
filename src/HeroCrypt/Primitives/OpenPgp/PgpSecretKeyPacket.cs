@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using HeroCrypt.Primitives.AesEax;
 #if NETSTANDARD
 using HeroCrypt.Primitives.AesGcm;
 #endif
@@ -1070,7 +1071,12 @@ public readonly struct PgpSecretKeyPacket
                 return new AesOcbCore(policy).Decrypt(SecretKeyMaterial.Span, aeadKey, IV.Span, associatedData);
             }
 
-            throw new NotSupportedException("AEAD algorithm EAX (1) is not supported for secret key decryption.");
+            if (AeadAlgorithm == 1)
+            {
+                return new AesEaxCore(policy).Decrypt(SecretKeyMaterial.Span, aeadKey, IV.Span, associatedData);
+            }
+
+            throw new NotSupportedException($"Unsupported AEAD algorithm: {AeadAlgorithm}.");
         }
         finally
         {

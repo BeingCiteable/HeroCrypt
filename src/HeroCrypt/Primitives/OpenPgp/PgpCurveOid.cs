@@ -91,9 +91,8 @@ public enum PgpCurveOid
     /// <para><b>OID:</b> 1.3.101.113</para>
     /// <para><b>Key size:</b> 448 bits</para>
     /// <para><b>Security:</b> ~224-bit</para>
-    /// <para><b>Status:</b> Higher security variant of Ed25519.</para>
+    /// <para><b>Status:</b> IMPLEMENTED - Higher security variant of Ed25519.</para>
     /// </remarks>
-    [NotImplemented("Ed448 - higher security Edwards curve", Priority = 3)]
     Ed448,
 
     /// <summary>
@@ -103,9 +102,8 @@ public enum PgpCurveOid
     /// <para><b>OID:</b> 1.3.101.111</para>
     /// <para><b>Key size:</b> 448 bits</para>
     /// <para><b>Security:</b> ~224-bit</para>
-    /// <para><b>Status:</b> Higher security variant of X25519.</para>
+    /// <para><b>Status:</b> IMPLEMENTED - Higher security variant of X25519.</para>
     /// </remarks>
-    [NotImplemented("X448 - higher security Montgomery curve", Priority = 3)]
     X448,
 
     // ─────────────────────────────────────────────────────────────────────────

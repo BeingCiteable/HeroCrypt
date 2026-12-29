@@ -735,25 +735,55 @@ public class PgpSymmetricKeyEncryptedSessionKeyPacketTests
                 packet.DecryptSessionKey(TestPassphrase));
         }
 
-        [Fact]
-        public void DecryptSessionKeyV6_OcbAlgorithm_ThrowsNotSupported()
+        [Theory]
+        [InlineData(AeadAlgorithm.Eax, 16)]
+        [InlineData(AeadAlgorithm.Ocb, 15)]
+        [InlineData(AeadAlgorithm.Gcm, 12)]
+        public void CreateV6AndDecryptSessionKeyV6_AllRfc9580AeadModes_RoundTrip(AeadAlgorithm aeadAlgorithm, int expectedIvLength)
         {
             var originalSessionKey = TestHelpers.RandomBytes(32);
 
+            var packet = PgpSymmetricKeyEncryptedSessionKeyPacket.CreateV6(
+                TestPassphrase,
+                originalSessionKey,
+                SymmetricCipherAlgorithm.Aes256,
+                aeadAlgorithm,
+                S2KType.IteratedAndSalted,
+                HashingAlgorithm.Sha256);
+
+            Assert.Equal(expectedIvLength, packet.IV.Length);
+            Assert.Equal(aeadAlgorithm, packet.AeadAlgorithm);
+
+            var parsed = PgpSymmetricKeyEncryptedSessionKeyPacket.Read(packet.ToArray());
+            var decrypted = parsed.DecryptSessionKey(TestPassphrase);
+            Assert.Equal(originalSessionKey, decrypted);
+
+            // Tampered ciphertext must fail authentication
+            var tampered = parsed.EncryptedSessionKey.ToArray();
+            tampered[0] ^= 0x01;
+            var tamperedPacket = new PgpSymmetricKeyEncryptedSessionKeyPacket(
+                parsed.CipherAlgorithm,
+                parsed.AeadAlgorithm,
+                parsed.S2kSpecifier,
+                parsed.IV,
+                tampered);
+            Assert.ThrowsAny<CryptographicException>(() =>
+                tamperedPacket.DecryptSessionKey(TestPassphrase));
+        }
+
+        [Fact]
+        public void DecryptSessionKeyV6_UnsupportedAeadAlgorithm_ThrowsNotSupported()
+        {
             var s2kParams = S2KParameters.CreateIterated(HashingAlgorithm.Sha256, 0xC0);
             var s2kSpecifier = s2kParams.Serialize();
 
-            var iv = TestHelpers.RandomBytes(15); // OCB uses 15-byte nonce
-            var encryptedSessionKey = TestHelpers.RandomBytes(48); // Fake encrypted data
-
             var packet = new PgpSymmetricKeyEncryptedSessionKeyPacket(
                 SymmetricCipherAlgorithm.Aes256,
-                AeadAlgorithm.Ocb,
+                AeadAlgorithm.None,
                 s2kSpecifier,
-                iv,
-                encryptedSessionKey);
+                TestHelpers.RandomBytes(12),
+                TestHelpers.RandomBytes(48));
 
-            // OCB is not yet supported
             Assert.Throws<NotSupportedException>(() =>
                 packet.DecryptSessionKey(TestPassphrase));
         }
