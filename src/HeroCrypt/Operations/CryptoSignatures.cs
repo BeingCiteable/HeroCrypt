@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Ecdsa;
@@ -821,6 +822,7 @@ public static class CryptoSignatures
     /// <returns>The 114-byte Ed448 signature.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length or <paramref name="context"/> exceeds 255 bytes.</exception>
     /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] SignEd448(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
     {
         return Ed448Core.SignStateless(data, privateKey, context);
@@ -839,6 +841,7 @@ public static class CryptoSignatures
     /// <returns><c>true</c> if the 114-byte signature was written to <paramref name="destination"/>; <c>false</c> if <paramref name="destination"/> is too small.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length or <paramref name="context"/> exceeds 255 bytes.</exception>
     /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TrySignEd448(
         ReadOnlySpan<byte> privateKey,
         ReadOnlySpan<byte> message,
@@ -870,6 +873,7 @@ public static class CryptoSignatures
     /// <exception cref="KeyFormatException">
     /// Thrown when a DER SPKI public key is malformed or contains trailing bytes, or when the public key is a non-canonical point encoding.
     /// </exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool VerifyEd448(
         ReadOnlySpan<byte> publicKey,
         ReadOnlySpan<byte> data,

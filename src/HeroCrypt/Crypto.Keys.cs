@@ -253,6 +253,67 @@ public static partial class Crypto
     public static byte[] ExportEd25519SubjectPublicKeyInfo(ReadOnlySpan<byte> publicKey)
         => CryptoKeyConverter.ExportEd25519SubjectPublicKeyInfo(publicKey);
 
+    /// <summary>
+    /// Derives the 57-byte raw Ed448 public key from a private key.
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key, or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <returns>The derived 57-byte raw Ed448 public key.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] DeriveEd448PublicKey(ReadOnlySpan<byte> privateKey)
+        => CryptoKeyConverter.DeriveEd448PublicKey(privateKey);
+
+    /// <summary>
+    /// Derives the 57-byte raw Ed448 public key into a caller-provided buffer with zero heap allocations (0 B/op).
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key, or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <param name="destination">The destination buffer (must be at least 57 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains 57 on success or 0 if <paramref name="destination"/> is too small.</param>
+    /// <returns><see langword="true"/> if the 57-byte public key was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryDeriveEd448PublicKey(
+        ReadOnlySpan<byte> privateKey,
+        Span<byte> destination,
+        out int bytesWritten)
+        => CryptoKeyConverter.TryDeriveEd448PublicKey(privateKey, destination, out bytesWritten);
+
+    /// <summary>
+    /// Exports an Ed448 private key in canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c> format.
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key, or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <returns>The canonical 73-byte RFC 8410 DER PKCS#8 private key.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] ExportEd448Pkcs8PrivateKey(ReadOnlySpan<byte> privateKey)
+        => CryptoKeyConverter.ExportEd448Pkcs8PrivateKey(privateKey);
+
+    /// <summary>
+    /// Exports an Ed448 private key in 114-byte expanded format (<c>seed || publicKey</c>),
+    /// freshly deriving the trailing 57-byte public key from the 57-byte seed.
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key, or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <returns>The 114-byte expanded Ed448 private key.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] ExportEd448ExpandedPrivateKey(ReadOnlySpan<byte> privateKey)
+        => CryptoKeyConverter.ExportEd448ExpandedPrivateKey(privateKey);
+
+    /// <summary>
+    /// Exports an Ed448 public key in canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c> format.
+    /// </summary>
+    /// <param name="publicKey">
+    /// The Ed448 public key: a 57-byte raw public key or a canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.
+    /// </param>
+    /// <returns>The canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] ExportEd448SubjectPublicKeyInfo(ReadOnlySpan<byte> publicKey)
+        => CryptoKeyConverter.ExportEd448SubjectPublicKeyInfo(publicKey);
+
     // ═══════════════════════════════════════════════════════════════════════════
     // JWK Export / Import / Thumbprint (RFC 7517, 7518, 7638, 8037, 9864)
     // ═══════════════════════════════════════════════════════════════════════════
