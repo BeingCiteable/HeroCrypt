@@ -54,13 +54,13 @@ export interface WorkflowJob {
 function buildRequiredJobs(): Readonly<Record<string, readonly string[]>> {
   const jobs: Record<string, readonly string[]> = {};
 
-  for (const osName of ["ubuntu-latest", "windows-latest"] as const) {
+  for (const osName of ["ubuntu-26.04", "windows-2025"] as const) {
     for (const framework of ["net8.0", "net9.0", "net10.0", "net11.0"] as const) {
       jobs[`Build and Test (${osName}, ${framework})`] = ["Build", "Run tests"];
     }
   }
 
-  jobs["Build and Test (macos-latest)"] = [
+  jobs["Build and Test (macos-26)"] = [
     "Build (net8.0)",
     "Run tests (net8.0)",
     "Build (net9.0)",
@@ -76,7 +76,7 @@ function buildRequiredJobs(): Readonly<Record<string, readonly string[]>> {
   jobs["Code Quality"] = ["Build (with warnings as errors)", "Check formatting"];
   jobs["Dependency Review"] = ["Dependency Review"];
 
-  for (const osName of ["ubuntu-latest", "windows-latest"] as const) {
+  for (const osName of ["ubuntu-26.04", "windows-2025"] as const) {
     jobs[`Validate Release Package (${osName})`] = [
       "Test package validation gates",
       "Restore locked dependencies and fail closed on audit errors",

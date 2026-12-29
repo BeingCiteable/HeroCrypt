@@ -5,13 +5,14 @@
  * Works without dotnet SDK - uses regex pattern matching with zero npm dependencies.
  *
  * Usage:
- *   node scripts/check_xml_docs.ts [directory]
- *   Exit code 0: All public members documented
- *   Exit code 1: Missing documentation found
+ *   node scripts/check_xml_docs.ts [--validate-xml] [directory]
+ *   Exit code 0: All public members documented (or XML syntax valid)
+ *   Exit code 1: Missing documentation or malformed XML comments found
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseXml } from "./xml_util.ts";
 
 export interface XmlDocIssue {
   file: string;
@@ -24,6 +25,17 @@ export interface XmlDocCheckResult {
   filesWithIssues: number;
   totalUndocumented: number;
   issues: XmlDocIssue[];
+}
+
+export interface XmlSyntaxIssue {
+  file: string;
+  message: string;
+}
+
+export interface XmlSyntaxCheckResult {
+  totalFiles: number;
+  filesWithIssues: number;
+  issues: XmlSyntaxIssue[];
 }
 
 const PUBLIC_CANDIDATE_RE = /^\s*((\[[^\]]*\]\s*)*public\s)/;
@@ -139,29 +151,80 @@ export function checkXmlDocs(projectRoot: string): XmlDocCheckResult {
   };
 }
 
+export function validateXmlDocSyntax(projectRoot: string): XmlSyntaxCheckResult {
+  const srcDir = path.join(projectRoot, "src");
+  if (!existsSync(srcDir) || !statSync(srcDir).isDirectory()) {
+    throw new Error(`Source directory not found: ${srcDir}`);
+  }
+
+  const files = collectCsFiles(srcDir);
+  const issues: XmlSyntaxIssue[] = [];
+
+  for (const filePath of files) {
+    const relPath = path.relative(projectRoot, filePath).split(path.sep).join("/");
+    const content = readFileSync(filePath, "utf8");
+    const lines = content.split(/\r?\n/);
+    const xmlLines: string[] = [];
+
+    for (const line of lines) {
+      const match = XML_DOC_LINE_RE.exec(line);
+      if (match) {
+        xmlLines.push(line.slice(match[0].length));
+      }
+    }
+
+    if (xmlLines.length === 0) {
+      continue;
+    }
+
+    const wrapped = `<root>\n${xmlLines.join("\n")}\n</root>`;
+    try {
+      parseXml(wrapped);
+    } catch (err) {
+      issues.push({
+        file: relPath,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return {
+    totalFiles: files.length,
+    filesWithIssues: issues.length,
+    issues,
+  };
+}
+
 function printHelp(): void {
   console.log(`XML Documentation Checker for C# Projects
-Verifies that all public members have XML documentation (///).
+Verifies that all public members have XML documentation (///), or validates
+XML documentation comment syntax with --validate-xml.
 
 Usage:
-  node scripts/check_xml_docs.ts [directory]
+  node scripts/check_xml_docs.ts [--validate-xml] [directory]
   node scripts/check_xml_docs.ts --help
 
 Options:
-  -h, --help    Show this help message and exit
+  --validate-xml  Validate /// XML comment syntax using xml_util.ts
+  -h, --help      Show this help message and exit
 
 Exit codes:
-  0  All public members are documented
-  1  Missing documentation found or invalid input`);
+  0  All checks passed
+  1  Missing documentation, malformed XML comments, or invalid input`);
 }
 
 function main(argv: readonly string[]): number {
   let targetDir: string | undefined;
+  let validateXml = false;
 
   for (const arg of argv) {
     if (arg === "-h" || arg === "--help") {
       printHelp();
       return 0;
+    }
+    if (arg === "--validate-xml") {
+      validateXml = true;
+      continue;
     }
     if (arg.startsWith("-")) {
       console.error(`Unknown option: ${arg}`);
@@ -177,6 +240,44 @@ function main(argv: readonly string[]): number {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const projectRoot = path.resolve(targetDir ?? path.dirname(scriptDir));
   const srcDir = path.join(projectRoot, "src");
+
+  if (validateXml) {
+    console.log("========================================");
+    console.log("XML Documentation Syntax Validator");
+    console.log("========================================");
+    console.log("");
+    console.log(`Project root: ${projectRoot}`);
+    console.log(`Source directory: ${srcDir}`);
+    console.log("");
+
+    let syntaxResult: XmlSyntaxCheckResult;
+    try {
+      syntaxResult = validateXmlDocSyntax(projectRoot);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
+
+    if (syntaxResult.issues.length > 0) {
+      for (const issue of syntaxResult.issues) {
+        console.error(`${issue.file}: ${issue.message}`);
+      }
+      console.log("");
+      console.log("========================================");
+      console.log("FAILED: Malformed XML Documentation");
+      console.log("========================================");
+      console.log(`Files checked: ${syntaxResult.totalFiles}`);
+      console.log(`Files with issues: ${syntaxResult.filesWithIssues}`);
+      return 1;
+    }
+
+    console.log(`✓ XML documentation syntax is valid! (${syntaxResult.totalFiles} files checked)`);
+    console.log("");
+    console.log("========================================");
+    console.log("SUCCESS: Zero XML syntax errors");
+    console.log("========================================");
+    return 0;
+  }
 
   console.log("========================================");
   console.log("XML Documentation Checker");

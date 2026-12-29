@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -15,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkXmlDocs } from "./check_xml_docs.ts";
+import { checkXmlDocs, validateXmlDocSyntax } from "./check_xml_docs.ts";
 import { verifyCoverage } from "./ci_helpers.ts";
 import {
   compileCommands,
@@ -428,12 +429,12 @@ describe("WorkflowContractTests", () => {
     const job = content.split("  package-validation:")[1].split("  dependency-review:")[0];
     assert.ok(job.includes("name: Validate Release Package (${{ matrix.os }})"));
     assert.ok(job.includes("runs-on: ${{ matrix.os }}"));
-    assert.ok(job.includes("os: [ubuntu-latest, windows-latest]"));
+    assert.ok(job.includes("os: [ubuntu-26.04, windows-2025]"));
     assert.ok(job.includes("shell: bash"));
     assert.ok(job.includes("name: validated-release-packages-${{ matrix.os }}"));
     assert.ok(job.includes("node scripts/release_smoke.ts"));
-    assert.ok(job.includes("actions/setup-node@v7"));
-    for (const osName of ["ubuntu-latest", "windows-latest"]) {
+    assert.ok(job.includes("actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"));
+    for (const osName of ["ubuntu-26.04", "windows-2025"]) {
       assert.ok(Object.hasOwn(REQUIRED_JOBS, `Validate Release Package (${osName})`));
     }
   });
@@ -506,8 +507,11 @@ describe("WorkflowContractTests", () => {
     for (const name of ["ci.yml", "create-release.yml", "publish-nuget.yml"]) {
       const content = workflow(name);
       assert.ok(!/\bpython3?\b/i.test(content), `${name} must not invoke python`);
-      assert.ok(content.includes("uses: actions/setup-node@v7"), `${name} must use actions/setup-node@v7`);
-      assert.ok(content.includes("node-version: '24'"), `${name} must pin Node 24`);
+      assert.ok(
+        content.includes("uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"),
+        `${name} must use SHA-pinned actions/setup-node`,
+      );
+      assert.ok(content.includes("node-version: '24.24.0'"), `${name} must pin Node 24.24.0`);
     }
   });
 });
@@ -865,14 +869,14 @@ describe("RcConsumerEvidenceTests", () => {
     const job = content.split("  net11-consumer:")[1].split("  dependency-review:")[0];
     for (const required of [
       "needs: package-validation",
-      "ubuntu-latest",
+      "ubuntu-26.04",
       "11.0.100",
       "11.0.0",
-      "validated-release-packages-ubuntu-latest",
+      "validated-release-packages-ubuntu-26.04",
       "--verify-execution",
       "--aot --rid linux-x64",
-      "actions/setup-dotnet@v6",
-      "actions/setup-node@v7",
+      "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
+      "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     ]) {
       assert.ok(job.includes(required), `Missing ${required} in net11-consumer`);
     }
@@ -886,9 +890,9 @@ describe("RcConsumerEvidenceTests", () => {
     assert.ok(content.includes("  net11-windows-consumer:"));
     const job = content.split("  net11-windows-consumer:")[1].split("  dependency-review:")[0];
     for (const required of [
-      "windows-latest",
+      "windows-2025",
       "needs: package-validation",
-      "validated-release-packages-windows-latest",
+      "validated-release-packages-windows-2025",
       "11.0.100",
       "11.0.0",
       "--verify-execution",
@@ -896,8 +900,8 @@ describe("RcConsumerEvidenceTests", () => {
       "--commit",
       "GITHUB_SHA",
       "win-x64",
-      "actions/setup-dotnet@v6",
-      "actions/setup-node@v7",
+      "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
+      "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     ]) {
       assert.ok(job.includes(required), `Missing ${required} in net11-windows-consumer`);
     }
@@ -1165,14 +1169,197 @@ describe("XmlDocCheckerAndScriptPolicyTests", () => {
     assert.equal(tracked, "", `Expected no tracked .py or .sh files, found:\n${tracked}`);
   });
 
-  it("invokes scripts/check_xml_docs.ts with actions/setup-node@v7 in documentation-check.yml", () => {
+  it("validates XML doc comment syntax and catches malformed XML", () => {
+    withTempDir((dir) => {
+      const srcDir = path.join(dir, "src", "Lib");
+      mkdirSync(srcDir, { recursive: true });
+      writeFileSync(
+        path.join(srcDir, "Valid.cs"),
+        [
+          "namespace Lib;",
+          "/// <summary>",
+          "/// Valid multiline summary.",
+          "/// </summary>",
+          "public class Valid { }",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const clean = validateXmlDocSyntax(dir);
+      assert.equal(clean.totalFiles, 1);
+      assert.equal(clean.filesWithIssues, 0);
+      assert.deepEqual(clean.issues, []);
+
+      writeFileSync(
+        path.join(srcDir, "Broken.cs"),
+        [
+          "namespace Lib;",
+          "/// <summary>Unclosed tag",
+          "public class Broken { }",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const broken = validateXmlDocSyntax(dir);
+      assert.equal(broken.totalFiles, 2);
+      assert.equal(broken.filesWithIssues, 1);
+      assert.equal(broken.issues[0].file, "src/Lib/Broken.cs");
+    });
+  });
+
+  it("invokes scripts/check_xml_docs.ts with SHA-pinned setup-node in documentation-check.yml", () => {
     const content = readFileSync(
       path.join(REPO_ROOT, ".github", "workflows", "documentation-check.yml"),
       "utf8",
     );
     assert.ok(content.includes("scripts/check_xml_docs.ts"));
-    assert.ok(content.includes("uses: actions/setup-node@v7"));
-    assert.ok(content.includes("node-version: '24'"));
+    assert.ok(content.includes("scripts/check_xml_docs.ts --validate-xml"));
+    assert.ok(content.includes("uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"));
+    assert.ok(content.includes("node-version: '24.24.0'"));
     assert.ok(!content.includes("check-xml-docs.sh"));
+    assert.ok(!content.includes("apt-get install"));
+    assert.ok(!content.includes("xmlstarlet"));
+  });
+});
+
+describe("PinningPolicyTests", () => {
+  function listWorkflowAndActionFiles(): { workflows: string[]; actions: string[]; all: string[] } {
+    const workflowsDir = path.join(REPO_ROOT, ".github", "workflows");
+    const workflows = readdirSync(workflowsDir)
+      .filter((name) => name.endsWith(".yml"))
+      .sort()
+      .map((name) => path.join(workflowsDir, name));
+
+    const actionsDir = path.join(REPO_ROOT, ".github", "actions");
+    const actions = readdirSync(actionsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(actionsDir, entry.name, "action.yml"))
+      .filter((filePath) => existsSync(filePath))
+      .sort();
+
+    return { workflows, actions, all: [...workflows, ...actions] };
+  }
+
+  it("pins every external uses: reference to a 40-char lowercase hex commit SHA", () => {
+    const { all } = listWorkflowAndActionFiles();
+    assert.ok(all.length > 0);
+    for (const filePath of all) {
+      const rel = path.relative(REPO_ROOT, filePath).split(path.sep).join("/");
+      const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const match = /^\s*(?:-\s*)?uses:\s*(['"]?)([^\s'"#]+)\1/.exec(lines[i]);
+        if (!match) continue;
+        const target = match[2];
+        if (target.startsWith("./")) continue;
+        assert.match(
+          target,
+          /@[0-9a-f]{40}$/,
+          `${rel}:${i + 1} external action is not pinned to a 40-char lowercase hex SHA: ${target}`,
+        );
+      }
+    }
+  });
+
+  it("forbids floating -latest runner labels in workflows", () => {
+    const { workflows } = listWorkflowAndActionFiles();
+    for (const filePath of workflows) {
+      const rel = path.relative(REPO_ROOT, filePath).split(path.sep).join("/");
+      const content = readFileSync(filePath, "utf8");
+      assert.doesNotMatch(
+        content,
+        /\b(ubuntu-latest|windows-latest|macos-latest)\b/,
+        `${rel} must not use floating -latest runner labels`,
+      );
+    }
+  });
+
+  it("pins every node-version to exact X.Y.Z in workflows", () => {
+    const { workflows } = listWorkflowAndActionFiles();
+    let count = 0;
+    for (const filePath of workflows) {
+      const rel = path.relative(REPO_ROOT, filePath).split(path.sep).join("/");
+      const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const match = /^\s*node-version:\s*(['"]?)([^'"#\s]+)\1/.exec(lines[i]);
+        if (!match) continue;
+        count++;
+        assert.match(
+          match[2],
+          /^\d+\.\d+\.\d+$/,
+          `${rel}:${i + 1} node-version must be exact X.Y.Z, got: ${match[2]}`,
+        );
+      }
+    }
+    assert.ok(count > 0, "Expected at least one node-version in workflows");
+  });
+
+  it("forbids .x and * wildcards in dotnet-version across workflows and actions", () => {
+    const { all } = listWorkflowAndActionFiles();
+    for (const filePath of all) {
+      const rel = path.relative(REPO_ROOT, filePath).split(path.sep).join("/");
+      const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const match = /^\s*dotnet-version:\s*(.+)$/.exec(lines[i]);
+        if (!match) continue;
+        const value = match[1].trim();
+        if (value.startsWith("${{")) continue;
+        assert.doesNotMatch(
+          value,
+          /(\.x\b|\*)/i,
+          `${rel}:${i + 1} dotnet-version must not contain wildcards: ${value}`,
+        );
+      }
+    }
+  });
+
+  it("forbids unpinned apt-get install commands in workflows", () => {
+    const { workflows } = listWorkflowAndActionFiles();
+    for (const filePath of workflows) {
+      const rel = path.relative(REPO_ROOT, filePath).split(path.sep).join("/");
+      const content = readFileSync(filePath, "utf8");
+      assert.doesNotMatch(content, /\bapt-get\s+install\b/, `${rel} must not run apt-get install`);
+    }
+  });
+
+  it("enforces central transitive pinning and exact versions in Directory.Packages.props", () => {
+    const xml = parseXml(readFileSync(path.join(REPO_ROOT, "Directory.Packages.props"), "utf8"));
+    assert.equal(findPathText(xml, ["PropertyGroup", "ManagePackageVersionsCentrally"]), "true");
+    assert.equal(findPathText(xml, ["PropertyGroup", "CentralPackageTransitivePinningEnabled"]), "true");
+    const packages = findAllDescendants(xml, "PackageVersion");
+    assert.ok(packages.length > 0);
+    for (const pkg of packages) {
+      const id = pkg.attributes.get("Include") ?? "<unknown>";
+      const version = pkg.attributes.get("Version") ?? "";
+      assert.ok(version.length > 0, `PackageVersion ${id} is missing Version`);
+      assert.doesNotMatch(version, /[*[\]()]/, `PackageVersion ${id} uses non-exact version: ${version}`);
+    }
+  });
+
+  it("enforces lock files and exact SDK versions in Directory.Build.props", () => {
+    const xml = parseXml(readFileSync(path.join(REPO_ROOT, "Directory.Build.props"), "utf8"));
+    assert.equal(
+      findDescendant(xml, "RestorePackagesWithLockFile")?.text,
+      "true",
+      "Directory.Build.props must set RestorePackagesWithLockFile=true",
+    );
+    const sdkVersionsRaw = findDescendant(xml, "SupportedRuntimeSdkVersions")?.text ?? "";
+    const sdkVersions = sdkVersionsRaw.split(";").map((s) => s.trim()).filter(Boolean);
+    assert.ok(sdkVersions.length > 0);
+    for (const ver of sdkVersions) {
+      assert.match(ver, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/, `Non-exact SDK version: ${ver}`);
+    }
+  });
+
+  it("enforces exact sdk.version and disabled rollForward in global.json", () => {
+    const config = JSON.parse(readFileSync(path.join(REPO_ROOT, "global.json"), "utf8")) as {
+      sdk?: { version?: unknown; rollForward?: unknown };
+    };
+    assert.equal(typeof config.sdk?.version, "string");
+    assert.match(
+      config.sdk!.version as string,
+      /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/,
+      `global.json sdk.version must be exact semver, got: ${String(config.sdk?.version)}`,
+    );
+    assert.equal(config.sdk?.rollForward, "disable");
   });
 });
