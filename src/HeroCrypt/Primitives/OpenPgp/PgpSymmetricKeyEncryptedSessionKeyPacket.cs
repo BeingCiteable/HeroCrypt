@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using HeroCrypt.Operations;
+using HeroCrypt.Primitives.AesEax;
 #if NETSTANDARD
 using HeroCrypt.Primitives.AesGcm;
 #endif
+using HeroCrypt.Primitives.AesOcb;
 using HeroCrypt.Primitives.S2K;
 using HeroCrypt.Security;
 
@@ -546,13 +548,16 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
 
     private byte[] DecryptSessionKeyV6(byte[] derived, SecurityPolicyOptions? policy)
     {
-        if (AeadAlgorithm != AeadAlgorithm.Gcm)
+        if (AeadAlgorithm is not (AeadAlgorithm.Eax or AeadAlgorithm.Ocb or AeadAlgorithm.Gcm))
         {
-            throw new NotSupportedException("SKESK v6 currently supports only GCM.");
+            throw new NotSupportedException($"SKESK v6 does not support AEAD algorithm {AeadAlgorithm}.");
         }
 
+        PgpSeipdAead.ValidateAeadPolicy(AeadAlgorithm, policy);
+
+        int expectedIvLength = GetIvLength(AeadAlgorithm);
         int length = EncryptedSessionKey.Length - 16;
-        if (IV.Length != 12 || length is not (16 or 24 or 32))
+        if (IV.Length != expectedIvLength || length is not (16 or 24 or 32))
         {
             throw new CryptographicException("Invalid SKESK v6 IV or encrypted session key length.");
         }
@@ -563,22 +568,60 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
         bool authenticated = false;
         try
         {
-#if NETSTANDARD
-            if (!ManagedAesGcm.TryDecrypt(
-                    kek,
-                    IV.Span,
-                    EncryptedSessionKey.Span.Slice(0, length),
-                    EncryptedSessionKey.Span.Slice(length, 16),
-                    plaintext,
-                    aad))
+            switch (AeadAlgorithm)
             {
-                throw new CryptographicException("SKESK v6 authentication tag verification failed.");
-            }
+                case AeadAlgorithm.Gcm:
+#if NETSTANDARD
+                    if (!ManagedAesGcm.TryDecrypt(
+                            kek,
+                            IV.Span,
+                            EncryptedSessionKey.Span.Slice(0, length),
+                            EncryptedSessionKey.Span.Slice(length, 16),
+                            plaintext,
+                            aad))
+                    {
+                        throw new CryptographicException("SKESK v6 authentication tag verification failed.");
+                    }
 #else
-            using var gcm = new System.Security.Cryptography.AesGcm(kek, 16);
-            gcm.Decrypt(IV.Span, EncryptedSessionKey.Span.Slice(0, length),
-                EncryptedSessionKey.Span.Slice(length, 16), plaintext, aad);
+                    using (var gcm = new System.Security.Cryptography.AesGcm(kek, 16))
+                    {
+                        gcm.Decrypt(IV.Span, EncryptedSessionKey.Span.Slice(0, length),
+                            EncryptedSessionKey.Span.Slice(length, 16), plaintext, aad);
+                    }
 #endif
+                    break;
+
+                case AeadAlgorithm.Eax:
+                    if (!AesEaxCore.TryDecryptStatic(
+                            plaintext,
+                            EncryptedSessionKey.Span.Slice(0, length),
+                            EncryptedSessionKey.Span.Slice(length, 16),
+                            kek,
+                            IV.Span,
+                            aad,
+                            policy))
+                    {
+                        throw new CryptographicException("SKESK v6 AES-EAX authentication tag verification failed.");
+                    }
+                    break;
+
+                case AeadAlgorithm.Ocb:
+                    byte[] ocbPlaintext = new AesOcbCore(policy).Decrypt(EncryptedSessionKey.Span, kek, IV.Span, aad);
+                    try
+                    {
+                        ocbPlaintext.CopyTo(plaintext, 0);
+                    }
+                    finally
+                    {
+                        SecureMemoryOperations.SecureClear(ocbPlaintext);
+                    }
+                    break;
+
+                case AeadAlgorithm.None:
+                default:
+                    throw new NotSupportedException($"SKESK v6 does not support AEAD algorithm {AeadAlgorithm}.");
+            }
+
             authenticated = true;
             return plaintext;
         }
@@ -678,11 +721,11 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
         }
     }
 
-    /// <summary>Creates an RFC 9580 v6 SKESK packet with AES-GCM authentication.</summary>
+    /// <summary>Creates an RFC 9580 v6 SKESK packet with AEAD (EAX, OCB, or GCM) authentication.</summary>
     /// <param name="passphrase">The passphrase bytes.</param>
     /// <param name="sessionKey">The AES session key to wrap.</param>
     /// <param name="cipherAlgorithm">The AES wrapping cipher.</param>
-    /// <param name="aeadAlgorithm">The AEAD mode; GCM is supported.</param>
+    /// <param name="aeadAlgorithm">The AEAD mode (EAX, OCB, or GCM).</param>
     /// <param name="s2kType">The S2K derivation type.</param>
     /// <param name="hashAlgorithm">The S2K hash algorithm.</param>
     /// <param name="securityPolicy">The cryptographic validation policy.</param>
@@ -701,10 +744,12 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
             throw new ArgumentException("New SKESK packets require salted S2K.", nameof(s2kType));
         }
 
-        if (aeadAlgorithm != AeadAlgorithm.Gcm)
+        if (aeadAlgorithm is not (AeadAlgorithm.Eax or AeadAlgorithm.Ocb or AeadAlgorithm.Gcm))
         {
-            throw new NotSupportedException("SKESK v6 currently supports only GCM.");
+            throw new NotSupportedException($"SKESK v6 does not support AEAD algorithm {aeadAlgorithm}.");
         }
+
+        PgpSeipdAead.ValidateAeadPolicy(aeadAlgorithm, securityPolicy);
 
         if (sessionKey.Length is not (16 or 24 or 32))
         {
@@ -718,16 +763,50 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
         try
         {
             kek = new Hkdf.HkdfCore(securityPolicy).DeriveKey(derived, [], aad, derived.Length, HashAlgorithmName.SHA256);
-            var iv = new byte[12];
+            int ivLength = GetIvLength(aeadAlgorithm);
+            var iv = new byte[ivLength];
             SecureRandomNumberGenerator.Fill(iv);
 
-            var encrypted = new byte[sessionKey.Length + 16];
+            byte[] encrypted;
+            switch (aeadAlgorithm)
+            {
+                case AeadAlgorithm.Gcm:
+                    encrypted = new byte[sessionKey.Length + 16];
 #if NETSTANDARD
-            ManagedAesGcm.Encrypt(kek, iv, sessionKey, encrypted.AsSpan(0, sessionKey.Length), encrypted.AsSpan(sessionKey.Length), aad);
+                    ManagedAesGcm.Encrypt(kek, iv, sessionKey, encrypted.AsSpan(0, sessionKey.Length), encrypted.AsSpan(sessionKey.Length), aad);
 #else
-            using var gcm = new System.Security.Cryptography.AesGcm(kek, 16);
-            gcm.Encrypt(iv, sessionKey, encrypted.AsSpan(0, sessionKey.Length), encrypted.AsSpan(sessionKey.Length), aad);
+                    using (var gcm = new System.Security.Cryptography.AesGcm(kek, 16))
+                    {
+                        gcm.Encrypt(iv, sessionKey, encrypted.AsSpan(0, sessionKey.Length), encrypted.AsSpan(sessionKey.Length), aad);
+                    }
 #endif
+                    break;
+
+                case AeadAlgorithm.Eax:
+                    encrypted = new byte[sessionKey.Length + 16];
+                    if (!AesEaxCore.TryEncryptStatic(
+                            encrypted.AsSpan(0, sessionKey.Length),
+                            encrypted.AsSpan(sessionKey.Length, 16),
+                            sessionKey,
+                            kek,
+                            iv,
+                            aad,
+                            16,
+                            securityPolicy))
+                    {
+                        throw new CryptographicException("SKESK v6 AES-EAX encryption failed.");
+                    }
+                    break;
+
+                case AeadAlgorithm.Ocb:
+                    encrypted = new AesOcbCore(securityPolicy).Encrypt(sessionKey, kek, iv, aad).Ciphertext;
+                    break;
+
+                case AeadAlgorithm.None:
+                default:
+                    throw new NotSupportedException($"SKESK v6 does not support AEAD algorithm {aeadAlgorithm}.");
+            }
+
             return new PgpSymmetricKeyEncryptedSessionKeyPacket(cipherAlgorithm, aeadAlgorithm,
                 parameters.Serialize(), iv, encrypted);
         }

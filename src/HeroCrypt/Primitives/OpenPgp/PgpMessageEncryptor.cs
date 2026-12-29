@@ -33,6 +33,10 @@ public sealed class PgpMessageEncryptor : IDisposable
     private readonly List<PgpPublicKeyPacket> recipients = [];
     private readonly List<PgpPublicKeyRing> recipientRings = [];
     private readonly List<byte[]> passphrases = [];
+    private PgpSecretKeyPacket? signingKey;
+    private PgpSecretKeyRing? signingKeyRing;
+    private string? signingPassphrase;
+    private PgpHashAlgorithmId signingHashAlgorithm = PgpHashAlgorithmId.Sha256;
     private SymmetricCipherAlgorithm symmetricAlgorithm = SymmetricCipherAlgorithm.Aes256;
     private AeadAlgorithm aeadAlgorithm = AeadAlgorithm.None;
     private PgpCompressionAlgorithm compressionAlgorithm = PgpCompressionAlgorithm.Uncompressed;
@@ -246,12 +250,78 @@ public sealed class PgpMessageEncryptor : IDisposable
     /// <summary>
     /// Enables AEAD encryption (SEIPD v2) with the specified algorithm.
     /// </summary>
-    /// <param name="algorithm">GCM, the supported AEAD mode; None selects CFB/MDC.</param>
+    /// <param name="algorithm">The AEAD mode (EAX, OCB, or GCM); None selects CFB/MDC.</param>
     /// <returns>This encryptor for chaining.</returns>
     public PgpMessageEncryptor WithAead(AeadAlgorithm algorithm = AeadAlgorithm.Gcm)
     {
         ThrowIfDisposed();
         aeadAlgorithm = algorithm;
+        return this;
+    }
+
+    /// <summary>
+    /// Configures a secret key to sign the message before compression and encryption
+    /// (RFC 4880 / RFC 9580 One-Pass-Signature + Literal Data + Signature).
+    /// </summary>
+    /// <param name="secretKey">The secret key packet used for signing (v4 or v6 RSA or Ed25519).</param>
+    /// <returns>This encryptor for chaining.</returns>
+    /// <exception cref="ArgumentException">If the key algorithm does not support signing.</exception>
+    public PgpMessageEncryptor WithSigningKey(PgpSecretKeyPacket secretKey)
+    {
+        ThrowIfDisposed();
+        ValidateSigningAlgorithm(secretKey.Algorithm);
+        signingKey = secretKey;
+        signingKeyRing = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Configures a secret key ring to sign the message before compression and encryption
+    /// (RFC 4880 / RFC 9580 One-Pass-Signature + Literal Data + Signature).
+    /// </summary>
+    /// <param name="secretKeyRing">The secret key ring containing an authorized signing key.</param>
+    /// <returns>This encryptor for chaining.</returns>
+    /// <remarks>
+    /// At encryption time, selects a currently authorized signing subkey or primary key
+    /// using <see cref="PgpSigningKeyPolicy"/>.
+    /// </remarks>
+    public PgpMessageEncryptor WithSigningKeyRing(PgpSecretKeyRing secretKeyRing)
+    {
+        ThrowIfDisposed();
+        signingKeyRing = PgpSecretKeyRing.Read(secretKeyRing.ToArray());
+        signingKey = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the passphrase used to unlock an encrypted signing key configured via
+    /// <see cref="WithSigningKey"/> or <see cref="WithSigningKeyRing"/>.
+    /// </summary>
+    /// <param name="passphrase">The signing key passphrase.</param>
+    /// <returns>This encryptor for chaining.</returns>
+    public PgpMessageEncryptor WithSigningPassphrase(string passphrase)
+    {
+        ThrowIfDisposed();
+        signingPassphrase = passphrase;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the hash algorithm used when signing the message.
+    /// </summary>
+    /// <param name="algorithm">The hash algorithm (SHA-256, SHA-384, SHA-512, SHA3-256, or SHA3-512).</param>
+    /// <returns>This encryptor for chaining.</returns>
+    public PgpMessageEncryptor WithSigningHashAlgorithm(PgpHashAlgorithmId algorithm)
+    {
+        ThrowIfDisposed();
+        if (algorithm != PgpHashAlgorithmId.Sha256 && algorithm != PgpHashAlgorithmId.Sha384 &&
+            algorithm != PgpHashAlgorithmId.Sha512 && algorithm != PgpHashAlgorithmId.Sha3_256 &&
+            algorithm != PgpHashAlgorithmId.Sha3_512)
+        {
+            throw new ArgumentException("Signature hash algorithm is unsupported or weak.", nameof(algorithm));
+        }
+
+        signingHashAlgorithm = algorithm;
         return this;
     }
 
@@ -325,10 +395,15 @@ public sealed class PgpMessageEncryptor : IDisposable
 
         securityPolicy.ValidateOpenPgpSymmetric((byte)symmetricAlgorithm);
 
-        if (aeadAlgorithm != AeadAlgorithm.None && PgpSymmetricCipherHelper.IsLegacy64Bit(symmetricAlgorithm))
+        if (aeadAlgorithm != AeadAlgorithm.None)
         {
-            throw new NotSupportedException(
-                $"Legacy 64-bit cipher {symmetricAlgorithm} cannot be used with AEAD (SEIPD v2). Use CFB/SEIPD v1 or a 128-bit cipher.");
+            if (PgpSymmetricCipherHelper.IsLegacy64Bit(symmetricAlgorithm))
+            {
+                throw new NotSupportedException(
+                    $"Legacy 64-bit cipher {symmetricAlgorithm} cannot be used with AEAD (SEIPD v2). Use CFB/SEIPD v1 or a 128-bit cipher.");
+            }
+
+            PgpSeipdAead.ValidateAeadPolicy(aeadAlgorithm, securityPolicy);
         }
 
         var atTime = DateTimeOffset.UtcNow;
@@ -345,15 +420,9 @@ public sealed class PgpMessageEncryptor : IDisposable
             }
         }
 
-        // 1. Create literal data packet and serialize with header
+        // 1. Create literal data packet (optionally wrapped in One-Pass-Signature + Literal + Signature)
         var literalPacket = new PgpLiteralDataPacket(dataFormat, fileName, fileDate, plaintext.ToArray());
-        byte[] literalPacketData;
-        using (var literalMs = new MemoryStream())
-        {
-            using var literalWriter = new PgpPacketWriter(literalMs);
-            literalPacket.WriteTo(literalWriter);
-            literalPacketData = literalMs.ToArray();
-        }
+        byte[] innerPayloadData = BuildInnerPayload(literalPacket, plaintext, atTime);
 
         // 2. Optionally compress
         byte[] dataToEncrypt;
@@ -361,7 +430,7 @@ public sealed class PgpMessageEncryptor : IDisposable
 
         if (isCompressed)
         {
-            var compressedPacket = PgpCompressedDataPacket.Create(literalPacketData, compressionAlgorithm);
+            var compressedPacket = PgpCompressedDataPacket.Create(innerPayloadData, compressionAlgorithm);
             byte[] compressedBody = compressedPacket.ToArray();
             // Write compressed packet with header
             using var compressedMs = new MemoryStream();
@@ -371,7 +440,7 @@ public sealed class PgpMessageEncryptor : IDisposable
         }
         else
         {
-            dataToEncrypt = literalPacketData;
+            dataToEncrypt = innerPayloadData;
         }
 
         // 3. Generate session key
@@ -600,6 +669,113 @@ public sealed class PgpMessageEncryptor : IDisposable
             aeadAlgorithm, PgpSeipdAead.DefaultChunkSize, salt, encryptedData).ToArray();
     }
 
+    private byte[] BuildInnerPayload(PgpLiteralDataPacket literalPacket, ReadOnlySpan<byte> plaintext, DateTimeOffset atTime)
+    {
+        if (!signingKey.HasValue && !signingKeyRing.HasValue)
+        {
+            using var literalMs = new MemoryStream();
+            using var literalWriter = new PgpPacketWriter(literalMs);
+            literalPacket.WriteTo(literalWriter);
+            return literalMs.ToArray();
+        }
+
+        securityPolicy.ValidateOpenPgpHash((byte)signingHashAlgorithm);
+
+        var selectedKey = ResolveSigningKey(atTime);
+        bool ownsDecryptedKey = false;
+        if (selectedKey.IsEncrypted)
+        {
+            if (string.IsNullOrEmpty(signingPassphrase))
+            {
+                throw new InvalidOperationException("Signing key is encrypted. Decrypt it first or call WithSigningPassphrase().");
+            }
+
+            selectedKey = selectedKey.Decrypt(signingPassphrase!, securityPolicy);
+            ownsDecryptedKey = true;
+        }
+
+        try
+        {
+            using var signer = PgpSignatureSigner.Create()
+                .WithSecretKey(selectedKey)
+                .WithHashAlgorithm(signingHashAlgorithm)
+                .WithSignatureType(PgpSignatureType.BinaryDocument);
+            var signedMessage = signer.Sign(plaintext);
+
+            using var signedMs = new MemoryStream();
+            using var signedWriter = new PgpPacketWriter(signedMs);
+
+            if (signedMessage.OnePassSignature.HasValue)
+            {
+                signedMessage.OnePassSignature.Value.WriteTo(signedWriter);
+            }
+
+            literalPacket.WriteTo(signedWriter);
+            signedMessage.Signature.WriteTo(signedWriter);
+
+            return signedMs.ToArray();
+        }
+        finally
+        {
+            if (ownsDecryptedKey)
+            {
+                selectedKey.ClearSensitiveData();
+            }
+        }
+    }
+
+    private PgpSecretKeyPacket ResolveSigningKey(DateTimeOffset atTime)
+    {
+        if (signingKey.HasValue)
+        {
+            return signingKey.Value;
+        }
+
+        var ring = signingKeyRing!.Value;
+        var publicRing = ring.ExtractPublicKeyRing();
+        string? lastError = null;
+
+        foreach (var subkey in ring.Subkeys)
+        {
+            if (PgpSigningKeyPolicy.TryAuthorize(publicRing, subkey.PublicKey, atTime, out var subkeyError))
+            {
+                if (subkey.IsEncrypted && string.IsNullOrEmpty(signingPassphrase))
+                {
+                    lastError = "Signing subkey is encrypted. Decrypt it first or call WithSigningPassphrase().";
+                    continue;
+                }
+
+                return subkey;
+            }
+
+            lastError = subkeyError;
+        }
+
+        if (PgpSigningKeyPolicy.TryAuthorize(publicRing, ring.MasterKey.PublicKey, atTime, out var masterError))
+        {
+            return ring.MasterKey;
+        }
+
+        throw new InvalidOperationException("No current authenticated signing key is available: " + (masterError ?? lastError));
+    }
+
+    private static void ValidateSigningAlgorithm(PgpPublicKeyAlgorithm algo)
+    {
+        if (algo != PgpPublicKeyAlgorithm.RsaEncryptOrSign &&
+#pragma warning disable CS0618 // Obsolete
+            algo != PgpPublicKeyAlgorithm.RsaSignOnly &&
+#pragma warning restore CS0618
+            algo != PgpPublicKeyAlgorithm.Dsa &&
+            algo != PgpPublicKeyAlgorithm.Ecdsa &&
+            algo != PgpPublicKeyAlgorithm.Ed25519 &&
+#pragma warning disable CS0618 // Obsolete
+            algo != PgpPublicKeyAlgorithm.EdDsaLegacy)
+#pragma warning restore CS0618
+        {
+            throw new ArgumentException($"Key algorithm {algo} does not support signing.", nameof(algo));
+        }
+    }
+
     private static int GetBlockSize(SymmetricCipherAlgorithm algorithm)
         => PgpSymmetricCipherHelper.GetBlockSize(algorithm);
 
@@ -626,6 +802,9 @@ public sealed class PgpMessageEncryptor : IDisposable
         {
             recipients.Clear();
             recipientRings.Clear();
+            signingKey = null;
+            signingKeyRing = null;
+            signingPassphrase = null;
             foreach (var passphrase in passphrases)
             {
                 SecureMemoryOperations.SecureClear(passphrase);

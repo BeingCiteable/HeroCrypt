@@ -29,6 +29,8 @@ public sealed class PgpMessageDecryptor : IDisposable
     private const string AuthenticationFailure = "Message integrity could not be verified.";
     private readonly List<PgpSecretKeyPacket> secretKeys = [];
     private readonly List<byte[]> messagePassphrases = [];
+    private readonly List<PgpPublicKeyPacket> verificationPublicKeys = [];
+    private readonly List<PgpPublicKeyRing> verificationKeyRings = [];
     private string? passphrase;
     private int maxDecompressedSize = PgpPacketReader.DefaultMaxPacketSize;
     private bool disposed;
@@ -154,6 +156,31 @@ public sealed class PgpMessageDecryptor : IDisposable
         }
 
         messagePassphrases.Add(Encoding.UTF8.GetBytes(passphrase));
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a public key ring for verifying nested signatures inside decrypted messages.
+    /// </summary>
+    /// <param name="keyRing">The signer's public key ring (checked against <see cref="PgpSigningKeyPolicy"/>).</param>
+    /// <returns>This decryptor for chaining.</returns>
+    public PgpMessageDecryptor WithVerificationKeyRing(PgpPublicKeyRing keyRing)
+    {
+        ThrowIfDisposed();
+        verificationKeyRings.Add(PgpPublicKeyRing.Read(keyRing.ToArray()));
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a public key for verifying nested signatures inside decrypted messages
+    /// without key-ring policy evaluation.
+    /// </summary>
+    /// <param name="publicKey">The signer's public key packet.</param>
+    /// <returns>This decryptor for chaining.</returns>
+    public PgpMessageDecryptor WithVerificationPublicKey(PgpPublicKeyPacket publicKey)
+    {
+        ThrowIfDisposed();
+        verificationPublicKeys.Add(publicKey);
         return this;
     }
 
@@ -400,7 +427,8 @@ public sealed class PgpMessageDecryptor : IDisposable
             plaintext = container.Version == 1 ? DecryptSeipdV1(container, key, algorithm, securityPolicy)
                 : DecryptSeipdV2(container, key);
             authenticated = true;
-            return ParseDecryptedContent(plaintext, keyId, container.Version, maxDecompressedSize, out message, out error);
+            return ParseDecryptedContent(plaintext, keyId, container.Version, maxDecompressedSize,
+                verificationKeyRings, verificationPublicKeys, out message, out error);
         }
         catch (Exception ex) when (IsCandidateFailure(ex))
         {
@@ -606,73 +634,250 @@ public sealed class PgpMessageDecryptor : IDisposable
         byte[] decryptionKeyId,
         int seipdVersion,
         int maxDecompressedSize,
+        IReadOnlyList<PgpPublicKeyRing> verificationKeyRings,
+        IReadOnlyList<PgpPublicKeyPacket> verificationPublicKeys,
         out PgpDecryptedMessage message,
         out string? error)
     {
         message = default;
         error = null;
 
-        using var stream = new MemoryStream(plaintext);
-        using var reader = new PgpPacketReader(stream);
-
-        PgpLiteralDataPacket? literalPacket = null;
         bool wasCompressed = false;
         PgpCompressionAlgorithm compressionAlgorithm = PgpCompressionAlgorithm.Uncompressed;
+        byte[] contentToParse = plaintext;
+        int packetLimit = PgpPacketReader.DefaultMaxPacketSize;
 
-        while (reader.ReadNextPacket(out var tag, out var body))
+        using (var outerStream = new MemoryStream(plaintext))
+        using (var outerReader = new PgpPacketReader(outerStream))
         {
-            if (tag == PgpPacketTag.CompressedData)
+            while (outerReader.ReadNextPacket(out var outerTag, out var outerBody))
             {
-                wasCompressed = true;
-                if (PgpCompressedDataPacket.TryRead(body.Span, out var compressed, out _))
+                if (outerTag is PgpPacketTag.Marker or PgpPacketTag.Padding)
                 {
-                    compressionAlgorithm = compressed.Algorithm;
-
-                    // Decompress and parse inner content
-                    byte[] decompressed = compressed.Decompress(maxDecompressedSize);
-                    using var innerStream = new MemoryStream(decompressed);
-                    using var innerReader = new PgpPacketReader(innerStream, maxPacketSize: maxDecompressedSize,
-                        leaveOpen: false);
-
-                    while (innerReader.ReadNextPacket(out var innerTag, out var innerBody))
-                    {
-                        if (innerTag == PgpPacketTag.LiteralData)
-                        {
-                            if (PgpLiteralDataPacket.TryRead(innerBody.Span, out var literal, out _))
-                            {
-                                literalPacket = literal;
-                            }
-
-                            break;
-                        }
-                    }
+                    continue;
                 }
-            }
-            else if (tag == PgpPacketTag.LiteralData)
-            {
-                if (PgpLiteralDataPacket.TryRead(body.Span, out var literal, out _))
+
+                if (outerTag == PgpPacketTag.CompressedData)
                 {
-                    literalPacket = literal;
+                    wasCompressed = true;
+                    if (!PgpCompressedDataPacket.TryRead(outerBody.Span, out var compressed, out var compError))
+                    {
+                        error = $"Failed to parse compressed data packet: {compError}";
+                        return false;
+                    }
+
+                    compressionAlgorithm = compressed.Algorithm;
+                    contentToParse = compressed.Decompress(maxDecompressedSize);
+                    packetLimit = maxDecompressedSize;
                 }
 
                 break;
             }
         }
 
-        if (literalPacket == null)
+        if (!TryParseInnerPackets(contentToParse, packetLimit, out var onePassSignatures,
+                out var literalPacket, out var signatures, out error))
+        {
+            return false;
+        }
+
+        List<PgpSignatureResult>? verificationResults = null;
+        PgpSignatureResult? verifiedSignature = null;
+
+        bool hasVerificationKeys = verificationKeyRings.Count > 0 || verificationPublicKeys.Count > 0;
+        if (hasVerificationKeys && (signatures.Count > 0 || onePassSignatures.Count > 0))
+        {
+            verificationResults = VerifyNestedSignatures(
+                literalPacket,
+                onePassSignatures,
+                signatures,
+                verificationKeyRings,
+                verificationPublicKeys);
+
+            foreach (var result in verificationResults)
+            {
+                if (result.IsValid)
+                {
+                    verifiedSignature = result;
+                    break;
+                }
+            }
+        }
+
+        message = PgpDecryptedMessage.FromLiteralPacket(
+            literalPacket,
+            decryptionKeyId,
+            wasCompressed,
+            compressionAlgorithm,
+            seipdVersion,
+            signatures,
+            verificationResults,
+            verifiedSignature);
+
+        return true;
+    }
+
+    private static bool TryParseInnerPackets(
+        byte[] content,
+        int maxPacketSize,
+        out List<PgpOnePassSignaturePacket> onePassSignatures,
+        out PgpLiteralDataPacket literalPacket,
+        out List<PgpSignaturePacket> signatures,
+        out string? error)
+    {
+        onePassSignatures = [];
+        literalPacket = default;
+        signatures = [];
+        error = null;
+
+        bool hasLiteral = false;
+        using var stream = new MemoryStream(content);
+        using var reader = new PgpPacketReader(stream, maxPacketSize: maxPacketSize, leaveOpen: false);
+
+        while (reader.ReadNextPacket(out var tag, out var body))
+        {
+            if (tag == PgpPacketTag.OnePassSignature)
+            {
+                if (hasLiteral)
+                {
+                    error = "Unexpected One-Pass Signature packet after Literal Data packet.";
+                    return false;
+                }
+
+                if (!PgpOnePassSignaturePacket.TryRead(body.Span, out var ops, out var opsError))
+                {
+                    error = $"Failed to parse One-Pass Signature packet: {opsError}";
+                    return false;
+                }
+
+                onePassSignatures.Add(ops);
+            }
+            else if (tag == PgpPacketTag.LiteralData)
+            {
+                if (hasLiteral)
+                {
+                    error = "Duplicate Literal Data packet in decrypted content.";
+                    return false;
+                }
+
+                if (!PgpLiteralDataPacket.TryRead(body.Span, out var literal, out var litError))
+                {
+                    error = $"Failed to parse Literal Data packet: {litError}";
+                    return false;
+                }
+
+                literalPacket = literal;
+                hasLiteral = true;
+            }
+            else if (tag == PgpPacketTag.Signature)
+            {
+                if (!PgpSignaturePacket.TryRead(body.Span, out var sig, out var sigError))
+                {
+                    error = $"Failed to parse Signature packet: {sigError}";
+                    return false;
+                }
+
+                signatures.Add(sig);
+            }
+            else if (tag == PgpPacketTag.Marker)
+            {
+                if (!PgpMarkerPacket.TryRead(body.Span, out _, out var markerError))
+                {
+                    error = markerError;
+                    return false;
+                }
+            }
+            else if (tag == PgpPacketTag.Padding)
+            {
+                // RFC 9580 padding packets are ignored on read.
+            }
+        }
+
+        if (!hasLiteral)
         {
             error = "No literal data packet found in decrypted content.";
             return false;
         }
 
-        message = PgpDecryptedMessage.FromLiteralPacket(
-            literalPacket.Value,
-            decryptionKeyId,
-            wasCompressed,
-            compressionAlgorithm,
-            seipdVersion);
-
         return true;
+    }
+
+    private static List<PgpSignatureResult> VerifyNestedSignatures(
+        PgpLiteralDataPacket literalPacket,
+        IReadOnlyList<PgpOnePassSignaturePacket> onePassSignatures,
+        IReadOnlyList<PgpSignaturePacket> signatures,
+        IReadOnlyList<PgpPublicKeyRing> verificationKeyRings,
+        IReadOnlyList<PgpPublicKeyPacket> verificationPublicKeys)
+    {
+        var results = new List<PgpSignatureResult>();
+
+        if (onePassSignatures.Count > 0 && onePassSignatures.Count != signatures.Count)
+        {
+            results.Add(PgpSignatureResult.Invalid("One-pass signature count does not match signature count."));
+            return results;
+        }
+
+        using var verifier = PgpSignatureVerifier.Create();
+        foreach (var ring in verificationKeyRings)
+        {
+            verifier.WithPublicKeyRing(ring);
+        }
+
+        foreach (var key in verificationPublicKeys)
+        {
+            verifier.WithPublicKey(key);
+        }
+
+        for (int i = 0; i < signatures.Count; i++)
+        {
+            var signature = signatures[i];
+
+            if (onePassSignatures.Count == 1)
+            {
+                var signedMessage = new PgpSignedMessage(
+                    literalPacket.Data,
+                    signature,
+                    onePassSignatures[0],
+                    literalPacket.Format,
+                    literalPacket.FileName,
+                    literalPacket.Date);
+                results.Add(verifier.Verify(signedMessage));
+            }
+            else if (onePassSignatures.Count > 1)
+            {
+                // RFC 4880 §5.4 / RFC 9580 §5.4: OPS packets and trailing Signature packets nest in reverse order.
+                int opsIndex = onePassSignatures.Count - 1 - i;
+                var onePass = onePassSignatures[opsIndex];
+                bool expectedNested = opsIndex == onePassSignatures.Count - 1;
+
+                if (onePass.Version != (signature.Version == 4 ? 3 : 6) ||
+                    onePass.SignatureType != signature.SignatureType ||
+                    onePass.HashAlgorithm != signature.HashAlgorithm ||
+                    onePass.PublicKeyAlgorithm != signature.PublicKeyAlgorithm ||
+                    onePass.IsNested != expectedNested ||
+                    !onePass.Salt.Span.SequenceEqual(signature.Salt.Span))
+                {
+                    results.Add(PgpSignatureResult.Invalid("One-pass signature metadata does not match the signature."));
+                    continue;
+                }
+
+                var result = verifier.Verify(literalPacket.Data.Span, signature);
+                if (result.IsValid &&
+                    !onePass.KeyIdOrFingerprint.Span.SequenceEqual(
+                        onePass.Version == 3 ? result.SignerKeyId : result.SignerFingerprint))
+                {
+                    result = PgpSignatureResult.Invalid("One-pass signer does not match the verification key.");
+                }
+
+                results.Add(result);
+            }
+            else
+            {
+                results.Add(verifier.Verify(literalPacket.Data.Span, signature));
+            }
+        }
+
+        return results;
     }
 
     private static int GetBlockSize(SymmetricCipherAlgorithm algorithm)
@@ -741,6 +946,8 @@ public sealed class PgpMessageDecryptor : IDisposable
             // Clear any passphrase
             passphrase = null;
             secretKeys.Clear();
+            verificationPublicKeys.Clear();
+            verificationKeyRings.Clear();
 
             // Securely clear message passphrases
             foreach (var msgPassphrase in messagePassphrases)
