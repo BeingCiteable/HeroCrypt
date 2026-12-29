@@ -118,7 +118,6 @@ internal sealed class EciesCore
     internal const int NonceSize = 12;
     internal const int TagSize = 16;
 
-#if !NETSTANDARD
     private static ReadOnlySpan<byte> P256DomainLabel => "HeroCrypt-ECIES-P256-HKDF-SHA256-AES256GCM"u8;
     private static ReadOnlySpan<byte> P384DomainLabel => "HeroCrypt-ECIES-P384-HKDF-SHA384-AES256GCM"u8;
 
@@ -141,13 +140,9 @@ internal sealed class EciesCore
         0x58, 0x1A, 0x0D, 0xB2, 0x48, 0xB0, 0xA7, 0x7A,
         0xEC, 0xEC, 0x19, 0x6A, 0xCC, 0xC5, 0x29, 0x73
     ];
-#endif
-
-#if !NETSTANDARD
 
     [AllowNull]
     private SecurityPolicyOptions EffectivePolicy => SecurityPolicy.GetEffective(field);
-#endif
 
     /// <summary>
     /// Initializes a new <see cref="EciesCore"/> instance.
@@ -155,11 +150,7 @@ internal sealed class EciesCore
     /// <param name="policy">Optional security policy; resolves <see cref="SecurityPolicy.CurrentPolicy"/> when null.</param>
     public EciesCore(SecurityPolicyOptions? policy = null)
     {
-#if NETSTANDARD
-        _ = policy;
-#else
         EffectivePolicy = policy;
-#endif
     }
 
     /// <summary>
@@ -169,15 +160,31 @@ internal sealed class EciesCore
     /// <returns>A disposable <see cref="EciesKeyPair"/>.</returns>
     public EciesKeyPair GenerateKeyPair(EciesCurve curve)
     {
-#if NETSTANDARD
-        _ = curve;
-        throw CreatePlatformNotSupportedException();
-#else
         var activePolicy = EffectivePolicy;
         ValidateCurveAndPolicy(curve, activePolicy);
 
         var curveBits = (int)curve;
         var coordLen = GetCoordinateSize(curve);
+
+#if NETSTANDARD
+        var privateKey = new byte[coordLen];
+        var publicKey = new byte[1 + (2 * coordLen)];
+        try
+        {
+            GenerateValidPrivateScalar(privateKey, curveBits);
+            if (!NistCurveMath.TryDerivePublicKey(privateKey, publicKey, curveBits))
+            {
+                throw new CryptographicException($"Failed to derive NIST P-{curveBits} public key.");
+            }
+
+            return new EciesKeyPair(curve, privateKey, publicKey);
+        }
+        catch
+        {
+            SecureMemoryOperations.SecureClear(privateKey);
+            throw;
+        }
+#else
         using var ecdh = ECDiffieHellman.Create(EccCurveSelector.GetECCurve(curveBits));
         var parameters = ecdh.ExportParameters(includePrivateParameters: true);
         try
@@ -221,15 +228,6 @@ internal sealed class EciesCore
         ReadOnlySpan<byte> sharedInfo = default,
         ReadOnlySpan<byte> nonce = default)
     {
-#if NETSTANDARD
-        _ = plaintext;
-        _ = recipientPublicKey;
-        _ = curve;
-        _ = associatedData;
-        _ = sharedInfo;
-        _ = nonce;
-        throw CreatePlatformNotSupportedException();
-#else
         var activePolicy = EffectivePolicy;
         ValidateCurveAndPolicy(curve, activePolicy);
         ValidateUncompressedPublicKey(recipientPublicKey, curve);
@@ -237,6 +235,47 @@ internal sealed class EciesCore
         var curveBits = (int)curve;
         var coordLen = GetCoordinateSize(curve);
 
+#if NETSTANDARD
+        Span<byte> ephemeralScalar = stackalloc byte[coordLen];
+        var ephemeralPublicKey = new byte[1 + (2 * coordLen)];
+        Span<byte> sharedSecret = stackalloc byte[coordLen];
+        Span<byte> encryptionKey = stackalloc byte[AesKeySize];
+
+        try
+        {
+            GenerateValidPrivateScalar(ephemeralScalar, curveBits);
+            if (!NistCurveMath.TryDerivePublicKey(ephemeralScalar, ephemeralPublicKey, curveBits))
+            {
+                throw new CryptographicException($"Failed to derive ephemeral NIST P-{curveBits} public key.");
+            }
+
+            if (!NistCurveMath.TryComputeSharedSecret(ephemeralScalar, recipientPublicKey, sharedSecret, curveBits))
+            {
+                throw new CryptographicException($"Failed to compute NIST P-{curveBits} ECDH shared secret.");
+            }
+
+            DeriveEncryptionKey(sharedSecret, ephemeralPublicKey, recipientPublicKey, sharedInfo, curve, activePolicy, encryptionKey);
+
+            var aesResult = new AesGcmCore(activePolicy).Encrypt(
+                plaintext,
+                encryptionKey,
+                nonce,
+                associatedData);
+
+            return new EciesEncryptionResult
+            {
+                Ciphertext = aesResult.Ciphertext,
+                Nonce = aesResult.Nonce,
+                EphemeralPublicKey = ephemeralPublicKey
+            };
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(ephemeralScalar);
+            SecureMemoryOperations.SecureClear(sharedSecret);
+            SecureMemoryOperations.SecureClear(encryptionKey);
+        }
+#else
         using var ephemeral = ECDiffieHellman.Create(EccCurveSelector.GetECCurve(curveBits));
         using var recipient = ImportPublicKey(recipientPublicKey, curve);
 
@@ -289,16 +328,6 @@ internal sealed class EciesCore
         ReadOnlySpan<byte> associatedData = default,
         ReadOnlySpan<byte> sharedInfo = default)
     {
-#if NETSTANDARD
-        _ = ciphertext;
-        _ = ephemeralPublicKey;
-        _ = nonce;
-        _ = recipientPrivateKey;
-        _ = curve;
-        _ = associatedData;
-        _ = sharedInfo;
-        throw CreatePlatformNotSupportedException();
-#else
         var activePolicy = EffectivePolicy;
         ValidateCurveAndPolicy(curve, activePolicy);
         ValidateUncompressedPublicKey(ephemeralPublicKey, curve);
@@ -314,8 +343,40 @@ internal sealed class EciesCore
             throw new ArgumentException($"ECIES nonce must be {NonceSize} bytes, got {nonce.Length}.", nameof(nonce));
         }
 
+        var curveBits = (int)curve;
         var coordLen = GetCoordinateSize(curve);
 
+#if NETSTANDARD
+        Span<byte> recipientPublicKey = stackalloc byte[1 + (2 * coordLen)];
+        Span<byte> sharedSecret = stackalloc byte[coordLen];
+        Span<byte> encryptionKey = stackalloc byte[AesKeySize];
+
+        try
+        {
+            if (!NistCurveMath.TryDerivePublicKey(recipientPrivateKey, recipientPublicKey, curveBits))
+            {
+                throw new CryptographicException($"Failed to derive recipient NIST P-{curveBits} public key.");
+            }
+
+            if (!NistCurveMath.TryComputeSharedSecret(recipientPrivateKey, ephemeralPublicKey, sharedSecret, curveBits))
+            {
+                throw new CryptographicException($"Failed to compute NIST P-{curveBits} ECDH shared secret.");
+            }
+
+            DeriveEncryptionKey(sharedSecret, ephemeralPublicKey, recipientPublicKey, sharedInfo, curve, activePolicy, encryptionKey);
+
+            return new AesGcmCore(activePolicy).Decrypt(
+                ciphertext,
+                encryptionKey,
+                nonce,
+                associatedData);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(sharedSecret);
+            SecureMemoryOperations.SecureClear(encryptionKey);
+        }
+#else
         using var recipient = ImportPrivateKey(recipientPrivateKey, curve);
         using var ephemeralPeer = ImportPublicKey(ephemeralPublicKey, curve);
 
@@ -341,10 +402,6 @@ internal sealed class EciesCore
 #endif
     }
 
-#if NETSTANDARD
-    private static PlatformNotSupportedException CreatePlatformNotSupportedException() =>
-        new("ECIES (P-256/P-384 with AES-256-GCM) is not supported on .NET Standard 2.0/2.1 because BCL AesGcm and ECDiffieHellman raw agreement are unavailable. Use .NET 8.0+ or HPKE with X25519 + ChaCha20-Poly1305.");
-#else
     private static void ValidateCurveAndPolicy(EciesCurve curve, SecurityPolicyOptions activePolicy)
     {
         switch (curve)
@@ -423,6 +480,21 @@ internal sealed class EciesCore
         }
     }
 
+#if NETSTANDARD
+    private static void GenerateValidPrivateScalar(Span<byte> destination, int curveBits)
+    {
+        for (var attempt = 0; attempt < 256; attempt++)
+        {
+            SecureRandomNumberGenerator.Fill(destination);
+            if (NistCurveMath.IsValidPrivateScalar(destination, curveBits))
+            {
+                return;
+            }
+        }
+
+        throw new CryptographicException($"Failed to sample a valid NIST P-{curveBits} private scalar.");
+    }
+#else
     private static ECDiffieHellman ImportPublicKey(ReadOnlySpan<byte> uncompressedPoint, EciesCurve curve)
     {
         var curveBits = (int)curve;
@@ -488,6 +560,13 @@ internal sealed class EciesCore
         return uncompressed;
     }
 
+    private static void CopyLeftPadded(ReadOnlySpan<byte> source, Span<byte> destination)
+    {
+        destination.Clear();
+        source.CopyTo(destination.Slice(destination.Length - source.Length));
+    }
+#endif
+
     private static void DeriveEncryptionKey(
         ReadOnlySpan<byte> sharedSecret,
         ReadOnlySpan<byte> ephemeralPublicKey,
@@ -516,11 +595,4 @@ internal sealed class EciesCore
             SecureMemoryOperations.SecureClear(infoBuffer);
         }
     }
-
-    private static void CopyLeftPadded(ReadOnlySpan<byte> source, Span<byte> destination)
-    {
-        destination.Clear();
-        source.CopyTo(destination.Slice(destination.Length - source.Length));
-    }
-#endif
 }

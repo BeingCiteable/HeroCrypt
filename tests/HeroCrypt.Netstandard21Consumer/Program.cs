@@ -6,6 +6,9 @@ using System.Text;
 using System.Text.Json;
 using HeroCrypt;
 using HeroCrypt.Operations;
+using HeroCrypt.Primitives.Ecies;
+using HeroCrypt.Primitives.Hpke;
+using HeroCrypt.Primitives.OpenPgp;
 using HeroCrypt.Protocols.HdWallet;
 using HeroCrypt.Protocols.SecretSharing;
 using HeroCrypt.Security;
@@ -221,6 +224,193 @@ foreach (var share in shares)
     SecureMemoryOperations.SecureClear(share.Data);
 }
 
+// 5. Portable AES-GCM (128/192/256-bit): NIST SP 800-38D KATs, round-trip, and tamper rejection.
+{
+    // NIST SP 800-38D Test Case 4 (AES-128) & Test Case 16 (AES-256)
+    byte[] nistPt = Convert.FromHexString("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+    byte[] nistAad = Convert.FromHexString("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+    byte[] nistIv = Convert.FromHexString("cafebabefacedbaddecaf888");
+
+    byte[] nistKey128 = Convert.FromHexString("feffe9928665731c6d6a8f9467308308");
+    byte[] ct128 = new byte[nistPt.Length];
+    byte[] tag128 = new byte[16];
+    VerifyTrue("AES-128-GCM KAT encrypt", CryptoAead.TryEncryptAesGcm(ct128, tag128, nistPt, nistKey128, nistIv, nistAad));
+    VerifyHex("AES-128-GCM KAT ciphertext", ct128, "42831EC2217774244B7221B784D0D49CE3AA212F2C02A4E035C17E2329ACA12E21D514B25466931C7D8F6A5AAC84AA051BA30B396A0AAC973D58E091");
+    VerifyHex("AES-128-GCM KAT tag", tag128, "5BC94FBC3221A5DB94FAE95AE7121A47");
+
+    byte[] nistKey256 = Convert.FromHexString("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
+    byte[] ct256 = new byte[nistPt.Length];
+    byte[] tag256 = new byte[16];
+    VerifyTrue("AES-256-GCM KAT encrypt", CryptoAead.TryEncryptAesGcm(ct256, tag256, nistPt, nistKey256, nistIv, nistAad));
+    VerifyHex("AES-256-GCM KAT ciphertext", ct256, "522DC1F099567D07F47F37A32A84427D643A8CDCBFE5C0C97598A2BD2555D1AA8CB08E48590DBB3DA7B08B1056828838C5F61E6393BA7A0ABCC9F662");
+    VerifyHex("AES-256-GCM KAT tag", tag256, "76FC6ECE0F4E1768CDDF8853BB2D551B");
+
+    foreach (int keySize in new[] { 16, 24, 32 })
+    {
+        byte[] aesKey = RandomNumberGenerator.GetBytes(keySize);
+        byte[] aesNonce = RandomNumberGenerator.GetBytes(12);
+        byte[] aesAad = Encoding.UTF8.GetBytes($"HeroCrypt-ns21-AAD-{keySize * 8}");
+        byte[] aesPt = Encoding.UTF8.GetBytes($"HeroCrypt netstandard2.1 AES-{keySize * 8}-GCM round-trip payload!");
+
+        using var enc = HeroCryptBuilder.AesGcm()
+            .WithKey(aesKey)
+            .WithNonce(aesNonce)
+            .WithAssociatedData(aesAad);
+        byte[] aesCtWithTag = enc.Encrypt(aesPt);
+
+        using var dec = HeroCryptBuilder.AesGcm()
+            .WithKey(aesKey)
+            .WithNonce(aesNonce)
+            .WithAssociatedData(aesAad);
+        byte[] aesDec = dec.Decrypt(aesCtWithTag);
+        VerifyTrue($"AES-{keySize * 8}-GCM builder round-trip", aesDec.SequenceEqual(aesPt));
+
+        // Tamper rejection via CryptoAead (must return false and zero output buffer)
+        byte[] badTag = aesCtWithTag[^16..];
+        badTag[0] ^= 0x01;
+        byte[] outPt = Enumerable.Repeat((byte)0xCC, aesPt.Length).ToArray();
+        bool tamperOk = CryptoAead.TryDecryptAesGcm(outPt, aesCtWithTag.AsSpan(0, aesPt.Length), badTag, aesKey, aesNonce, aesAad);
+        VerifyTrue($"AES-{keySize * 8}-GCM tamper rejected", !tamperOk && outPt.All(b => b == 0));
+
+        // Tamper rejection via builder (must throw CryptographicException)
+        byte[] tamperedCtWithTag = (byte[])aesCtWithTag.Clone();
+        tamperedCtWithTag[0] ^= 0x80;
+        bool threw = false;
+        try
+        {
+            _ = dec.Decrypt(tamperedCtWithTag);
+        }
+        catch (CryptographicException)
+        {
+            threw = true;
+        }
+        VerifyTrue($"AES-{keySize * 8}-GCM builder tamper throws", threw);
+    }
+}
+
+// 6. Portable HPKE (all 4 suites: X25519+ChaCha20-Poly1305, X25519+AES-128-GCM, X25519+AES-256-GCM, P-256+AES-128-GCM).
+{
+    byte[] hpkeInfo = Convert.FromHexString("4f6465206f6e2061204772656369616e2055726e");
+    byte[] hpkePt = Convert.FromHexString("4265617574792069732074727574682c20747275746820626561757479");
+    byte[] hpkeAad0 = Convert.FromHexString("436f756e742d30");
+
+    // RFC 9180 Appendix A.1.1: X25519 + AES-128-GCM OpenBase KAT
+    using (var hpkeA11 = HpkeBuilder.Create()
+        .WithX25519Aes128Gcm()
+        .WithInfo(hpkeInfo)
+        .WithAssociatedData(hpkeAad0)
+        .WithRecipientPrivateKey(Convert.FromHexString("4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8")))
+    {
+        byte[] opened = hpkeA11.Open(
+            Convert.FromHexString("37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431"),
+            Convert.FromHexString("f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a"));
+        VerifyTrue("HPKE RFC 9180 A.1.1 (X25519+AES-128-GCM) KAT", opened.SequenceEqual(hpkePt));
+    }
+
+    // RFC 9180 Appendix A.2.1: X25519 + ChaCha20-Poly1305 OpenBase KAT
+    using (var hpkeA21 = HpkeBuilder.Create()
+        .WithX25519ChaCha20Poly1305()
+        .WithInfo(hpkeInfo)
+        .WithAssociatedData(hpkeAad0)
+        .WithRecipientPrivateKey(Convert.FromHexString("8057991eef8f1f1af18f4a9491d16a1ce333f695d4db8e38da75975c4478e0fb")))
+    {
+        byte[] opened = hpkeA21.Open(
+            Convert.FromHexString("1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a"),
+            Convert.FromHexString("1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28"));
+        VerifyTrue("HPKE RFC 9180 A.2.1 (X25519+ChaCha20-Poly1305) KAT", opened.SequenceEqual(hpkePt));
+    }
+
+    // RFC 9180 Appendix A.3.1: P-256 + AES-128-GCM OpenBase KAT
+    using (var hpkeA31 = HpkeBuilder.Create()
+        .WithP256Aes128Gcm()
+        .WithInfo(hpkeInfo)
+        .WithAssociatedData(hpkeAad0)
+        .WithRecipientPrivateKey(Convert.FromHexString("f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2")))
+    {
+        byte[] enc = Convert.FromHexString(
+            "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325a" +
+            "c98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4");
+        byte[] ct = Convert.FromHexString("5ad590bb8baa577f8619db35a36311226a896e7342a6d836d8b7bcd2f20b6c7f9076ac232e3ab2523f39513434");
+        byte[] opened = hpkeA31.Open(enc, ct);
+        VerifyTrue("HPKE RFC 9180 A.3.1 (P-256+AES-128-GCM) KAT", opened.SequenceEqual(hpkePt));
+    }
+
+    // Round-trip all 4 HPKE ciphersuites on netstandard2.1
+    foreach ((string suiteName, HpkeCipherSuite suite) in new[]
+    {
+        ("X25519+ChaCha20-Poly1305", HpkeCipherSuite.X25519HkdfSha256ChaCha20Poly1305),
+        ("X25519+AES-128-GCM", HpkeCipherSuite.X25519HkdfSha256Aes128Gcm),
+        ("X25519+AES-256-GCM", HpkeCipherSuite.X25519HkdfSha256Aes256Gcm),
+        ("P-256+AES-128-GCM", HpkeCipherSuite.P256HkdfSha256Aes128Gcm)
+    })
+    {
+        using var hpke = HpkeBuilder.Create()
+            .WithSuite(suite)
+            .WithInfo("HeroCrypt-ns21-HPKE")
+            .WithAssociatedData($"AAD-{suiteName}");
+        using var recipientKeys = hpke.GenerateKeyPair();
+        byte[] payload = Encoding.UTF8.GetBytes($"HPKE {suiteName} on netstandard2.1");
+
+        var sealedResult = hpke.WithRecipientPublicKey(recipientKeys.PublicKey).Seal(payload);
+        byte[] opened = hpke.WithRecipientPrivateKey(recipientKeys.PrivateKey).Open(sealedResult.EncapsulatedKey, sealedResult.Ciphertext);
+        VerifyTrue($"HPKE {suiteName} round-trip", opened.SequenceEqual(payload));
+    }
+}
+
+// 7. Portable ECIES (P-256 and P-384) round-trip and tamper rejection.
+foreach ((string curveName, EciesCurve curve) in new[]
+{
+    ("P-256", EciesCurve.P256),
+    ("P-384", EciesCurve.P384)
+})
+{
+    using var ecies = EciesBuilder.Create()
+        .WithCurve(curve)
+        .WithAssociatedData($"ECIES-AAD-{curveName}")
+        .WithSharedInfo($"ECIES-INFO-{curveName}");
+    using var keyPair = ecies.GenerateKeyPair();
+    byte[] payload = Encoding.UTF8.GetBytes($"ECIES {curveName} round-trip on netstandard2.1!");
+
+    var encrypted = ecies.WithRecipientPublicKey(keyPair.PublicKey).Encrypt(payload);
+    byte[] decrypted = ecies.WithRecipientPrivateKey(keyPair.PrivateKey)
+        .Decrypt(encrypted.Ciphertext, encrypted.EphemeralPublicKey, encrypted.Nonce);
+    VerifyTrue($"ECIES {curveName} round-trip", decrypted.SequenceEqual(payload));
+
+    byte[] tamperedCt = (byte[])encrypted.Ciphertext.Clone();
+    tamperedCt[^1] ^= 0x01;
+    bool threw = false;
+    try
+    {
+        _ = ecies.Decrypt(tamperedCt, encrypted.EphemeralPublicKey, encrypted.Nonce);
+    }
+    catch (CryptographicException)
+    {
+        threw = true;
+    }
+    VerifyTrue($"ECIES {curveName} tamper rejected", threw);
+}
+
+// 8. Portable OpenPGP SEIPD v2 (AES-256-GCM) multi-chunk round-trip and tamper rejection.
+{
+    const string pgpPassphrase = "HeroCrypt-ns21-SEIPD-v2-passphrase";
+    byte[] pgpPlaintext = RandomNumberGenerator.GetBytes(5000); // spans 2 chunks (default 4096B chunk size)
+
+    using var pgpEnc = PgpMessageEncryptor.Create()
+        .WithPassphrase(pgpPassphrase)
+        .WithAes256()
+        .WithAead(AeadAlgorithm.Gcm)
+        .WithFileName("ns21-seipd-v2.bin");
+    byte[] pgpEncrypted = pgpEnc.Encrypt(pgpPlaintext).ToArray();
+
+    using var pgpDec = PgpMessageDecryptor.Create().WithMessagePassphrase(pgpPassphrase);
+    var pgpDecrypted = pgpDec.Decrypt(pgpEncrypted);
+    VerifyTrue("OpenPGP SEIPD v2 AES-256-GCM round-trip", pgpDecrypted.Data.Span.SequenceEqual(pgpPlaintext));
+
+    byte[] tamperedPgp = (byte[])pgpEncrypted.Clone();
+    tamperedPgp[^1] ^= 0xFF;
+    VerifyTrue("OpenPGP SEIPD v2 tamper rejected", !pgpDec.TryDecrypt(tamperedPgp, out _, out _));
+}
+
 Console.WriteLine(JsonSerializer.Serialize(new
 {
     source = "netstandard2.1 assembly on .NET 10 host",
@@ -235,6 +425,10 @@ Console.WriteLine(JsonSerializer.Serialize(new
         "SecureMemoryOperations.SecureClear(array+slice)",
         "PBKDF2-SHA256(short+long)+PBKDF2-SHA512+Scrypt(RFC7914-1,2)",
         "CryptoKeyGenerator+CryptoSignatures(RS256,PS256,ES256/384/512-PKCS8+SEC1,Ed25519-32B/64B/RFC8410)",
-        "Bip39Mnemonic+Bip32HdWallet+ShamirSecretSharing"
+        "Bip39Mnemonic+Bip32HdWallet+ShamirSecretSharing",
+        "ManagedAesGcm(NIST-SP800-38D-TC4+TC16,AES-128/192/256-roundtrip+tamper)",
+        "HPKE(RFC9180-A1.1/A2.1/A3.1-KATs+all-4-suites-roundtrip)",
+        "ECIES(P-256+P-384-roundtrip+tamper)",
+        "OpenPGP-SEIPD-v2(AES-256-GCM-multichunk-roundtrip+tamper)"
     }
 }, new JsonSerializerOptions { WriteIndented = true }));

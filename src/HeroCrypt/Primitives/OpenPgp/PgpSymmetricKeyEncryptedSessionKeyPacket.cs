@@ -1,5 +1,8 @@
 using System.Security.Cryptography;
 using HeroCrypt.Operations;
+#if NETSTANDARD
+using HeroCrypt.Primitives.AesGcm;
+#endif
 using HeroCrypt.Primitives.S2K;
 using HeroCrypt.Security;
 
@@ -543,9 +546,6 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
 
     private byte[] DecryptSessionKeyV6(byte[] derived, SecurityPolicyOptions? policy)
     {
-#if NETSTANDARD
-        throw new PlatformNotSupportedException("AEAD decryption requires .NET Core 3.0 or later.");
-#else
         if (AeadAlgorithm != AeadAlgorithm.Gcm)
         {
             throw new NotSupportedException("SKESK v6 currently supports only GCM.");
@@ -563,9 +563,22 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
         bool authenticated = false;
         try
         {
+#if NETSTANDARD
+            if (!ManagedAesGcm.TryDecrypt(
+                    kek,
+                    IV.Span,
+                    EncryptedSessionKey.Span.Slice(0, length),
+                    EncryptedSessionKey.Span.Slice(length, 16),
+                    plaintext,
+                    aad))
+            {
+                throw new CryptographicException("SKESK v6 authentication tag verification failed.");
+            }
+#else
             using var gcm = new System.Security.Cryptography.AesGcm(kek, 16);
             gcm.Decrypt(IV.Span, EncryptedSessionKey.Span.Slice(0, length),
                 EncryptedSessionKey.Span.Slice(length, 16), plaintext, aad);
+#endif
             authenticated = true;
             return plaintext;
         }
@@ -577,7 +590,6 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
                 SecureMemoryOperations.SecureClear(plaintext);
             }
         }
-#endif
     }
 
     /// <summary>
@@ -683,9 +695,6 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
         HashingAlgorithm hashAlgorithm = HashingAlgorithm.Sha256,
         SecurityPolicyOptions? securityPolicy = null)
     {
-#if NETSTANDARD
-        throw new PlatformNotSupportedException("AEAD encryption requires .NET Core 3.0 or later.");
-#else
         ValidateV6WrappingCipher(cipherAlgorithm);
         if (s2kType == S2KType.Simple)
         {
@@ -713,8 +722,12 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
             SecureRandomNumberGenerator.Fill(iv);
 
             var encrypted = new byte[sessionKey.Length + 16];
+#if NETSTANDARD
+            ManagedAesGcm.Encrypt(kek, iv, sessionKey, encrypted.AsSpan(0, sessionKey.Length), encrypted.AsSpan(sessionKey.Length), aad);
+#else
             using var gcm = new System.Security.Cryptography.AesGcm(kek, 16);
             gcm.Encrypt(iv, sessionKey, encrypted.AsSpan(0, sessionKey.Length), encrypted.AsSpan(sessionKey.Length), aad);
+#endif
             return new PgpSymmetricKeyEncryptedSessionKeyPacket(cipherAlgorithm, aeadAlgorithm,
                 parameters.Serialize(), iv, encrypted);
         }
@@ -726,7 +739,6 @@ public readonly struct PgpSymmetricKeyEncryptedSessionKeyPacket : IEquatable<Pgp
                 SecureMemoryOperations.SecureClear(kek);
             }
         }
-#endif
     }
 
     private static S2KParameters CreateS2kParameters(S2KType s2kType, HashingAlgorithm hashAlgorithm)

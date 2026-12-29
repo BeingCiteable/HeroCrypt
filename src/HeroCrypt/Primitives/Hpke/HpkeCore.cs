@@ -579,7 +579,6 @@ internal sealed class HpkeCore
     private static ReadOnlySpan<byte> LabelExp => "exp"u8;
     private static ReadOnlySpan<byte> LabelSec => "sec"u8;
 
-#if !NETSTANDARD
     // NIST P-256 group order n (big-endian):
     // 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
     private static ReadOnlySpan<byte> P256Order =>
@@ -589,7 +588,6 @@ internal sealed class HpkeCore
         0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84,
         0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x51
     ];
-#endif
 
 
     [AllowNull]
@@ -1112,37 +1110,6 @@ internal sealed class HpkeCore
         }
     }
 
-#if NETSTANDARD
-    private static HpkeKeyPair DeriveP256KeyPair(HkdfCore hkdf, ReadOnlySpan<byte> kemSuiteId, ReadOnlySpan<byte> dkpPrk)
-    {
-        _ = hkdf;
-        _ = kemSuiteId;
-        _ = dkpPrk;
-        throw CreateP256PlatformNotSupportedException();
-    }
-
-    private static (byte[] SharedSecret, byte[] Enc) EncapP256(
-        ReadOnlySpan<byte> recipientPublicKey,
-        ReadOnlySpan<byte> ikmE,
-        SecurityPolicyOptions activePolicy)
-    {
-        _ = recipientPublicKey;
-        _ = ikmE;
-        _ = activePolicy;
-        throw CreateP256PlatformNotSupportedException();
-    }
-
-    private static byte[] DecapP256(
-        ReadOnlySpan<byte> encapsulatedKey,
-        ReadOnlySpan<byte> recipientPrivateKey,
-        SecurityPolicyOptions activePolicy)
-    {
-        _ = encapsulatedKey;
-        _ = recipientPrivateKey;
-        _ = activePolicy;
-        throw CreateP256PlatformNotSupportedException();
-    }
-#else
     private static HpkeKeyPair DeriveP256KeyPair(
         HkdfCore hkdf,
         ReadOnlySpan<byte> kemSuiteId,
@@ -1163,8 +1130,16 @@ internal sealed class HpkeCore
                 if (IsValidNistScalar(candidate, P256Order))
                 {
                     sk = candidate.ToArray();
+#if NETSTANDARD
+                    var pk = new byte[P256UncompressedPublicKeySize];
+                    if (!NistCurveMath.TryDerivePublicKey(sk, pk, 256))
+                    {
+                        throw new CryptographicException("Failed to derive P-256 public key from scalar.");
+                    }
+#else
                     using var ecdh = ImportP256PrivateKey(sk);
                     var pk = ExportUncompressedP256PublicKey(ecdh);
+#endif
                     return new HpkeKeyPair(HpkeKemId.DhkemP256HkdfSha256, sk, pk);
                 }
             }
@@ -1226,11 +1201,25 @@ internal sealed class HpkeCore
 
         try
         {
+#if NETSTANDARD
+            Span<byte> pkRm = stackalloc byte[P256UncompressedPublicKeySize];
+            if (!NistCurveMath.TryDerivePublicKey(recipientPrivateKey, pkRm, 256))
+            {
+                throw new CryptographicException("Failed to derive P-256 public key from recipient private scalar.");
+            }
+
+            dh = new byte[P256CoordinateSize];
+            if (!NistCurveMath.TryComputeSharedSecret(recipientPrivateKey, encapsulatedKey, dh, 256))
+            {
+                throw new CryptographicException("Failed to compute P-256 ECDH shared secret.");
+            }
+#else
             using var recipient = ImportP256PrivateKey(recipientPrivateKey);
             var pkRm = ExportUncompressedP256PublicKey(recipient);
 
             using var ephemeralPeer = ImportP256PublicKey(encapsulatedKey);
             dh = recipient.DeriveRawSecretAgreement(ephemeralPeer.PublicKey);
+#endif
 
             encapsulatedKey.CopyTo(kemContext.Slice(0, P256UncompressedPublicKeySize));
             pkRm.CopyTo(kemContext.Slice(P256UncompressedPublicKeySize, P256UncompressedPublicKeySize));
@@ -1246,9 +1235,20 @@ internal sealed class HpkeCore
 
     private static byte[] ComputeP256Dh(ReadOnlySpan<byte> privateScalar, ReadOnlySpan<byte> peerUncompressedPoint)
     {
+#if NETSTANDARD
+        var dh = new byte[P256CoordinateSize];
+        if (!NistCurveMath.TryComputeSharedSecret(privateScalar, peerUncompressedPoint, dh, 256))
+        {
+            SecureMemoryOperations.SecureClear(dh);
+            throw new CryptographicException("Failed to compute P-256 ECDH shared secret.");
+        }
+
+        return dh;
+#else
         using var local = ImportP256PrivateKey(privateScalar);
         using var peer = ImportP256PublicKey(peerUncompressedPoint);
         return local.DeriveRawSecretAgreement(peer.PublicKey);
+#endif
     }
 
     private static void ValidateUncompressedP256Point(ReadOnlySpan<byte> point)
@@ -1273,6 +1273,7 @@ internal sealed class HpkeCore
         }
     }
 
+#if !NETSTANDARD
     private static ECDiffieHellman ImportP256PublicKey(ReadOnlySpan<byte> uncompressedPoint)
     {
         var parameters = new ECParameters
@@ -1340,6 +1341,7 @@ internal sealed class HpkeCore
         destination.Clear();
         source.CopyTo(destination.Slice(destination.Length - source.Length));
     }
+#endif
 
     internal static bool IsValidNistScalar(ReadOnlySpan<byte> scalar, ReadOnlySpan<byte> order)
     {
@@ -1376,7 +1378,6 @@ internal sealed class HpkeCore
         // Equal to order is invalid
         return false;
     }
-#endif
 
     // ─────────────────────────────────────────────────────────────────────────
     // RFC 9180 Section 4: LabeledExtract, LabeledExpand, ExtractAndExpand
@@ -1513,12 +1514,8 @@ internal sealed class HpkeCore
                 activePolicy.ValidateKeyAgreement("X25519");
                 break;
             case HpkeKemId.DhkemP256HkdfSha256:
-#if NETSTANDARD
-                throw CreateP256PlatformNotSupportedException();
-#else
                 activePolicy.ValidateKeyAgreement("ECDH-P256");
                 break;
-#endif
             default:
                 throw new NotSupportedException($"Unsupported HPKE KEM identifier: 0x{(ushort)kem:X4}.");
         }
@@ -1541,31 +1538,15 @@ internal sealed class HpkeCore
                 activePolicy.ValidateSymmetric("CHACHA20-POLY1305");
                 break;
             case HpkeAeadId.Aes128Gcm:
-#if NETSTANDARD
-                throw CreateAesGcmPlatformNotSupportedException();
-#else
                 activePolicy.ValidateSymmetric("AES-GCM");
                 activePolicy.ValidateKeySize("AES-GCM", 128);
                 break;
-#endif
             case HpkeAeadId.Aes256Gcm:
-#if NETSTANDARD
-                throw CreateAesGcmPlatformNotSupportedException();
-#else
                 activePolicy.ValidateSymmetric("AES-GCM");
                 activePolicy.ValidateKeySize("AES-GCM", 256);
                 break;
-#endif
             default:
                 throw new NotSupportedException($"Unsupported HPKE AEAD identifier: 0x{(ushort)suite.Aead:X4}.");
         }
     }
-
-#if NETSTANDARD
-    private static PlatformNotSupportedException CreateP256PlatformNotSupportedException() =>
-        new("HPKE DHKEM(P-256, HKDF-SHA256) is not supported on .NET Standard 2.0/2.1. Use .NET 8.0+ or DHKEM(X25519, HKDF-SHA256) with ChaCha20-Poly1305.");
-
-    private static PlatformNotSupportedException CreateAesGcmPlatformNotSupportedException() =>
-        new("HPKE with AES-GCM is not supported on .NET Standard 2.0/2.1 because BCL AesGcm is unavailable. Use ChaCha20-Poly1305 or .NET 8.0+.");
-#endif
 }
