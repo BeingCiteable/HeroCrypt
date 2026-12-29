@@ -2,9 +2,10 @@
  * Contract tests for the package, CI, and release gates; run with `node --test`.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -14,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { checkXmlDocs } from "./check_xml_docs.ts";
 import { verifyCoverage } from "./ci_helpers.ts";
 import {
   compileCommands,
@@ -1071,5 +1073,106 @@ describe("CiHelpersTests", () => {
       );
       assert.throws(() => verifyCoverage(dir, summary), /invalid coverage totals/);
     });
+  });
+});
+
+describe("XmlDocCheckerAndScriptPolicyTests", () => {
+  it("passes on a clean temp src/ fixture", () => {
+    withTempDir((dir) => {
+      const srcDir = path.join(dir, "src", "Lib");
+      mkdirSync(srcDir, { recursive: true });
+      writeFileSync(
+        path.join(srcDir, "Clean.cs"),
+        [
+          "namespace Lib;",
+          "/// <summary>Clean type.</summary>",
+          "public class Clean",
+          "{",
+          "    /// <summary>Clean method.</summary>",
+          "    public void DoWork(byte[] publicKey)",
+          "    {",
+          "        var k = publicKey;",
+          "        publicKey.ToString();",
+          "    }",
+          "    /// <summary>Clean property.</summary>",
+          "    public string Name { get; set; } = string.Empty;",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      // Ignored build output directories must not be scanned.
+      const objDir = path.join(dir, "src", "Lib", "obj");
+      mkdirSync(objDir, { recursive: true });
+      writeFileSync(path.join(objDir, "Generated.cs"), "public class IgnoredObj {}\n", "utf8");
+      const binDir = path.join(dir, "src", "Lib", "bin");
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(path.join(binDir, "Generated.cs"), "public class IgnoredBin {}\n", "utf8");
+
+      const result = checkXmlDocs(dir);
+      assert.equal(result.totalFiles, 1);
+      assert.equal(result.filesWithIssues, 0);
+      assert.equal(result.totalUndocumented, 0);
+      assert.deepEqual(result.issues, []);
+    });
+  });
+
+  it("catches undocumented public class and method while ignoring false positives", () => {
+    withTempDir((dir) => {
+      const srcDir = path.join(dir, "src", "Lib");
+      mkdirSync(srcDir, { recursive: true });
+      writeFileSync(
+        path.join(srcDir, "Issues.cs"),
+        [
+          "namespace Lib;",
+          "public class UndocumentedType",
+          "{",
+          "    public void UndocumentedMethod()",
+          "    {",
+          "        var x = publicKey;",
+          "        Foo(publicKey);",
+          "        publicKey.ToString();",
+          "    }",
+          "    /// <summary>Documented method.</summary>",
+          "    public void DocumentedMethod() { }",
+          "    public get;",
+          "    public set;",
+          "    public string AutoProp { get; set; }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const result = checkXmlDocs(dir);
+      assert.equal(result.totalFiles, 1);
+      assert.equal(result.filesWithIssues, 1);
+      assert.equal(result.totalUndocumented, 2);
+      assert.equal(result.issues[0].file, "src/Lib/Issues.cs");
+      assert.equal(result.issues[0].line, 2);
+      assert.equal(result.issues[0].text, "public class UndocumentedType");
+      assert.equal(result.issues[1].file, "src/Lib/Issues.cs");
+      assert.equal(result.issues[1].line, 4);
+      assert.equal(result.issues[1].text.trim(), "public void UndocumentedMethod()");
+    });
+  });
+
+  it("has zero tracked .py or .sh files in the repository", () => {
+    const tracked = execFileSync("git", ["ls-files", "*.py", "*.sh"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    }).trim();
+    assert.equal(tracked, "", `Expected no tracked .py or .sh files, found:\n${tracked}`);
+  });
+
+  it("invokes scripts/check_xml_docs.ts with actions/setup-node@v7 in documentation-check.yml", () => {
+    const content = readFileSync(
+      path.join(REPO_ROOT, ".github", "workflows", "documentation-check.yml"),
+      "utf8",
+    );
+    assert.ok(content.includes("scripts/check_xml_docs.ts"));
+    assert.ok(content.includes("uses: actions/setup-node@v7"));
+    assert.ok(content.includes("node-version: '24'"));
+    assert.ok(!content.includes("check-xml-docs.sh"));
   });
 });

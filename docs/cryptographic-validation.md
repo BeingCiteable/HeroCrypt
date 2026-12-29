@@ -78,7 +78,7 @@ for framework in net8.0 net9.0 net10.0; do
   dotnet test --project tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj \
     --configuration Release --framework "$framework" --no-build --no-restore
 done
-python3 -m unittest discover -s scripts -p test_release_validation.py
+node --test scripts/test_release_validation.ts
 ```
 
 For the focused crypto tests after building:
