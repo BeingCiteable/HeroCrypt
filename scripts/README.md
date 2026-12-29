@@ -1,6 +1,6 @@
 # HeroCrypt Build Scripts
 
-This directory contains code-quality and release-validation helpers. Python package validation and XML-source checks do not require .NET; the package consumer smoke test requires the pinned .NET SDK and runtimes.
+This directory contains code-quality and release-validation helpers. Node 24 native TypeScript package validation and XML-source checks do not require .NET or npm packages; the package consumer smoke test requires the pinned .NET SDK and runtimes.
 
 ## check-xml-docs.sh
 
@@ -229,25 +229,28 @@ Apache License 2.0 - Same as HeroCrypt project
 
 ## Release validation
 
-- `release_ci.py`: requires a complete successful latest main-push CI attempt for
+- `release_ci.ts`: requires a complete successful latest main-push CI attempt for
   the exact source SHA before creating or publishing a release
-- `release_validation.py`: verifies package identity, source SHA, framework payloads,
-  symbols and source-matching documents; compares repeated-build payloads
-- `release_smoke.py`: creates a temporary consumer with an exact package reference
-  and isolated NuGet cache, then checks the actual package on .NET 8/9/10.
+- `release_validation.ts`: verifies package identity, source SHA, framework payloads,
+  symbols and source-matching documents; compares repeated-build payloads; renders
+  commit-pinned release notes
+- `release_smoke.ts`: creates a temporary consumer with an exact package reference
+  and isolated NuGet cache, then checks the actual package on .NET 8/9/10/11.
   Its synthetic OpenPGP GCM fixture checks authentication/input rejection without
   plaintext, recovery on the same decryptor after each failure, repeated disposal,
   and rejection of calls after disposal. These assertions also run in the existing
   explicit RC JIT/AOT modes; they do not establish memory zeroization.
-- `test_release_validation.py`: Python standard-library regressions for validators,
-  smoke-project configuration and workflow contracts
+- `ci_helpers.ts`: CI helpers for coverage verification and consumer evidence
+- `zip_util.ts` / `xml_util.ts`: zero-dependency Node.js stdlib ZIP and XML parsers
+- `test_release_validation.ts`: Node 24 built-in `node:test` regressions for
+  validators, smoke-project configuration and workflow contracts
 
-Run `python3 -m unittest discover -s scripts -p 'test_release_validation.py' -v`.
+Run `node --test scripts/test_release_validation.ts`.
 An explicit Native AOT baseline can use the same package checks and public API
 vectors (this does not establish .NET 11 compatibility):
 
 ```bash
-python3 scripts/release_smoke.py /path/to/packages --version 1.1.0 \
+node scripts/release_smoke.ts /path/to/packages --version 1.1.0 \
   --commit <full-source-sha> --sha256 <nupkg-sha256> \
   --aot --framework net10.0 --rid linux-x64
 ```
@@ -262,7 +265,7 @@ To use an already installed toolchain, provide all three identity inputs, one
 framework, and the package hash. For example, a stable verification uses:
 
 ```bash
-python3 scripts/release_smoke.py /path/to/packages --version 1.1.0 \
+node scripts/release_smoke.ts /path/to/packages --version 1.1.0 \
   --commit <full-source-sha> --sha256 <nupkg-sha256> --framework net10.0 \
   --dotnet /absolute/path/to/dotnet --sdk-version 10.0.402 --runtime-version 10.0.13
 ```
@@ -302,7 +305,7 @@ version fails; no fallback version is accepted:
   package and checks the host RID is `win-x64`.
 - **.NET 11 GA full suite (linux-x64 runtime)** builds the net10 test assembly with
   the stable SDK and committed locks and runs it unfiltered on the exact .NET 11
-  runtime (`rc_full_tests.py`), i.e. net10 binaries rolled forward onto .NET 11.
+  runtime (`rc_full_tests.ts`), i.e. net10 binaries rolled forward onto .NET 11.
 
 The retained evidence identifies checkout/PR head/base/tree, package version,
 source SHA/hash, SDK/runtime and OS/RID. These jobs and their critical steps are
@@ -311,7 +314,7 @@ tag or release. Windows NativeAOT and WASM are not covered.
 
 ### Exact SDK compilation without changing released targets
 
-`rc_compile_tests.py` archives the exact clean checkout into a disposable directory,
+`rc_compile_tests.ts` archives the exact clean checkout into a disposable directory,
 changes only that copy's SDK selector, and verifies the exact SDK and Roslyn identity.
 It restores the original locks with audit enabled and locked mode, then builds all
 existing library and test TFMs with that SDK. It executes the newly compiled full
