@@ -431,40 +431,38 @@ InputValidator.ValidateBufferLength(buffer, minLength: 16);
 
 ## 5. Framework-Specific Considerations
 
-### 5.1 .NET Standard 2.0
+### 5.1 .NET Standard 2.0 / 2.1
+
+Both `AES-GCM` (via pure-managed `ManagedAesGcm` on `.NET Standard 2.0/2.1`, and hardware-accelerated BCL `AesGcm` on `.NET 8+`) and `ChaCha20-Poly1305` work across all 6 TFMs:
 
 ```csharp
-// AES-GCM not available - use ChaCha20-Poly1305 instead
-#if NETSTANDARD2_0
-    var ciphertext = HeroCryptBuilder.Encrypt()
-        .UseChaCha20Poly1305()  // Works on all frameworks
-        .WithKey(key)
-        .Build();
-#else
-    var ciphertext = HeroCryptBuilder.Encrypt()
-        .UseAesGcm()  // Available on .NET 8+
-        .WithKey(key)
-        .Build();
-#endif
+using HeroCrypt;
+
+// Works across all 6 TFMs (netstandard2.0, netstandard2.1, net8.0–net11.0)
+var aesResult = Crypto.Encrypt()
+    .WithAesGcm()
+    .WithKey(key)
+    .Encrypt(plaintext);
+
+// Or ChaCha20-Poly1305 for 0 B/op software AEAD everywhere
+var chachaResult = Crypto.Encrypt()
+    .WithChaCha20Poly1305()
+    .WithKey(key)
+    .Encrypt(plaintext);
 ```
 
-### 5.2 .NET 10+ Post-Quantum
+### 5.2 Post-Quantum Cryptography (All 6 TFMs + Native .NET 10+)
+
+ML-KEM (FIPS 203), ML-DSA (FIPS 204), SLH-DSA (FIPS 205), `XWing()`, and `HybridPqc()` work across all 6 TFMs — using native `.NET 10+` OS providers when supported and pure-managed fallbacks (`ManagedMLKem`, `ManagedMLDsa`, `ManagedSLHDsa`) otherwise:
 
 ```csharp
-#if NET10_0_OR_GREATER
-// Post-quantum key exchange
-using var keyPair = HeroCrypt.Create()
-    .PostQuantum()
-    .MLKem()
-    .WithSecurityBits(192)
-    .GenerateKeyPair();
+using HeroCrypt;
 
-var (ciphertext, sharedSecret) = HeroCrypt.Create()
-    .PostQuantum()
-    .MLKem()
-    .WithPublicKey(recipientPublicKey)
-    .Encapsulate();
-#endif
+// Hybrid post-quantum KEM (X25519 + ML-KEM-768) across all 6 TFMs
+using var xwing = Crypto.XWing();
+using var keyPair = xwing.GenerateKeyPair();
+using var encap = xwing.WithPublicKey(keyPair.ExportPublicKey()).Encapsulate();
+byte[] sharedSecret = xwing.WithKeyPair(keyPair).Decapsulate(encap.Ciphertext);
 ```
 
 ---

@@ -486,8 +486,9 @@ index API still accepts `uint` indices. Invalid derived scalars reject; retry th
 next index and persist the actual chosen index rather than the originally requested one.
 
 Private-parent derivation uses the portable secp256k1 core, including on macOS.
-Public-parent child derivation remains unavailable and throws `NotSupportedException`.
-xprv/xpub import/export is not implemented. Compliance policy now rejects the
+In v1.0.3–v1.4.0, public-parent child derivation and `xprv`/`xpub` import/export were
+unavailable (both `CKDpub` and Base58Check `xprv`/`xpub`/`tprv`/`tpub` serialization/parsing
+were added in v1.5.0). Compliance policy rejects the
 secp256k1 wallet construction; earlier successful calls did not prove compliance.
 
 Protect extended public material: combined with a non-hardened child private key it
@@ -531,9 +532,11 @@ plaintext calculation does not restore those security guarantees.
 
 ## Threshold signature security change in v1.0.1
 
-The threshold signature simulation has been removed. `ThresholdSignatures` and
-configured `ThresholdSignatureBuilder` operations now throw `NotSupportedException`.
-No secure threshold signing protocol is currently implemented.
+The threshold signature simulation was removed in v1.0.1 (`ThresholdSignatures` and
+`ThresholdSignatureBuilder` threw `NotSupportedException` through v1.4.0).
+In v1.5.0, RFC 9591 `FROST(Ed25519, SHA-512)` threshold signing was implemented for
+`SignatureScheme.EdDSA` (trusted-dealer scope; see [Production Readiness](../PRODUCTION_READINESS.md#frost-rfc-9591-trusted-dealer-scope));
+`Schnorr`, `ECDSA`, and `BLS` remain unsupported.
 
 Previously accepted threshold signatures were public hash values that anyone could
 forge using only the public key and message. Do not use them as proof of approval

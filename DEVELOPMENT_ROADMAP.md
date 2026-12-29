@@ -1,22 +1,20 @@
 # Development Roadmap
 
-This document outlines the planned development direction for HeroCrypt, including upcoming features, improvements, and long-term goals.
+This document outlines the current capabilities and planned development direction for HeroCrypt.
 
-## Current Status: v1.4.0 (v1.5.0 In Progress)
+## Current Status: v1.5.0
 
-HeroCrypt **v1.4.0** provides a comprehensive cryptographic library across **6 target frameworks** (`netstandard2.0`, `netstandard2.1`, `net8.0`, `net9.0`, `net10.0`, `net11.0`) with:
-- Unified single-root `Crypto.*` SDK facade alongside `HeroCryptBuilder` and `HeroCrypt.Operations.*`
-- **All 36/36 `Operations/*` algorithms implemented** (zero remaining `[NotImplemented]` gaps): BLAKE3, BLAKE2b/2s, SHA-224, SHA-512/256, SHA-3/SHAKE, RIPEMD-160, AES-GCM, AES-GCM-SIV, AES-EAX, Ascon-128/128a, AES-CCM/SIV/OCB, AES-CBC+HMAC-SHA256, ChaCha20/XChaCha20-Poly1305, Argon2, bcrypt, Scrypt, PBKDF2, HKDF, Ed25519, Ed448, X25519, ECDSA, RSA, HPKE (RFC 9180), ECIES, and OpenPGP compression (ZIP/ZLIB/BZip2) & symmetric ciphers (AES/Twofish/Camellia)
-- Reusable pre-validated key handles (`EcdsaKeyHandle`, `RsaKeyHandle`, `MLDsaKeyHandle`), stack-only `NistCurveMath` on-curve checks, zero-dependency JWK codec (`EC`/`OKP`/`RSA`/`AKP`), and structured `KeyFormatException` metadata
-- Portable post-quantum and hybrid PQC across all 6 TFMs: native `.NET 10+` BCL when available plus pure-managed FIPS 202/203/204 (`KeccakCore`, `ManagedMLKem`, `ManagedMLDsa`), `XWing()`, and `HybridPqc()`
-- Verified steady-state `0 B/op` hot paths for BLAKE2b/2s/3, SHA-2/3/SHAKE, ChaCha20/XChaCha20-Poly1305, Ascon-128/128a, Ed25519, X25519, HMAC-SHA2, ECDSA coordinate codecs, `SyncLock`, and native `RsaKeyHandle`/`MLDsaKeyHandle`
-- Enforced security policy levels (`SecurityLevel.None`, `Standard`, `Strict`, `Compliance`)
+HeroCrypt **v1.5.0** delivers a complete, portable cryptographic library across **6 target frameworks** (`netstandard2.0`, `netstandard2.1`, `net8.0`, `net9.0`, `net10.0`, `net11.0`) with Native AOT & trimming support (`net8.0`–`net11.0`, zero extra runtime NuGet dependencies):
 
-**Upcoming in v1.5.0 (In Progress):**
-- Stack-only `0 B/op` Ed448 (`TrySignEd448`, `VerifyEd448`, `TryDeriveEd448PublicKey`) + `CryptoKeyConverter`/`Crypto` Ed448 export helpers
-- Reduced-allocation `AesGcmSivCore` & `AesEaxCore` (`ArrayPool`/stackalloc, zero `CipherMode.ECB`)
-- Portable pure-managed SLH-DSA (FIPS 205) and portable `.NET Standard` AES-GCM support
-- Streaming encryption APIs and protocol enhancements
+- **Unified `Crypto.*` root SDK** alongside 100%-compatible `HeroCryptBuilder` and `HeroCrypt.Operations.*`
+- **All 36/36 `Operations/*` algorithms implemented** (zero remaining `[NotImplemented]` gaps): BLAKE3, BLAKE2b/2s, SHA-224, SHA-512/256, SHA-3/SHAKE, RIPEMD-160, AES-GCM, AES-GCM-SIV, AES-EAX, Ascon-128/128a, AES-CCM/SIV/OCB, AES-CBC+HMAC-SHA256, ChaCha20/XChaCha20-Poly1305, Argon2, bcrypt, Scrypt, PBKDF2, HKDF, Ed25519, Ed448, X25519, X448, ECDSA, RSA, HPKE (RFC 9180), ECIES, and OpenPGP compression (ZIP/ZLIB/BZip2) & symmetric ciphers (AES/Twofish/Camellia)
+- **Full portable post-quantum cryptography across all 6 TFMs + macOS:** Native `.NET 10+` OS providers when available plus pure-managed FIPS 203/204/205 fallbacks (`ManagedMLKem`, `ManagedMLDsa`, `ManagedSLHDsa` covering all 12 SHA2/SHAKE variants), `XWing()`, and `HybridPqc()`
+- **Full portable `.NET Standard 2.0/2.1` AEAD & ECDH:** Constant-time pure-managed `ManagedAesGcm` and stack-only `NistCurveMath` P-256/P-384 ECDH enable AES-GCM, HPKE, ECIES, and OpenPGP SEIPD v2 across all 6 TFMs
+- **Threshold signatures & HD wallets:** RFC 9591 **FROST(Ed25519, SHA-512)** (`FrostEd25519`, `ThresholdSignatures`) with Feldman VSS share verification, and **BIP32** `xprv`/`xpub`/`tprv`/`tpub` serialization/parsing + `CKDpub` public-parent derivation
+- **Constant-memory streaming AEAD & OpenPGP RFC 9580:** `StreamingAead` (`Crypto.EncryptStream` / `DecryptStream` + async overloads) and expanded OpenPGP RFC 9580 support (SEIPD v2 AES-GCM/EAX/OCB and integrated Sign-and-Encrypt)
+- **Verified `0 B/op` hot paths & reusable key handles:** Steady-state `0 B/op` for HMAC, Ed25519, Ed448, X25519, BLAKE2b/2s/3, SHA-2/3/SHAKE, RIPEMD-160, Ascon-128/128a, ChaCha20/XChaCha20-Poly1305, `Secp256k1Core.TrySign`, `TryExtract`/`TryEncode` ECDSA SPKI, `SyncLock`, `SecureSpanScope`, and native `RsaKeyHandle`/`MLDsaKeyHandle`; reduced-allocation `AesGcmSivCore` & `AesEaxCore`
+- **Modernized repository tooling:** Zero Python scripts and removed unused `video/` Remotion project
+- **Enforced security policies:** `SecurityLevel.None`, `Standard`, `Strict`, and `Compliance`
 
 ## Release Phases
 
@@ -34,52 +32,49 @@ HeroCrypt **v1.4.0** provides a comprehensive cryptographic library across **6 t
 - [x] Secret sharing (Shamir's)
 - [x] Multi-framework support
 
-### Phase 2: Post-Quantum, Unified SDK & Complete Operations Parity (Completed in v1.2.0–v1.4.0)
+### Phase 2: Post-Quantum, Unified SDK, Full Portability & Protocol Depth (Completed in v1.2.0–v1.5.0)
 
-**Status:** Completed (v1.4.0); v1.5.0 portable & zero-alloc hardening in progress
+**Status:** Completed (v1.5.0)
 
-- [x] ML-KEM (FIPS 203) - Native `.NET 10+` BCL + portable pure-managed `ManagedMLKem` (all 6 TFMs)
-- [x] ML-DSA (FIPS 204) - Native `.NET 10+` BCL + portable pure-managed `ManagedMLDsa` (`MLDsaOperations`, `MLDsaKeyHandle`)
-- [x] SLH-DSA (FIPS 205) - Native `.NET 10+` BCL wired into `SignatureBuilder`/`VerificationBuilder` (portable managed fallback in v1.5.0)
-- [x] Hybrid classical/PQC encryption schemes (`Crypto.XWing()`, `Crypto.HybridPqc()`, RFC 9180 `Crypto.Hpke()`, `Crypto.Ecies()`)
-- [x] Unified `Crypto.*` root SDK facade, zero-dependency JWK codec, reusable key handles (`EcdsaKeyHandle`, `RsaKeyHandle`, `MLDsaKeyHandle`), and stack-only `NistCurveMath` on-curve checks
+- [x] ML-KEM (FIPS 203) — Native `.NET 10+` BCL + portable pure-managed `ManagedMLKem` (all 6 TFMs)
+- [x] ML-DSA (FIPS 204) — Native `.NET 10+` BCL + portable pure-managed `ManagedMLDsa` (`MLDsaOperations`, `MLDsaKeyHandle`)
+- [x] SLH-DSA (FIPS 205) — Native `.NET 10+` BCL + portable pure-managed `ManagedSLHDsa` (all 12 SHA2 & SHAKE variants, all 6 TFMs)
+- [x] Hybrid classical/PQC encryption (`Crypto.XWing()`, `Crypto.HybridPqc()`, RFC 9180 `Crypto.Hpke()`, `Crypto.Ecies()`)
+- [x] Portable `.NET Standard 2.0/2.1` `ManagedAesGcm` + `NistCurveMath` P-256/P-384 ECDH
+- [x] Unified `Crypto.*` root SDK facade, zero-dependency `JwkCodec`, reusable key handles (`EcdsaKeyHandle`, `RsaKeyHandle`, `MLDsaKeyHandle`), and `0 B/op` core hot paths
 - [x] All 36/36 `Operations/*` algorithms implemented (zero `[NotImplemented]` gaps)
+- [x] RFC 9591 FROST(Ed25519, SHA-512) threshold signatures, BIP32 `xprv`/`xpub`/`CKDpub`, `StreamingAead`, `X448`, and OpenPGP RFC 9580 (SEIPD v2 GCM/EAX/OCB + Sign-and-Encrypt)
 - [x] Strict and Compliance policy enforcement (`SecurityLevel.Strict`, `SecurityLevel.Compliance`)
-- [ ] PQC key exchange protocols
-- [ ] TLS 1.3 integration improvements
 
 ### Phase 3: Enterprise Features (Planned)
 
 **Status:** Planning
 
-- [ ] Enhanced HSM integration
-  - [ ] AWS CloudHSM connector
-  - [ ] Google Cloud HSM connector
-  - [ ] Improved PKCS#11 support
+- [ ] Enhanced HSM & cloud KMS integration
+  - [ ] Azure Key Vault / AWS CloudHSM / Google Cloud KMS adapters (separate packages)
+  - [ ] PKCS#11 provider abstraction & integration
 - [ ] Certificate management improvements
   - [ ] ACME protocol support
   - [ ] Certificate transparency logging
   - [ ] OCSP stapling
-- [ ] Compliance enhancements
-  - [ ] FIPS 140-3 validation preparation
-  - [ ] Common Criteria documentation
-  - [ ] SOC 2 audit support
+- [ ] Compliance & audit readiness
+  - [ ] Independent third-party security audit
+  - [ ] FIPS 140-3 deployment guidance & Common Criteria documentation
+- [ ] Distributed Key Generation (DKG) for FROST (replacing trusted-dealer assumption where required)
 
 ### Phase 4: Advanced Protocols (Future)
 
 **Status:** Research
 
 - [ ] Messaging protocols
-  - [ ] Matrix protocol support
-  - [ ] MLS (Messaging Layer Security)
-- [ ] Zero-knowledge implementations (historical prototypes were removed)
-  - [ ] Production-grade zk-SNARKs
+  - [ ] MLS (Messaging Layer Security, RFC 9420)
+  - [ ] Production-hardened persistent Double Ratchet / X3DH wire profiles
+- [ ] Zero-knowledge & privacy-preserving protocols (historical insecure prototypes remain removed)
   - [ ] Reviewed ring signature implementation
-  - [ ] Bulletproofs
-  - [ ] zk-STARKs exploration
+  - [ ] Bulletproofs / modern zk-SNARK or zk-STARK research
 - [ ] Secure computation
-  - [ ] Fully homomorphic encryption (FHE)
-  - [ ] Trusted execution environment (TEE) improvements
+  - [ ] Distributed MPC protocols (current local simulation stubs remain disabled)
+  - [ ] Fully homomorphic encryption (FHE) exploration
 
 ## Feature Backlog
 
@@ -87,55 +82,48 @@ HeroCrypt **v1.4.0** provides a comprehensive cryptographic library across **6 t
 
 | Feature | Description | Status |
 |---------|-------------|--------|
-| Hybrid PQC & HPKE | `XWing()`, `HybridPqc()` (all 6 TFMs), RFC 9180 `Hpke()`, `Ecies()` | Implemented (v1.2.0–v1.4.0) |
-| Zero-Allocation Core & Key Handles | `0 B/op` AEAD/Hash/Ed25519/Ed448/X25519 + `EcdsaKeyHandle`/`RsaKeyHandle`/`MLDsaKeyHandle` | Implemented (v1.3.0–v1.5.0) |
-| Portable Managed PQC & AEAD | Managed ML-KEM/ML-DSA (v1.3.0); managed SLH-DSA & `.NET Standard` AES-GCM | In Progress (v1.5.0) |
-| Streaming Encryption | Large file encryption with minimal memory | In Progress (v1.5.0) |
-| Key Rotation API | Automated key lifecycle management | Design |
+| Hybrid PQC & HPKE | `XWing()`, `HybridPqc()`, RFC 9180 `Hpke()`, `Ecies()` across all 6 TFMs | Implemented (v1.2.0–v1.5.0) |
+| Zero-Allocation Core & Key Handles | `0 B/op` AEAD/Hash/HMAC/Ed25519/Ed448/X25519/Secp256k1 + `EcdsaKeyHandle`/`RsaKeyHandle`/`MLDsaKeyHandle` | Implemented (v1.3.0–v1.5.0) |
+| Portable Managed PQC & AEAD | `ManagedMLKem`, `ManagedMLDsa`, `ManagedSLHDsa`, `ManagedAesGcm`, `NistCurveMath` ECDH | Implemented (v1.3.0–v1.5.0) |
+| Streaming AEAD, FROST & BIP32 `xpub` | `StreamingAead`, FROST RFC 9591 Ed25519, BIP32 `xprv`/`xpub`/`CKDpub` | Implemented (v1.5.0) |
+| OpenPGP RFC 9580 & X448 | SEIPD v2 (GCM/EAX/OCB), integrated Sign-and-Encrypt, `X448` | Implemented (v1.5.0) |
+| FROST DKG & Additional Schemes | Distributed key generation (RFC 9591 / Pedersen DKG) and Schnorr/secp256k1 ciphersuites | Design |
+| Key Rotation API | Automated key lifecycle and policy-driven rotation | Design |
 
 ### Medium Priority
 
 | Feature | Description | Status |
 |---------|-------------|--------|
-| WebAssembly Support | Browser-based cryptography | Research |
-| .NET MAUI Optimization | Mobile platform improvements | Research |
-| Performance Profiling | Built-in performance diagnostics | Planning |
-| Key Escrow | Enterprise key recovery | Design |
+| WebAssembly Support | Browser-based .NET WASM qualification | Research |
+| .NET MAUI Qualification | Mobile platform validation (iOS/Android) | Research |
+| Performance Profiling | Expanded BenchmarkDotNet regression suite | Planning |
+| Key Escrow | Enterprise key recovery workflows | Design |
 
 ### Low Priority
 
 | Feature | Description | Status |
 |---------|-------------|--------|
-| GUI Key Manager | Desktop key management tool | Backlog |
-| Plugin Architecture | Extensible algorithm support | Backlog |
+| Plugin Architecture | Extensible algorithm / provider registration | Backlog |
 | Hardware Wallet Support | Ledger/Trezor integration | Backlog |
 
 ## Framework Support Timeline
 
 ### Current Support
 
-| Framework | Status | End of Support |
-|-----------|--------|----------------|
-| .NET Standard 2.0 | Supported | Indefinite |
-| .NET Standard 2.1 | Supported | Indefinite |
-| .NET 8.0 LTS | Full Support | November 2026 |
-| .NET 9.0 | Full Support | May 2026 |
-| .NET 10.0 | Full Support | November 2028 |
-| .NET 11.0 | Full Support | May 2028 |
+| Framework | Status | Microsoft End of Support |
+|-----------|--------|--------------------------|
+| .NET Standard 2.0 | Library target | Indefinite |
+| .NET Standard 2.1 | Library target | Indefinite |
+| .NET 8.0 LTS | Library & test target | November 2026 |
+| .NET 9.0 STS | Library & test target | November 2026 |
+| .NET 10.0 LTS | Library & test target | November 2028 |
+| .NET 11.0 STS | Library & test target | May 2028 |
 
 ### Planned Support
 
 | Framework | Expected | Notes |
 |-----------|----------|-------|
-| .NET 11.0 | Q4 2026 | Done: net11.0 target added at GA (2026-11-10) |
 | .NET 12.0 LTS | Q4 2027 | Upon release |
-
-### Deprecation Schedule
-
-| Framework | Deprecation | Removal |
-|-----------|-------------|---------|
-| .NET 6.0 | Deprecated | v2.0.0 |
-| .NET 7.0 | Deprecated | v2.0.0 |
 
 ## Algorithm Roadmap
 
@@ -143,128 +131,32 @@ HeroCrypt **v1.4.0** provides a comprehensive cryptographic library across **6 t
 
 | Algorithm | Category | Status | Notes |
 |-----------|----------|--------|-------|
-| BIKE | Post-Quantum KEM | Research | NIST alternate |
-| Classic McEliece | Post-Quantum KEM | Research | NIST alternate |
-| AEGIS | AEAD | Research | High-speed AEAD |
+| AEGIS-128L / AEGIS-256 | AEAD | Research | High-speed AES-NI AEAD |
+| Classic McEliece | Post-Quantum KEM | Research | NIST Round 4 alternate |
 | Ascon-128 / Ascon-128a | AEAD | Implemented (v1.4.0) | Zero-alloc v1.2 lightweight AEAD |
 
 ### Not Planned
 
 | Algorithm | Reason |
 |-----------|--------|
-| DES/3DES | Deprecated, insecure |
-| MD5 (new code) | Insecure for cryptographic use |
+| DES / 3DES (new code) | Deprecated, insecure (legacy OpenPGP only, policy-gated) |
+| MD5 (new code) | Broken for cryptographic use |
 | RC4 | Known vulnerabilities |
 | Blowfish | Superseded by modern ciphers |
 
 ## Breaking Changes Policy
 
-### Semantic Versioning
-
-HeroCrypt follows semantic versioning:
-- **Major (x.0.0)**: Breaking API changes
-- **Minor (0.x.0)**: New features, backward compatible
-- **Patch (0.0.x)**: Bug fixes, backward compatible
-
-### Deprecation Policy
-
-1. Features deprecated with `[Obsolete]` attribute
-2. Warning messages for at least one minor version
-3. Removal in next major version
-4. Migration guide provided
-
-### Upcoming Breaking Changes (v2.0.0)
-
-| Change | Migration Path |
-|--------|----------------|
-| Remove .NET 6.0/7.0 support | Upgrade to .NET 8.0+ |
-| Streamlined builder API | Update method chains |
-| Unified exception types | Update catch blocks |
-
-## Performance Goals
-
-### Current Performance
-
-| Operation | Current | Target |
-|-----------|---------|--------|
-| Blake2b (1KB) | 0.8 μs | 0.5 μs |
-| ChaCha20-Poly1305 (1KB) | 1.2 μs | 0.8 μs |
-| AES-GCM (1KB) | 0.6 μs | 0.4 μs |
-| Argon2id (64MB, 3 iter) | 350 ms | 300 ms |
-
-### Optimization Priorities
-
-1. **SIMD improvements**: Wider vector operations (AVX-512)
-2. **Memory allocation**: Reduce GC pressure
-3. **Parallelization**: Better multi-core utilization
-4. **Hardware acceleration**: Expand AES-NI, SHA-NI usage
+HeroCrypt follows semantic versioning (`Major.Minor.Patch`):
+- Features scheduled for removal are marked `[Obsolete]` for at least one minor release with migration notes.
+- Security fixes may intentionally reject previously accepted weak keys, noncanonical encodings, or malformed ciphertext in minor/patch releases; see [Migration Guide](docs/migration-guide.md).
 
 ## Documentation Roadmap
 
-### Planned Documentation
-
 | Document | Status | Target |
 |----------|--------|--------|
-| API Reference (auto-generated) | Planning | v1.1.0 |
-| Architecture Diagrams | Planning | v1.1.0 |
-| Video Tutorials | Backlog | v1.2.0 |
-| Interactive Examples | Research | v2.0.0 |
-
-### Translation Plans
-
-| Language | Status | Target |
-|----------|--------|--------|
-| English | Complete | v1.0.0 |
-| Chinese (Simplified) | Planning | v1.2.0 |
-| Japanese | Backlog | v1.3.0 |
-| German | Backlog | v1.3.0 |
-
-## Community & Governance
-
-### Contribution Areas
-
-We welcome contributions in:
-- Algorithm implementations
-- Performance optimizations
-- Documentation improvements
-- Test coverage expansion
-- Platform compatibility testing
-
-### Review Process
-
-1. **Design review**: For new features
-2. **Security review**: For cryptographic changes
-3. **Code review**: For all changes
-4. **Documentation review**: For public API changes
-
-### Security Audit Schedule
-
-| Audit Type | Frequency | Last Completed |
-|------------|-----------|----------------|
-| Internal review | Continuous | Ongoing |
-| External audit | Major releases | Planned |
-| Penetration testing | Annual | Planned |
-
-## How to Influence the Roadmap
-
-### Feature Requests
-
-1. Check [existing issues](https://github.com/KoalaFacts/HeroCrypt/issues)
-2. Open a new issue with the `enhancement` label
-3. Provide use case and rationale
-4. Engage in discussion
-
-### Prioritization Factors
-
-- Security impact
-- User demand (issue upvotes)
-- Standards compliance
-- Implementation complexity
-- Maintenance burden
-
-### Sponsorship
-
-Priority support and feature requests available for sponsors. Contact us for enterprise support options.
+| Unified `Crypto.*` README & Guides | Complete | v1.5.0 |
+| Auto-generated API Reference Site | Planning | v1.6.0 |
+| Architecture & Threat Diagrams | Planning | v1.6.0 |
 
 ## Version History
 
@@ -275,12 +167,10 @@ Priority support and feature requests available for sponsors. Contact us for ent
 | v1.2.0 | 2026 | 6-TFM support (`netstandard2.1`, `net11.0`), `CryptoSignatures`, `CryptoKeyGenerator`, `MLDsaOperations`, `XWing()`, `HybridPqc()`, `SecurityLevel.Strict`/`Compliance` |
 | v1.3.0 | 2026 | Unified `Crypto.*` root SDK, portable pure-managed FIPS 202/203/204 (`KeccakCore`, `ManagedMLKem`, `ManagedMLDsa`), zero-dependency JWK codec, `0 B/op` core (`Ed25519`, `Curve25519`, `Blake2b`, `ChaCha20Poly1305`, `CryptoHashing`, `SyncLock`) |
 | v1.4.0 | 2026 | All 36/36 `Operations/*` algorithms implemented (BLAKE3, BLAKE2s, SHA-224, SHA-512/256, AES-GCM-SIV, Ascon-128/128a, AES-CBC+HMAC-SHA256, AES-EAX, bcrypt, Ed448, HMAC-SHA1, SLH-DSA SHA2, HPKE, ECIES, OpenPGP ZIP/ZLIB/BZip2 & Twofish/Camellia), reusable key handles (`EcdsaKeyHandle`/`RsaKeyHandle`/`MLDsaKeyHandle`), stack-only `NistCurveMath` |
-| v1.5.0 | In Progress | `0 B/op` Ed448 + `CryptoKeyConverter`/`Crypto` Ed448 helpers, reduced-allocation `AesGcmSivCore`/`AesEaxCore`, portable managed SLH-DSA & `.NET Standard` AES-GCM, streaming AEAD & protocol updates |
-| v2.0.0 | Planned | API refinements, .NET 12 support |
+| v1.5.0 | 2026 | Portable pure-managed FIPS 205 (`ManagedSLHDsa`, all 12 SHA2/SHAKE variants), portable `.NET Standard` `ManagedAesGcm` + `NistCurveMath` P-256/P-384 ECDH, RFC 9591 FROST(Ed25519, SHA-512), BIP32 `xprv`/`xpub`/`CKDpub`, `StreamingAead`, OpenPGP RFC 9580 (SEIPD v2 GCM/EAX/OCB + Sign-and-Encrypt), `X448`, `0 B/op` Ed448 & `Secp256k1Core.TrySign`, reduced-allocation `AesGcmSivCore`/`AesEaxCore`, zero Python / zero `video/` tooling |
+| v2.0.0 | Planned | API refinements, .NET 12 LTS support |
 
 ## Feedback
-
-We value community input on our roadmap:
 
 - **GitHub Discussions**: [Share ideas](https://github.com/KoalaFacts/HeroCrypt/discussions)
 - **GitHub Issues**: [Request features](https://github.com/KoalaFacts/HeroCrypt/issues)

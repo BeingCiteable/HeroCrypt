@@ -311,7 +311,7 @@ byte[] mac = Blake2bCore.ComputeHash(data, outputLength: 32, key: secretKey);
 
 ## 7. Post-Quantum Cryptography
 
-**Availability**: .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+
+**Availability**: All 6 target frameworks (`netstandard2.0`, `netstandard2.1`, `net8.0`, `net9.0`, `net10.0`, `net11.0`) and all OSes — uses native `.NET 10+` OS providers (Windows CNG PQC / OpenSSL 3.5+) when supported and pure-managed fallbacks (`ManagedMLKem`, `ManagedMLDsa`, `ManagedSLHDsa`) otherwise. See [Production Readiness](../PRODUCTION_READINESS.md#ml-dsa-and-ml-kem-native-and-managed-readiness) for managed timing-channel caveats.
 
 ### 7.1 ML-KEM (FIPS 203)
 
@@ -335,10 +335,11 @@ byte[] mac = Blake2bCore.ComputeHash(data, outputLength: 32, key: secretKey);
 
 ### 7.3 SLH-DSA (FIPS 205)
 
-HeroCrypt's six key-generation levels select the SHA2 parameter sets (`SLH-DSA-SHA2-*`)
-exposed by the .NET 10 native API. Availability remains platform-dependent; probe
-`SlhDsaCore.IsSupported()` before use. Imported PEM keys retain their native algorithm
-identifier. Unknown key-generation levels are rejected.
+HeroCrypt supports all 12 official FIPS 205 parameter sets (six SHA2 variants
+`SLH-DSA-SHA2-*` and six SHAKE variants `SLH-DSA-SHAKE-*`) across all 6 target
+frameworks via native `.NET 10+` BCL when available and pure-managed `ManagedSLHDsa`
+otherwise. Imported PEM/DER keys (RFC 9909) retain their algorithm identifier;
+unknown key-generation levels are rejected.
 
 | Variant | Security | Public Key | Signature |
 |---------|----------|------------|-----------|
@@ -363,9 +364,8 @@ identifier. Unknown key-generation levels are rejected.
 | Master Key | 32-byte private scalar plus 32-byte chain code from HMAC-SHA512 |
 | Child Key Derivation | HMAC-SHA512 |
 | Parent Fingerprint | First four bytes of RIPEMD160(SHA256(compressed public key)) |
-| Supported Operations | Master generation; normal/hardened private-parent derivation |
-| Unsupported Operations | Public-parent child derivation; xprv/xpub import/export |
-| Platforms | .NET 8/9/10 on Windows, Linux and macOS; portable secp256k1 core |
+| Supported Operations | Master generation; normal/hardened private-parent derivation; `CKDpub` public-parent derivation; Base58Check `xprv`/`xpub`/`tprv`/`tpub` serialization & parsing (`v1.5.0`) |
+| Platforms | `.NET Standard 2.1` and `.NET 8/9/10/11` on Windows, Linux and macOS; portable secp256k1 core |
 | Status | **Scoped key derivation primitive** |
 
 The default master domain is `Bitcoin seed`; a custom `keyType` produces a different
@@ -471,7 +471,7 @@ for the secret-sharing construction and GF(256) arithmetic respectively.
 |-----|--------------|------------|
 | `HybridEncryptionBuilder` | RSA-OAEP-SHA256 wraps a fresh 32-byte key; AES-GCM / ChaCha20-Poly1305 / XChaCha20-Poly1305 encrypts payload | RSA >= 2048 bits, exact algorithm name, single SPKI/PKCS8 PEM, full DER consumption |
 | X25519 operation suites | Ephemeral X25519, HKDF-SHA256 (empty salt, fixed `X25519-Hybrid-Encryption` info), AEAD | RFC 7748 top-bit decoding; reject all-zero agreement output |
-| .NET 10 ML-KEM operation suites | Native ML-KEM-768/1024 shared secret used as 32-byte AEAD key | Native support; public/private key parameter set must match suite |
+| ML-KEM operation suites | ML-KEM-768/1024 shared secret used as 32-byte AEAD key (native `.NET 10+` or `ManagedMLKem`) | All 6 TFMs; public/private key parameter set must match suite |
 
 These custom constructions are not HPKE or OpenPGP and provide no sender
 authentication or replay protection. X25519 public keys/suite identifiers are not

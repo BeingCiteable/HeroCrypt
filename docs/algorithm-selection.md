@@ -32,9 +32,9 @@ This guide helps you choose the right cryptographic algorithm for your use case.
 **Sign data?**
 - General purpose → [Ed25519](#ed25519) (recommended)
 - Blockchain/cryptocurrency → [Secp256k1](#secp256k1)
-- Enterprise/certificates → [RSA-PSS](#rsa-signatures) or [ECDSA](#ecdsa)
-- FIPS compliance → [ECDSA P-256](#ecdsa) or [RSA-PSS](#rsa-signatures)
-- Future quantum resistance → [ML-DSA](#ml-dsa-post-quantum)
+- Enterprise/certificates → [RSA-PSS](#rsa-signatures) or [ECDSA](#ecdsa-nist-curves)
+- FIPS compliance → [ECDSA P-256](#ecdsa-nist-curves) or [RSA-PSS](#rsa-signatures)
+- Future quantum resistance → [ML-DSA](#ml-dsa-digital-signatures)
 
 **Hash data?**
 - General purpose → [SHA-256](#sha-256) or [Blake2b](#blake2b)
@@ -330,9 +330,11 @@ using var signer = HeroCryptBuilder.Sign()
 - ML-KEM-1024: 256-bit security
 
 ```csharp
-// Requires .NET 10+
-using var mlKem = HeroCryptBuilder.MlKem()
-    .WithParameterSet(MlKemParameterSet.MlKem768);
+// Works across all 6 TFMs (native .NET 10+ BCL when supported, pure-managed ManagedMLKem otherwise)
+using var mlKem = HeroCrypt.Primitives.MLKem.MLKemBuilder.Create()
+    .WithSecurityLevel(HeroCrypt.Primitives.MLKem.MLKemCore.SecurityLevel.MLKem768);
+// On .NET 10+, Crypto.MLKem() / HeroCryptBuilder.MLKem() also exposes MLKemBuilder directly.
+// For hybrid classical + PQC, prefer Crypto.XWing() or Crypto.HybridPqc() across all 6 TFMs.
 ```
 
 ### ML-DSA (Digital Signatures)
@@ -354,6 +356,7 @@ using var mlKem = HeroCryptBuilder.MlKem()
 - When lattice-based security is questioned
 
 **Characteristics:**
+- Available across all 6 TFMs (native `.NET 10+` OS provider when supported; pure-managed `ManagedSLHDsa` covering all 12 SHA2 & SHAKE FIPS 205 parameter sets otherwise)
 - Larger signatures than ML-DSA
 - Based solely on hash function security
 
