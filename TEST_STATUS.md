@@ -15,7 +15,7 @@ dotnet restore --locked-mode
 dotnet build --configuration Release --no-restore /p:TreatWarningsAsErrors=true
 dotnet test --project tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj --configuration Release --no-restore
 dotnet format --verify-no-changes --no-restore
-python3 -m unittest discover -s scripts -p 'test_release_validation.py'
+node --test scripts/test_release_validation.ts
 ```
 
 The project uses Microsoft.Testing.Platform and xUnit v3. Do not assume VSTest

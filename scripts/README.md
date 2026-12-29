@@ -2,13 +2,13 @@
 
 This directory contains code-quality and release-validation helpers. Node 24 native TypeScript package validation and XML-source checks do not require .NET or npm packages; the package consumer smoke test requires the pinned .NET SDK and runtimes.
 
-## check-xml-docs.sh
+## check_xml_docs.ts
 
-Systematic XML documentation checker that verifies all public APIs have documentation comments.
+Systematic XML documentation checker that verifies all public APIs have documentation comments. A lightweight sibling script, `quick_doc_check.ts`, checks only public type declarations for rapid local feedback (`node scripts/quick_doc_check.ts`).
 
 ### Features
 
-- ✅ **No .NET SDK Required** - Uses regex pattern matching with AWK
+- ✅ **No .NET SDK Required** - Uses regex pattern matching with zero-dependency Node 24 TypeScript
 - ✅ **Fast** - Scans entire codebase in seconds
 - ✅ **Accurate** - Handles edge cases like auto-properties, method calls, variables named "publicKey"
 - ✅ **CI/CD Ready** - Returns proper exit codes (0 = success, 1 = failure)
@@ -19,13 +19,16 @@ Systematic XML documentation checker that verifies all public APIs have document
 
 ```bash
 # Run from project root
-./scripts/check-xml-docs.sh
+node scripts/check_xml_docs.ts
+
+# Quick type-level check from project root
+node scripts/quick_doc_check.ts
 
 # Run from scripts directory
-cd scripts && ./check-xml-docs.sh
+cd scripts && node check_xml_docs.ts
 
 # Run with custom directory
-./scripts/check-xml-docs.sh /path/to/project
+node scripts/check_xml_docs.ts /path/to/project
 ```
 
 ### Output
@@ -63,7 +66,7 @@ Source directory: /home/user/HeroCrypt/src
 Results:
 ----------------------------------------
 
-./src/HeroCrypt/Services/MyService.cs:
+src/HeroCrypt/Services/MyService.cs:
   Line 15: public class MyService
   Line 20:     public void DoSomething()
 
@@ -98,12 +101,14 @@ jobs:
   check-docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
 
       - name: Check XML Documentation
-        run: |
-          chmod +x ./scripts/check-xml-docs.sh
-          ./scripts/check-xml-docs.sh
+        run: node scripts/check_xml_docs.ts
 ```
 
 #### GitLab CI Example
@@ -112,8 +117,7 @@ jobs:
 check-documentation:
   stage: test
   script:
-    - chmod +x ./scripts/check-xml-docs.sh
-    - ./scripts/check-xml-docs.sh
+    - node scripts/check_xml_docs.ts
 ```
 
 #### Pre-commit Hook Example
@@ -123,7 +127,7 @@ check-documentation:
 # .git/hooks/pre-commit
 
 echo "Checking XML documentation..."
-./scripts/check-xml-docs.sh
+node scripts/check_xml_docs.ts
 
 if [ $? -ne 0 ]; then
     echo "❌ Commit rejected: Add XML documentation to public members"
@@ -164,7 +168,7 @@ The script intelligently skips false positives:
 
 ### How It Works
 
-The script uses AWK to:
+The script uses zero-dependency Node.js TypeScript to:
 
 1. **Parse each C# file** line by line
 2. **Track previous 5 lines** to detect XML comments (`///`)
@@ -174,33 +178,28 @@ The script uses AWK to:
 
 ### Requirements
 
-- **Bash 4.0+** (for regex support)
-- **AWK** (usually pre-installed on Unix systems)
-- **Find** command (standard Unix tool)
+- **Node.js 24+** (native erasable TypeScript, zero npm packages)
 
 Works on:
 - ✅ Linux
 - ✅ macOS
-- ✅ Windows (WSL, Git Bash, Cygwin)
+- ✅ Windows
 - ✅ CI/CD platforms (GitHub Actions, GitLab CI, Azure Pipelines, Jenkins)
 
 ### Troubleshooting
 
-**"No such file or directory: src"**
+**"Source directory not found: .../src"**
 - Ensure you're running from the project root
-- Or provide the correct path: `./check-xml-docs.sh /path/to/project`
+- Or provide the correct path: `node scripts/check_xml_docs.ts /path/to/project`
 
 **False positives**
 - The script uses heuristics to avoid false positives
 - If you find one, it's likely an edge case
 - File an issue with the specific code pattern
 
-**Script not executable**
-- Run: `chmod +x ./scripts/check-xml-docs.sh`
-
 ### Comparison with dotnet build
 
-| Feature | check-xml-docs.sh | dotnet build |
+| Feature | check_xml_docs.ts | dotnet build |
 |---------|-------------------|--------------|
 | **Requires .NET SDK** | ❌ No | ✅ Yes |
 | **Speed** | ⚡ Fast (< 1 second) | 🐌 Slow (full build) |
@@ -211,7 +210,7 @@ Works on:
 | **Offline mode** | ✅ Yes | ⚠️ Needs packages |
 
 **Recommendation**: Use both!
-- Use `check-xml-docs.sh` for quick feedback during development
+- Use `check_xml_docs.ts` (or `quick_doc_check.ts`) for quick feedback during development
 - Use `dotnet build` for full validation before release
 
 ### Contributing
