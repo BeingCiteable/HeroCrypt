@@ -7,10 +7,10 @@ using HeroCrypt.Primitives.Ed448;
 using HeroCrypt.Primitives.Poly1305;
 using HeroCrypt.Primitives.Rsa;
 using HeroCrypt.Primitives.Secp256k1;
+using HeroCrypt.Primitives.SlhDsa;
 using HeroCrypt.Security;
 #if NET10_0_OR_GREATER
 using HeroCrypt.Primitives.MLDsa;
-using HeroCrypt.Primitives.SlhDsa;
 #endif
 
 namespace HeroCrypt.Operations;
@@ -186,6 +186,7 @@ public sealed class SignatureBuilder : IDisposable
     public SignatureBuilder WithMLDsa65() => WithAlgorithm(SignatureAlgorithm.MLDsa65);
     /// <summary>Use ML-DSA-87 post-quantum signature (256-bit security).</summary>
     public SignatureBuilder WithMLDsa87() => WithAlgorithm(SignatureAlgorithm.MLDsa87);
+#endif
 
     // SLH-DSA Post-Quantum Signatures
     /// <summary>Use SLH-DSA-SHA2-128f post-quantum signature (fast, 128-bit security).</summary>
@@ -200,7 +201,6 @@ public sealed class SignatureBuilder : IDisposable
     public SignatureBuilder WithSlhDsaSha2_256f() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_256f);
     /// <summary>Use SLH-DSA-SHA2-256s post-quantum signature (small, 256-bit security).</summary>
     public SignatureBuilder WithSlhDsaSha2_256s() => WithAlgorithm(SignatureAlgorithm.SlhDsaSha2_256s);
-#endif
 
     /// <summary>
     /// Sets the private key for asymmetric signing algorithms (RSA, ECDSA, Ed25519, ML-DSA).
@@ -494,6 +494,7 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.MLDsa44 => SignMLDsa(data, key, 44),
             SignatureAlgorithm.MLDsa65 => SignMLDsa(data, key, 65),
             SignatureAlgorithm.MLDsa87 => SignMLDsa(data, key, 87),
+#endif
             // SLH-DSA
             SignatureAlgorithm.SlhDsaSha2_128f => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa128f, policy),
             SignatureAlgorithm.SlhDsaSha2_128s => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa128s, policy),
@@ -501,7 +502,6 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.SlhDsaSha2_192s => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa192s, policy),
             SignatureAlgorithm.SlhDsaSha2_256f => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa256f, policy),
             SignatureAlgorithm.SlhDsaSha2_256s => SignSlhDsa(data, key, SlhDsaCore.SecurityLevel.SlhDsa256s, policy),
-#endif
             _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
         };
     }
@@ -544,6 +544,7 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.MLDsa44 => VerifyMLDsa(data, signature, key, 44),
             SignatureAlgorithm.MLDsa65 => VerifyMLDsa(data, signature, key, 65),
             SignatureAlgorithm.MLDsa87 => VerifyMLDsa(data, signature, key, 87),
+#endif
             // SLH-DSA
             SignatureAlgorithm.SlhDsaSha2_128f => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa128f, policy),
             SignatureAlgorithm.SlhDsaSha2_128s => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa128s, policy),
@@ -551,7 +552,6 @@ public sealed class SignatureBuilder : IDisposable
             SignatureAlgorithm.SlhDsaSha2_192s => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa192s, policy),
             SignatureAlgorithm.SlhDsaSha2_256f => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa256f, policy),
             SignatureAlgorithm.SlhDsaSha2_256s => VerifySlhDsa(data, signature, key, SlhDsaCore.SecurityLevel.SlhDsa256s, policy),
-#endif
             _ => throw new NotSupportedException($"Algorithm {algorithm} is not supported")
         };
     }
@@ -738,12 +738,15 @@ public sealed class SignatureBuilder : IDisposable
         catch (CryptographicException) { return false; }
     }
 
+#pragma warning restore SYSLIB5006
+#endif
+
     // SLH-DSA
     private static byte[] SignSlhDsa(byte[] data, byte[] privateKey, SlhDsaCore.SecurityLevel level, SecurityPolicyOptions policy)
     {
         var core = new SlhDsaCore(policy);
-        var algorithm = SlhDsaCore.ToSlhDsaAlgorithm(level);
-        using var keyPair = privateKey.Length == algorithm.PrivateKeySizeInBytes
+        var privateKeySize = SlhDsaCore.GetPrivateKeySize(level);
+        using var keyPair = privateKey.Length == privateKeySize
             ? core.ImportRawPrivateKey(level, privateKey)
             : privateKey.Length > 0 && privateKey[0] == 0x30
                 ? core.ImportPrivateKeyFromDer(privateKey, level)
@@ -756,8 +759,8 @@ public sealed class SignatureBuilder : IDisposable
         try
         {
             var core = new SlhDsaCore(policy);
-            var algorithm = SlhDsaCore.ToSlhDsaAlgorithm(level);
-            if (publicKey.Length == algorithm.PublicKeySizeInBytes)
+            var publicKeySize = SlhDsaCore.GetPublicKeySize(level);
+            if (publicKey.Length == publicKeySize)
             {
                 return core.VerifyRaw(level, publicKey, data, signature);
             }
@@ -773,6 +776,4 @@ public sealed class SignatureBuilder : IDisposable
         }
         catch (CryptographicException) { return false; }
     }
-#pragma warning restore SYSLIB5006
-#endif
 }

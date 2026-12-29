@@ -14,12 +14,12 @@ using HeroCrypt.Primitives.Pbkdf2;
 using HeroCrypt.Primitives.Rsa;
 using HeroCrypt.Primitives.Scrypt;
 using HeroCrypt.Primitives.Secp256k1;
+using HeroCrypt.Primitives.SlhDsa;
 using HeroCrypt.Primitives.XChaCha20Poly1305;
 using HeroCrypt.Primitives.XEdDsa;
 #if NET10_0_OR_GREATER
 using HeroCrypt.Primitives.MLDsa;
 using HeroCrypt.Primitives.MLKem;
-using HeroCrypt.Primitives.SlhDsa;
 #endif
 #if !NETSTANDARD2_0
 using HeroCrypt.Protocols.HdWallet;
@@ -334,6 +334,8 @@ public static partial class Crypto
     /// <returns>An <see cref="MLDsaBuilder"/> instance.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static MLDsaBuilder MLDsa() => HeroCryptBuilder.MLDsa();
+#pragma warning restore SYSLIB5006
+#endif
 
     /// <summary>
     /// Creates an SLH-DSA (FIPS 205) stateless hash-based post-quantum signature builder.
@@ -341,6 +343,4 @@ public static partial class Crypto
     /// <returns>An <see cref="SlhDsaBuilder"/> instance.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static SlhDsaBuilder SlhDsa() => HeroCryptBuilder.SlhDsa();
-#pragma warning restore SYSLIB5006
-#endif
 }

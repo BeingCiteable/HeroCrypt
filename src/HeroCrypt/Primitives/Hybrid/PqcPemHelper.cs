@@ -43,6 +43,42 @@ internal static class PqcPemHelper
     /// <summary>NIST OID for ML-DSA-87 (FIPS 204).</summary>
     public const string MlDsa87Oid = "2.16.840.1.101.3.4.3.19";
 
+    /// <summary>NIST OID for SLH-DSA-SHA2-128s (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaSha2_128sOid = "2.16.840.1.101.3.4.3.20";
+
+    /// <summary>NIST OID for SLH-DSA-SHA2-128f (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaSha2_128fOid = "2.16.840.1.101.3.4.3.21";
+
+    /// <summary>NIST OID for SLH-DSA-SHA2-192s (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaSha2_192sOid = "2.16.840.1.101.3.4.3.22";
+
+    /// <summary>NIST OID for SLH-DSA-SHA2-192f (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaSha2_192fOid = "2.16.840.1.101.3.4.3.23";
+
+    /// <summary>NIST OID for SLH-DSA-SHA2-256s (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaSha2_256sOid = "2.16.840.1.101.3.4.3.24";
+
+    /// <summary>NIST OID for SLH-DSA-SHA2-256f (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaSha2_256fOid = "2.16.840.1.101.3.4.3.25";
+
+    /// <summary>NIST OID for SLH-DSA-SHAKE-128s (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaShake128sOid = "2.16.840.1.101.3.4.3.26";
+
+    /// <summary>NIST OID for SLH-DSA-SHAKE-128f (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaShake128fOid = "2.16.840.1.101.3.4.3.27";
+
+    /// <summary>NIST OID for SLH-DSA-SHAKE-192s (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaShake192sOid = "2.16.840.1.101.3.4.3.28";
+
+    /// <summary>NIST OID for SLH-DSA-SHAKE-192f (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaShake192fOid = "2.16.840.1.101.3.4.3.29";
+
+    /// <summary>NIST OID for SLH-DSA-SHAKE-256s (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaShake256sOid = "2.16.840.1.101.3.4.3.30";
+
+    /// <summary>NIST OID for SLH-DSA-SHAKE-256f (FIPS 205 / RFC 9909).</summary>
+    public const string SlhDsaShake256fOid = "2.16.840.1.101.3.4.3.31";
+
     /// <summary>
     /// Encodes <paramref name="data"/> as an RFC 7468 PEM block with the specified <paramref name="label"/>.
     /// </summary>
@@ -501,6 +537,123 @@ internal static class PqcPemHelper
             {
                 SecureMemoryOperations.SecureClear(innerBytes);
             }
+        }
+    }
+
+    /// <summary>
+    /// Encodes a raw private key directly into the PKCS#8 <c>OneAsymmetricKey.privateKey</c>
+    /// <c>OCTET STRING</c> with absent algorithm parameters (RFC 9909 SLH-DSA format).
+    /// </summary>
+    public static byte[] EncodeRawPkcs8PrivateKey(string oid, ReadOnlySpan<byte> rawPrivateKey)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            writer.WriteInteger(0);
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier(oid);
+            }
+
+            writer.WriteOctetString(rawPrivateKey);
+        }
+
+        return writer.Encode();
+    }
+
+    /// <summary>
+    /// Attempts to encode a raw private key directly into PKCS#8 PrivateKeyInfo in <paramref name="destination"/>
+    /// (RFC 9909 SLH-DSA format).
+    /// </summary>
+    public static bool TryEncodeRawPkcs8PrivateKey(
+        string oid,
+        ReadOnlySpan<byte> rawPrivateKey,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        var encoded = EncodeRawPkcs8PrivateKey(oid, rawPrivateKey);
+        try
+        {
+            if (destination.Length < encoded.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            encoded.AsSpan().CopyTo(destination);
+            bytesWritten = encoded.Length;
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(encoded);
+        }
+    }
+
+    /// <summary>
+    /// Decodes a DER PKCS#8 PrivateKeyInfo whose <c>privateKey</c> <c>OCTET STRING</c> directly
+    /// holds the raw private key bytes (RFC 9909 SLH-DSA format).
+    /// Callers must securely clear the returned buffer.
+    /// </summary>
+    public static (string Oid, byte[] PrivateKey) DecodeRawPkcs8PrivateKey(ReadOnlySpan<byte> der)
+    {
+        ValidateExactDerSequence(der);
+
+        var derCopy = der.ToArray();
+        try
+        {
+            var reader = new AsnReader(derCopy, AsnEncodingRules.DER);
+            var pki = reader.ReadSequence();
+            if (reader.HasData)
+            {
+                throw new CryptographicException("Invalid PKCS#8 PrivateKeyInfo: trailing data detected.");
+            }
+
+            if (!pki.TryReadInt32(out var version) || (version != 0 && version != 1))
+            {
+                throw new CryptographicException("Invalid PKCS#8 PrivateKeyInfo: unsupported version.");
+            }
+
+            var algId = pki.ReadSequence();
+            var oid = algId.ReadObjectIdentifier();
+            if (algId.HasData)
+            {
+                throw new CryptographicException("Invalid PKCS#8 PrivateKeyInfo: PQC AlgorithmIdentifier must have absent parameters.");
+            }
+
+            var rawPrivateKey = pki.ReadOctetString();
+            try
+            {
+                if (pki.HasData && pki.PeekTag() == new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true))
+                {
+                    _ = pki.ReadEncodedValue();
+                }
+
+                if (pki.HasData && pki.PeekTag() == new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: false))
+                {
+                    _ = pki.ReadEncodedValue();
+                }
+
+                if (pki.HasData)
+                {
+                    throw new CryptographicException("Invalid PKCS#8 PrivateKeyInfo: unexpected trailing fields.");
+                }
+
+                return (oid, rawPrivateKey);
+            }
+            catch
+            {
+                SecureMemoryOperations.SecureClear(rawPrivateKey);
+                throw;
+            }
+        }
+        catch (AsnContentException ex)
+        {
+            throw new CryptographicException("Invalid DER-encoded PKCS#8 PrivateKeyInfo.", ex);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(derCopy);
         }
     }
 

@@ -1,30 +1,51 @@
 #if NET10_0_OR_GREATER
 #pragma warning disable SYSLIB5006 // SLH-DSA APIs may be marked experimental in .NET 10+
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Security;
+#if NET10_0_OR_GREATER
 using SystemSlhDsa = System.Security.Cryptography.SlhDsa;
+#endif
 
 namespace HeroCrypt.Primitives.SlhDsa;
 
 /// <summary>
-/// SLH-DSA (Stateless Hash-Based Digital Signature Algorithm) wrapper for .NET 10+.
-/// Implements NIST FIPS 205 standard (both SHA2 and SHAKE parameter sets) using .NET's native post-quantum cryptography support.
+/// SLH-DSA (Stateless Hash-Based Digital Signature Algorithm) implementation supporting all target frameworks
+/// and operating systems. Implements NIST FIPS 205 (all 12 SHA2 and SHAKE parameter sets) by delegating to
+/// .NET's native <c>SlhDsa</c> when available on .NET 10+ and transparently falling back to HeroCrypt's
+/// pure-managed implementation otherwise.
 /// </summary>
 /// <remarks>
 /// <para>
 /// SLH-DSA (formerly SPHINCS+) provides quantum-resistant digital signatures based solely on
 /// the security of hash functions, requiring no number-theoretic or lattice hardness assumptions.
 /// </para>
-/// <para><b>Standard:</b> NIST FIPS 205 (SHA2 and SHAKE variants)</para>
-/// <para><b>Availability:</b> Requires .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+.</para>
+/// <para><b>Standard:</b> NIST FIPS 205 (all 12 SHA2 and SHAKE variants) and RFC 9909 (SPKI / PKCS#8 DER)</para>
+/// <para><b>Platform Support:</b></para>
+/// <list type="bullet">
+///   <item>
+///     <term>Windows / Linux (.NET 10+ with native CNG / OpenSSL 3.5+)</term>
+///     <description>Delegates to native .NET BCL <c>System.Security.Cryptography.SlhDsa</c> for platform acceleration.</description>
+///   </item>
+///   <item>
+///     <term>macOS, older Windows/Linux, .NET 8/9, .NET Standard 2.0/2.1</term>
+///     <description>Executes HeroCrypt's pure-managed FIPS 205 implementation (<c>ManagedSLHDsa</c>) seamlessly.</description>
+///   </item>
+/// </list>
+/// <para>
+/// <b>Production Readiness &amp; Side-Channel Guidance:</b>
+/// On .NET 10+ with OS support (Windows CNG / OpenSSL 3.5+), operations delegate to native
+/// <c>System.Security.Cryptography.SlhDsa</c>. On <c>netstandard2.0</c>–<c>net9.0</c> and platforms
+/// without native OS SLH-DSA support (such as macOS), operations execute HeroCrypt's pure-managed
+/// <c>ManagedSLHDsa</c> implementation, which is cross-verified byte-for-byte against BouncyCastle 2.7.0
+/// across all 12 FIPS 205 parameter sets. Pure-managed C# execution does not provide hardware-verified
+/// constant-time guarantees against JIT codegen, cache, or microarchitectural timing side channels; for
+/// remotely observable high-assurance signing services, prefer .NET 10+ native SLH-DSA or an HSM/KMS boundary.
+/// </para>
 /// </remarks>
 public sealed class SlhDsaCore
 {
-    private const string UnsupportedPlatformMessage =
-        "SLH-DSA is not supported on this platform. " +
-        "Requires .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+.";
-
     private readonly SecurityPolicyOptions policy;
 
     /// <summary>
@@ -35,6 +56,12 @@ public sealed class SlhDsaCore
     {
         this.policy = policy ?? SecurityPolicy.CurrentPolicy;
     }
+
+#if NET10_0_OR_GREATER
+    internal static bool IsNativeSupported => SystemSlhDsa.IsSupported;
+#else
+    internal static bool IsNativeSupported => false;
+#endif
 
     /// <summary>
     /// SLH-DSA security levels and variants (FIPS 205: SHA2 and SHAKE families).
@@ -78,12 +105,98 @@ public sealed class SlhDsaCore
         SlhDsaShake256f
     }
 
+#if !NET10_0_OR_GREATER
+    /// <summary>
+    /// Represents a disposable SLH-DSA public key for signature verification on target frameworks prior to .NET 10.
+    /// </summary>
+    public sealed class SlhDsaPublicKey : IDisposable
+    {
+        private ManagedSLHDsa.KeyState? state;
+        private bool disposed;
+
+        /// <summary>
+        /// Gets the security level of this public key.
+        /// </summary>
+        public SecurityLevel Level { get; }
+
+        /// <summary>
+        /// Gets the signature size in bytes for this parameter set.
+        /// </summary>
+        public int SignatureSizeInBytes { get; }
+
+        /// <summary>
+        /// Gets the raw public key size in bytes for this parameter set.
+        /// </summary>
+        public int PublicKeySizeInBytes { get; }
+
+        internal SlhDsaPublicKey(ManagedSLHDsa.KeyState state)
+        {
+            this.state = state;
+            Level = state.Params.Level;
+            SignatureSizeInBytes = state.Params.SignatureSize;
+            PublicKeySizeInBytes = state.Params.PublicKeySize;
+        }
+
+        /// <summary>
+        /// Verifies a signature over <paramref name="data"/> with optional domain separation <paramref name="context"/>.
+        /// </summary>
+        /// <param name="data">The message bytes that were signed.</param>
+        /// <param name="signature">The signature bytes to verify.</param>
+        /// <param name="context">Optional FIPS 205 domain separation context (max 255 bytes).</param>
+        /// <returns><see langword="true"/> if the signature is valid; otherwise <see langword="false"/>.</returns>
+        public bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context = default)
+        {
+            return GetStateOrThrow().VerifyData(data, signature, context);
+        }
+
+        /// <summary>
+        /// Exports the raw FIPS 205 public key bytes.
+        /// </summary>
+        /// <returns>The raw public key bytes.</returns>
+        public byte[] ExportSlhDsaPublicKey() => GetStateOrThrow().ExportPublicKey();
+
+        /// <summary>
+        /// Exports the public key in DER-encoded SubjectPublicKeyInfo format.
+        /// </summary>
+        /// <returns>The SubjectPublicKeyInfo DER bytes.</returns>
+        public byte[] ExportSubjectPublicKeyInfo() => GetStateOrThrow().ExportSubjectPublicKeyInfo();
+
+        /// <summary>
+        /// Exports the public key in SubjectPublicKeyInfo PEM format.
+        /// </summary>
+        /// <returns>The PEM-encoded public key.</returns>
+        public string ExportSubjectPublicKeyInfoPem() => GetStateOrThrow().ExportSubjectPublicKeyInfoPem();
+
+        /// <summary>
+        /// Disposes the key instance.
+        /// </summary>
+        public void Dispose()
+        {
+            if (!disposed)
+            {
+                state?.Dispose();
+                state = null;
+                disposed = true;
+            }
+        }
+
+        private ManagedSLHDsa.KeyState GetStateOrThrow()
+        {
+            PqcPemHelper.ThrowIfDisposed(disposed, this);
+            return state ?? throw new InvalidOperationException("Key is not available.");
+        }
+    }
+#endif
+
     /// <summary>
     /// Represents an SLH-DSA key pair for signing and verification.
     /// </summary>
     public sealed class SlhDsaKeyPair : IDisposable
     {
-        private SystemSlhDsa? key;
+#if NET10_0_OR_GREATER
+        private SystemSlhDsa? nativeKey;
+#endif
+        private ManagedSLHDsa.KeyState? managedKey;
         private bool disposed;
 
         /// <summary>
@@ -123,13 +236,14 @@ public sealed class SlhDsaCore
         /// </summary>
         public int PrivateKeySizeInBytes { get; }
 
+#if NET10_0_OR_GREATER
         internal SlhDsaKeyPair(SystemSlhDsa key, SecurityLevel level)
         {
             ArgumentNullException.ThrowIfNull(key);
 
             try
             {
-                this.key = key;
+                nativeKey = key;
                 Level = level;
                 SignatureSizeInBytes = key.Algorithm.SignatureSizeInBytes;
                 PublicKeySizeInBytes = key.Algorithm.PublicKeySizeInBytes;
@@ -138,7 +252,27 @@ public sealed class SlhDsaCore
             }
             catch
             {
-                this.key = null;
+                nativeKey = null;
+                key.Dispose();
+                throw;
+            }
+        }
+#endif
+
+        internal SlhDsaKeyPair(ManagedSLHDsa.KeyState key)
+        {
+            try
+            {
+                managedKey = key;
+                Level = key.Params.Level;
+                SignatureSizeInBytes = key.Params.SignatureSize;
+                PublicKeySizeInBytes = key.Params.PublicKeySize;
+                PrivateKeySizeInBytes = key.Params.PrivateKeySize;
+                PublicKeyPem = key.ExportSubjectPublicKeyInfoPem();
+            }
+            catch
+            {
+                managedKey = null;
                 key.Dispose();
                 throw;
             }
@@ -151,8 +285,14 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public string ExportSecretKeyPem()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportPkcs8PrivateKeyPem();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportPkcs8PrivateKeyPem();
+            }
+#endif
+            return managedKey!.ExportPkcs8PrivateKeyPem();
         }
 
         /// <summary>
@@ -162,8 +302,14 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportSubjectPublicKeyInfo()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportSubjectPublicKeyInfo();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportSubjectPublicKeyInfo();
+            }
+#endif
+            return managedKey!.ExportSubjectPublicKeyInfo();
         }
 
         /// <summary>
@@ -175,8 +321,14 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public bool TryExportSubjectPublicKeyInfo(Span<byte> destination, out int bytesWritten)
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.TryExportSubjectPublicKeyInfo(destination, out bytesWritten);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.TryExportSubjectPublicKeyInfo(destination, out bytesWritten);
+            }
+#endif
+            return managedKey!.TryExportSubjectPublicKeyInfo(destination, out bytesWritten);
         }
 
         /// <summary>
@@ -186,8 +338,14 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPkcs8PrivateKey()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportPkcs8PrivateKey();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportPkcs8PrivateKey();
+            }
+#endif
+            return managedKey!.ExportPkcs8PrivateKey();
         }
 
         /// <summary>
@@ -199,8 +357,14 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public bool TryExportPkcs8PrivateKey(Span<byte> destination, out int bytesWritten)
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.TryExportPkcs8PrivateKey(destination, out bytesWritten);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.TryExportPkcs8PrivateKey(destination, out bytesWritten);
+            }
+#endif
+            return managedKey!.TryExportPkcs8PrivateKey(destination, out bytesWritten);
         }
 
         /// <summary>
@@ -210,8 +374,14 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPublicKey()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportSlhDsaPublicKey();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportSlhDsaPublicKey();
+            }
+#endif
+            return managedKey!.ExportPublicKey();
         }
 
         /// <summary>
@@ -221,8 +391,15 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public void ExportPublicKey(Span<byte> destination)
         {
-            var activeKey = GetKeyOrThrow();
-            activeKey.ExportSlhDsaPublicKey(destination);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.ExportSlhDsaPublicKey(destination);
+                return;
+            }
+#endif
+            managedKey!.ExportPublicKey(destination);
         }
 
         /// <summary>
@@ -232,8 +409,14 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public byte[] ExportPrivateKey()
         {
-            var activeKey = GetKeyOrThrow();
-            return activeKey.ExportSlhDsaPrivateKey();
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                return nativeKey.ExportSlhDsaPrivateKey();
+            }
+#endif
+            return managedKey!.ExportPrivateKey();
         }
 
         /// <summary>
@@ -243,8 +426,15 @@ public sealed class SlhDsaCore
         /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
         public void ExportPrivateKey(Span<byte> destination)
         {
-            var activeKey = GetKeyOrThrow();
-            activeKey.ExportSlhDsaPrivateKey(destination);
+            ThrowIfDisposed();
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.ExportSlhDsaPrivateKey(destination);
+                return;
+            }
+#endif
+            managedKey!.ExportPrivateKey(destination);
         }
 
         /// <summary>
@@ -259,7 +449,7 @@ public sealed class SlhDsaCore
         /// <exception cref="CryptographicException">Thrown if signing fails.</exception>
         public byte[] Sign(byte[] data, byte[]? context = null)
         {
-            ArgumentNullException.ThrowIfNull(data);
+            PqcPemHelper.ThrowIfNull(data);
             return Sign(data.AsSpan(), context is null ? ReadOnlySpan<byte>.Empty : context.AsSpan());
         }
 
@@ -273,11 +463,11 @@ public sealed class SlhDsaCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes.</exception>
         public byte[] Sign(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
         {
-            var activeKey = GetKeyOrThrow();
+            ThrowIfDisposed();
             ValidateContext(context);
 
-            var signature = new byte[activeKey.Algorithm.SignatureSizeInBytes];
-            activeKey.SignData(data, signature, context);
+            var signature = new byte[SignatureSizeInBytes];
+            Sign(data, signature, context);
             return signature;
         }
 
@@ -291,9 +481,16 @@ public sealed class SlhDsaCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes or <paramref name="destination"/> has an invalid length.</exception>
         public void Sign(ReadOnlySpan<byte> data, Span<byte> destination, ReadOnlySpan<byte> context = default)
         {
-            var activeKey = GetKeyOrThrow();
+            ThrowIfDisposed();
             ValidateContext(context);
-            activeKey.SignData(data, destination, context);
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.SignData(data, destination, context);
+                return;
+            }
+#endif
+            managedKey!.SignData(data, destination, context);
         }
 
         /// <summary>
@@ -308,49 +505,54 @@ public sealed class SlhDsaCore
         /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes.</exception>
         public bool TrySign(ReadOnlySpan<byte> data, Span<byte> destination, out int bytesWritten, ReadOnlySpan<byte> context = default)
         {
-            var activeKey = GetKeyOrThrow();
+            ThrowIfDisposed();
             ValidateContext(context);
 
-            var required = activeKey.Algorithm.SignatureSizeInBytes;
+            var required = SignatureSizeInBytes;
             if (destination.Length < required)
             {
                 bytesWritten = 0;
                 return false;
             }
 
-            activeKey.SignData(data, destination[..required], context);
+            Sign(data, destination[..required], context);
             bytesWritten = required;
             return true;
         }
 
         /// <summary>
-        /// Securely disposes of the underlying native key material.
+        /// Securely disposes of the underlying key material.
         /// </summary>
         public void Dispose()
         {
             if (!disposed)
             {
-                key?.Dispose();
-                key = null;
+#if NET10_0_OR_GREATER
+                nativeKey?.Dispose();
+                nativeKey = null;
+#endif
+                managedKey?.Dispose();
+                managedKey = null;
                 disposed = true;
             }
         }
 
-        private SystemSlhDsa GetKeyOrThrow()
+        private void ThrowIfDisposed()
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            return key ?? throw new InvalidOperationException("Key is not available.");
+            PqcPemHelper.ThrowIfDisposed(disposed, this);
         }
     }
 
     /// <summary>
     /// Checks if SLH-DSA is supported on the current platform.
+    /// Always returns <see langword="true"/> because HeroCrypt provides a portable pure-managed FIPS 205
+    /// fallback whenever native OS PQC support is unavailable.
     /// </summary>
-    /// <returns><see langword="true"/> if SLH-DSA is available; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/>.</returns>
     public bool IsSupported()
     {
         _ = policy;
-        return SystemSlhDsa.IsSupported;
+        return true;
     }
 
     /// <summary>
@@ -358,16 +560,22 @@ public sealed class SlhDsaCore
     /// </summary>
     /// <param name="level">The desired security level (SHA2 or SHAKE variant).</param>
     /// <returns>A new SLH-DSA key pair.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown if SLH-DSA is not supported on this platform.</exception>
     /// <exception cref="CryptographicException">Thrown if key generation fails.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown if the security level is unknown.</exception>
     public SlhDsaKeyPair GenerateKeyPair(SecurityLevel level = SecurityLevel.SlhDsa128s)
     {
-        EnsureSupportedAndAllowed();
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
 
-        var algorithm = ToSlhDsaAlgorithm(level);
-        var key = SystemSlhDsa.GenerateKey(algorithm);
-        return new SlhDsaKeyPair(key, level);
+#if NET10_0_OR_GREATER
+        if (SystemSlhDsa.IsSupported)
+        {
+            var algorithm = ToSlhDsaAlgorithm(level);
+            var key = SystemSlhDsa.GenerateKey(algorithm);
+            return new SlhDsaKeyPair(key, level);
+        }
+#endif
+        return new SlhDsaKeyPair(ManagedSLHDsa.GenerateKey(level));
     }
 
     /// <summary>
@@ -380,8 +588,8 @@ public sealed class SlhDsaCore
     /// <returns><see langword="true"/> if the signature is valid; otherwise <see langword="false"/>.</returns>
     public bool Verify(string publicKeyPem, byte[] data, byte[] signature, byte[]? context = null)
     {
-        ArgumentNullException.ThrowIfNull(data);
-        ArgumentNullException.ThrowIfNull(signature);
+        PqcPemHelper.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(signature);
 
         return Verify(
             publicKeyPem,
@@ -401,8 +609,8 @@ public sealed class SlhDsaCore
     /// <returns><see langword="true"/> if the signature is valid; otherwise <see langword="false"/>.</returns>
     public bool Verify(string publicKeyPem, byte[] data, byte[] signature, SecurityLevel expectedLevel, byte[]? context = null)
     {
-        ArgumentNullException.ThrowIfNull(data);
-        ArgumentNullException.ThrowIfNull(signature);
+        PqcPemHelper.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(signature);
 
         return Verify(
             publicKeyPem,
@@ -469,6 +677,7 @@ public sealed class SlhDsaCore
         return key.VerifyData(data, signature, context);
     }
 
+#if NET10_0_OR_GREATER
     /// <summary>
     /// Imports a public key from a strict <c>PUBLIC KEY</c> PEM block.
     /// </summary>
@@ -488,7 +697,7 @@ public sealed class SlhDsaCore
     /// <returns>A disposable SLH-DSA instance for verification.</returns>
     public SystemSlhDsa ImportPublicKey(string publicKeyPem, SecurityLevel expectedLevel)
     {
-        _ = ToSlhDsaAlgorithm(expectedLevel);
+        ValidateSecurityLevel(expectedLevel);
         var der = PqcPemHelper.DecodePem(publicKeyPem, PqcPemHelper.PublicKeyLabel, nameof(publicKeyPem));
         return ImportPublicKeyFromDer(der, expectedLevel);
     }
@@ -503,25 +712,44 @@ public sealed class SlhDsaCore
     {
         if (expectedLevel.HasValue)
         {
-            _ = ToSlhDsaAlgorithm(expectedLevel.Value);
+            ValidateSecurityLevel(expectedLevel.Value);
         }
 
-        EnsureSupportedAndAllowed();
+        EnsureAllowed();
         PqcPemHelper.ValidateExactDerSequence(subjectPublicKeyInfo);
 
-        var key = SystemSlhDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
+        if (SystemSlhDsa.IsSupported)
+        {
+            var key = SystemSlhDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
+            try
+            {
+                if (expectedLevel.HasValue)
+                {
+                    ValidateLevel(key, expectedLevel.Value);
+                }
+
+                return key;
+            }
+            catch
+            {
+                key.Dispose();
+                throw;
+            }
+        }
+
+        var state = ManagedSLHDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
         try
         {
-            if (expectedLevel.HasValue)
+            if (expectedLevel.HasValue && state.Params.Level != expectedLevel.Value)
             {
-                ValidateLevel(key, expectedLevel.Value);
+                throw new CryptographicException("SLH-DSA key parameter set does not match the selected security level.");
             }
 
-            return key;
+            return new ManagedSystemSlhDsa(state);
         }
         catch
         {
-            key.Dispose();
+            state.Dispose();
             throw;
         }
     }
@@ -534,10 +762,87 @@ public sealed class SlhDsaCore
     /// <returns>A disposable SLH-DSA instance for verification.</returns>
     public SystemSlhDsa ImportRawPublicKey(SecurityLevel level, ReadOnlySpan<byte> publicKey)
     {
-        var algorithm = ToSlhDsaAlgorithm(level);
-        EnsureSupportedAndAllowed();
-        return SystemSlhDsa.ImportSlhDsaPublicKey(algorithm, publicKey);
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
+
+        if (SystemSlhDsa.IsSupported)
+        {
+            return SystemSlhDsa.ImportSlhDsaPublicKey(ToSlhDsaAlgorithm(level), publicKey);
+        }
+
+        return new ManagedSystemSlhDsa(ManagedSLHDsa.ImportRawPublicKey(level, publicKey));
     }
+#else
+    /// <summary>
+    /// Imports a public key from a strict <c>PUBLIC KEY</c> PEM block.
+    /// </summary>
+    /// <param name="publicKeyPem">The SubjectPublicKeyInfo public key in PEM format.</param>
+    /// <returns>A disposable <see cref="SlhDsaPublicKey"/> instance for verification.</returns>
+    public SlhDsaPublicKey ImportPublicKey(string publicKeyPem)
+    {
+        var der = PqcPemHelper.DecodePem(publicKeyPem, PqcPemHelper.PublicKeyLabel, nameof(publicKeyPem));
+        return ImportPublicKeyFromDer(der);
+    }
+
+    /// <summary>
+    /// Imports a public key from a strict <c>PUBLIC KEY</c> PEM block and enforces <paramref name="expectedLevel"/>.
+    /// </summary>
+    /// <param name="publicKeyPem">The SubjectPublicKeyInfo public key in PEM format.</param>
+    /// <param name="expectedLevel">The required SLH-DSA parameter set.</param>
+    /// <returns>A disposable <see cref="SlhDsaPublicKey"/> instance for verification.</returns>
+    public SlhDsaPublicKey ImportPublicKey(string publicKeyPem, SecurityLevel expectedLevel)
+    {
+        ValidateSecurityLevel(expectedLevel);
+        var der = PqcPemHelper.DecodePem(publicKeyPem, PqcPemHelper.PublicKeyLabel, nameof(publicKeyPem));
+        return ImportPublicKeyFromDer(der, expectedLevel);
+    }
+
+    /// <summary>
+    /// Imports a public key from DER-encoded SubjectPublicKeyInfo bytes.
+    /// </summary>
+    /// <param name="subjectPublicKeyInfo">The SubjectPublicKeyInfo DER bytes.</param>
+    /// <param name="expectedLevel">Optional required SLH-DSA parameter set.</param>
+    /// <returns>A disposable <see cref="SlhDsaPublicKey"/> instance for verification.</returns>
+    public SlhDsaPublicKey ImportPublicKeyFromDer(ReadOnlySpan<byte> subjectPublicKeyInfo, SecurityLevel? expectedLevel = null)
+    {
+        if (expectedLevel.HasValue)
+        {
+            ValidateSecurityLevel(expectedLevel.Value);
+        }
+
+        EnsureAllowed();
+        PqcPemHelper.ValidateExactDerSequence(subjectPublicKeyInfo);
+
+        var state = ManagedSLHDsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo);
+        try
+        {
+            if (expectedLevel.HasValue && state.Params.Level != expectedLevel.Value)
+            {
+                throw new CryptographicException("SLH-DSA key parameter set does not match the selected security level.");
+            }
+
+            return new SlhDsaPublicKey(state);
+        }
+        catch
+        {
+            state.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Imports a raw FIPS 205 SLH-DSA public key.
+    /// </summary>
+    /// <param name="level">The SLH-DSA security level.</param>
+    /// <param name="publicKey">The raw public key bytes.</param>
+    /// <returns>A disposable <see cref="SlhDsaPublicKey"/> instance for verification.</returns>
+    public SlhDsaPublicKey ImportRawPublicKey(SecurityLevel level, ReadOnlySpan<byte> publicKey)
+    {
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
+        return new SlhDsaPublicKey(ManagedSLHDsa.ImportRawPublicKey(level, publicKey));
+    }
+#endif
 
     /// <summary>
     /// Imports a private key from a strict <c>PRIVATE KEY</c> PKCS#8 PEM block.
@@ -549,7 +854,7 @@ public sealed class SlhDsaCore
     {
         if (expectedLevel.HasValue)
         {
-            _ = ToSlhDsaAlgorithm(expectedLevel.Value);
+            ValidateSecurityLevel(expectedLevel.Value);
         }
 
         var der = PqcPemHelper.DecodePem(privateKeyPem, PqcPemHelper.PrivateKeyLabel, nameof(privateKeyPem));
@@ -573,26 +878,46 @@ public sealed class SlhDsaCore
     {
         if (expectedLevel.HasValue)
         {
-            _ = ToSlhDsaAlgorithm(expectedLevel.Value);
+            ValidateSecurityLevel(expectedLevel.Value);
         }
 
-        EnsureSupportedAndAllowed();
+        EnsureAllowed();
         PqcPemHelper.ValidateExactDerSequence(pkcs8PrivateKey);
 
-        var key = SystemSlhDsa.ImportPkcs8PrivateKey(pkcs8PrivateKey);
+#if NET10_0_OR_GREATER
+        if (SystemSlhDsa.IsSupported)
+        {
+            var key = SystemSlhDsa.ImportPkcs8PrivateKey(pkcs8PrivateKey);
+            try
+            {
+                var actualLevel = ToSecurityLevel(key.Algorithm);
+                if (expectedLevel.HasValue)
+                {
+                    ValidateLevel(key, expectedLevel.Value);
+                }
+
+                return new SlhDsaKeyPair(key, actualLevel);
+            }
+            catch
+            {
+                key.Dispose();
+                throw;
+            }
+        }
+#endif
+        var state = ManagedSLHDsa.ImportPkcs8PrivateKey(pkcs8PrivateKey);
         try
         {
-            var actualLevel = ToSecurityLevel(key.Algorithm);
-            if (expectedLevel.HasValue)
+            if (expectedLevel.HasValue && state.Params.Level != expectedLevel.Value)
             {
-                ValidateLevel(key, expectedLevel.Value);
+                throw new CryptographicException("SLH-DSA key parameter set does not match the selected security level.");
             }
 
-            return new SlhDsaKeyPair(key, actualLevel);
+            return new SlhDsaKeyPair(state);
         }
         catch
         {
-            key.Dispose();
+            state.Dispose();
             throw;
         }
     }
@@ -605,19 +930,17 @@ public sealed class SlhDsaCore
     /// <returns>A disposable <see cref="SlhDsaKeyPair"/>.</returns>
     public SlhDsaKeyPair ImportRawPrivateKey(SecurityLevel level, ReadOnlySpan<byte> privateKey)
     {
-        var algorithm = ToSlhDsaAlgorithm(level);
-        EnsureSupportedAndAllowed();
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
 
-        var key = SystemSlhDsa.ImportSlhDsaPrivateKey(algorithm, privateKey);
-        return new SlhDsaKeyPair(key, level);
-    }
-
-    internal static void ValidateLevel(SystemSlhDsa key, SecurityLevel level)
-    {
-        if (key.Algorithm != ToSlhDsaAlgorithm(level))
+#if NET10_0_OR_GREATER
+        if (SystemSlhDsa.IsSupported)
         {
-            throw new CryptographicException("SLH-DSA key parameter set does not match the selected security level.");
+            var key = SystemSlhDsa.ImportSlhDsaPrivateKey(ToSlhDsaAlgorithm(level), privateKey);
+            return new SlhDsaKeyPair(key, level);
         }
+#endif
+        return new SlhDsaKeyPair(ManagedSLHDsa.ImportRawPrivateKey(level, privateKey));
     }
 
     /// <summary>
@@ -683,6 +1006,19 @@ public sealed class SlhDsaCore
         };
     }
 
+    internal static int GetPublicKeySize(SecurityLevel level) => ManagedSLHDsa.Parameters.FromLevel(level).PublicKeySize;
+
+    internal static int GetPrivateKeySize(SecurityLevel level) => ManagedSLHDsa.Parameters.FromLevel(level).PrivateKeySize;
+
+#if NET10_0_OR_GREATER
+    internal static void ValidateLevel(SystemSlhDsa key, SecurityLevel level)
+    {
+        if (key.Algorithm != ToSlhDsaAlgorithm(level))
+        {
+            throw new CryptographicException("SLH-DSA key parameter set does not match the selected security level.");
+        }
+    }
+
     internal static SlhDsaAlgorithm ToSlhDsaAlgorithm(SecurityLevel level)
     {
         return level switch
@@ -721,14 +1057,61 @@ public sealed class SlhDsaCore
         throw new NotSupportedException($"Unsupported SLH-DSA algorithm: {algorithm.Name}");
     }
 
-    private void EnsureSupportedAndAllowed()
+    private sealed class ManagedSystemSlhDsa : SystemSlhDsa
+    {
+        private ManagedSLHDsa.KeyState? state;
+
+        internal ManagedSystemSlhDsa(ManagedSLHDsa.KeyState state)
+            : base(ToSlhDsaAlgorithm(state.Params.Level))
+        {
+            this.state = state;
+        }
+
+        protected override void ExportSlhDsaPrivateKeyCore(Span<byte> destination) =>
+            GetState().ExportPrivateKey(destination);
+
+        protected override void ExportSlhDsaPublicKeyCore(Span<byte> destination) =>
+            GetState().ExportPublicKey(destination);
+
+        protected override void SignDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, Span<byte> destination) =>
+            GetState().SignData(data, destination, context);
+
+        protected override void SignPreHashCore(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> context, string hashAlgorithmOid, Span<byte> destination) =>
+            throw new NotSupportedException("HashSLH-DSA pre-hash signing is not supported by the managed fallback.");
+
+        protected override bool TryExportPkcs8PrivateKeyCore(Span<byte> destination, out int bytesWritten) =>
+            GetState().TryExportPkcs8PrivateKey(destination, out bytesWritten);
+
+        protected override bool VerifyDataCore(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context, ReadOnlySpan<byte> signature) =>
+            GetState().VerifyData(data, signature, context);
+
+        protected override bool VerifyPreHashCore(ReadOnlySpan<byte> hash, ReadOnlySpan<byte> context, string hashAlgorithmOid, ReadOnlySpan<byte> signature) =>
+            throw new NotSupportedException("HashSLH-DSA pre-hash verification is not supported by the managed fallback.");
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                state?.Dispose();
+                state = null;
+            }
+
+            base.Dispose(disposing);
+        }
+
+        private ManagedSLHDsa.KeyState GetState() =>
+            state ?? throw new ObjectDisposedException(nameof(ManagedSystemSlhDsa));
+    }
+#endif
+
+    private static void ValidateSecurityLevel(SecurityLevel level)
+    {
+        _ = ManagedSLHDsa.Parameters.FromLevel(level);
+    }
+
+    private void EnsureAllowed()
     {
         policy.ValidateSignature("SLH-DSA");
-
-        if (!SystemSlhDsa.IsSupported)
-        {
-            throw new PlatformNotSupportedException(UnsupportedPlatformMessage);
-        }
     }
 
     private static void ValidateContext(ReadOnlySpan<byte> context)
@@ -739,5 +1122,6 @@ public sealed class SlhDsaCore
         }
     }
 }
+#if NET10_0_OR_GREATER
 #pragma warning restore SYSLIB5006
 #endif
