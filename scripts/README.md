@@ -21,6 +21,9 @@ Systematic XML documentation checker that verifies all public APIs have document
 # Run from project root
 node scripts/check_xml_docs.ts
 
+# Validate /// XML comment syntax (zero-dep xml_util.ts, replaces xmlstarlet)
+node scripts/check_xml_docs.ts --validate-xml
+
 # Quick type-level check from project root
 node scripts/quick_doc_check.ts
 
@@ -99,16 +102,19 @@ on: [push, pull_request]
 
 jobs:
   check-docs:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '24.24.0'
 
       - name: Check XML Documentation
         run: node scripts/check_xml_docs.ts
+
+      - name: Validate XML Documentation Syntax
+        run: node scripts/check_xml_docs.ts --validate-xml
 ```
 
 #### GitLab CI Example
@@ -242,7 +248,9 @@ Apache License 2.0 - Same as HeroCrypt project
 - `ci_helpers.ts`: CI helpers for coverage verification and consumer evidence
 - `zip_util.ts` / `xml_util.ts`: zero-dependency Node.js stdlib ZIP and XML parsers
 - `test_release_validation.ts`: Node 24 built-in `node:test` regressions for
-  validators, smoke-project configuration and workflow contracts
+  validators, smoke-project configuration, workflow contracts, and
+  `PinningPolicyTests` (SHA-pinned actions, exact runner images and toolchains,
+  central transitive NuGet pinning, lock files, and `global.json`)
 
 Run `node --test scripts/test_release_validation.ts`.
 An explicit Native AOT baseline can use the same package checks and public API

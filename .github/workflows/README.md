@@ -16,15 +16,21 @@ SHA, validates metadata and bundled documents, compares a repeated build's paylo
 and runs an isolated consumer against that package. These jobs do not publish.
 
 SDKs are pinned in `global.json` and `Directory.Build.props`; restores use committed
-lock files. Update SDKs and lock files together through a reviewed change. A failed
-restore or audit is a failed gate, not a reason to disable verification.
+lock files. External GitHub Actions are pinned to 40-char commit SHAs, runner
+images are pinned (`ubuntu-26.04`, `windows-2025`, `macos-26`), and workflow tool
+versions are pinned exactly (Node `24.24.0`, `.NET 6.0.428` for MSDO). Update
+pins and lock files together through a reviewed change. `PinningPolicyTests` in
+`scripts/test_release_validation.ts` enforces these constraints automatically. A
+failed restore or audit is a failed gate, not a reason to disable verification.
 
 ## Security and documentation
 
 `scan-security.yml` runs dependency audits and Microsoft Security DevOps, alongside
 GitHub-managed code scanning. `documentation-check.yml` checks public API XML
-documentation. These automated checks do not constitute an independent security
-audit. Review the exact commit's findings before release.
+documentation and validates `///` XML comment syntax using
+`node scripts/check_xml_docs.ts --validate-xml` (zero-dependency `xml_util.ts`,
+replacing the unpinned `xmlstarlet` package install). These automated checks do not constitute
+an independent security audit. Review the exact commit's findings before release.
 
 ## Create Release
 

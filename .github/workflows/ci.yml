@@ -25,13 +25,13 @@ env:
 jobs:
   setup:
     name: Extract Build Configuration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       versions: ${{ steps.config.outputs.versions }}
       frameworks: ${{ steps.config.outputs.frameworks }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Extract configuration
         id: config
@@ -48,12 +48,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-26.04, windows-2025]
         framework: ${{ fromJSON(needs.setup.outputs.frameworks) }}
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0  # Full history for Source Link
 
@@ -72,15 +72,15 @@ jobs:
       run: dotnet test --project tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj --configuration Release --no-build --framework ${{ matrix.framework }} --no-restore --results-directory ./TestResults -- --report-xunit-trx --report-xunit-trx-filename test-results.trx --coverlet --coverlet-output-format cobertura
 
     - name: Publish test results
-      uses: EnricoMi/publish-unit-test-result-action@v2
-      if: always() && matrix.os == 'ubuntu-latest' && matrix.framework == 'net10.0'
+      uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
+      if: always() && matrix.os == 'ubuntu-26.04' && matrix.framework == 'net10.0'
       with:
         files: 'TestResults/*.trx'
         check_name: 'Test Results (${{ matrix.os }} - ${{ matrix.framework }})'
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: test-results-${{ matrix.os }}-${{ matrix.framework }}
         path: |
@@ -89,9 +89,9 @@ jobs:
         retention-days: 30
 
   build-and-test-macos:
-    name: Build and Test (macos-latest)
+    name: Build and Test (macos-26)
     needs: setup
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: read
@@ -100,7 +100,7 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0  # Full history for Source Link
 
@@ -138,9 +138,9 @@ jobs:
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: test-results-macos-latest
+        name: test-results-macos-26
         path: |
           TestResults/**/*.trx
           TestResults/**/coverage.cobertura*.xml
@@ -149,24 +149,24 @@ jobs:
   verify-coverage:
     name: Verify coverage report
     needs: build-and-test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
 
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: '24'
+        node-version: '24.24.0'
 
     - name: Download Linux coverage
-      run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name test-results-ubuntu-latest-net10.0 --dir TestResults
+      run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name test-results-ubuntu-26.04-net10.0 --dir TestResults
       env:
         GH_TOKEN: ${{ github.token }}
 
@@ -177,11 +177,11 @@ jobs:
   code-quality:
     name: Code Quality
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
 
@@ -209,12 +209,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-26.04, windows-2025]
     env:
       RELEASE_VERSION: 1.2.0-ci
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
         persist-credentials: false
@@ -225,9 +225,9 @@ jobs:
         dotnet-version: ${{ needs.setup.outputs.versions }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: '24'
+        node-version: '24.24.0'
 
     - name: Test package validation gates
       run: node --test scripts/test_release_validation.ts
@@ -259,7 +259,7 @@ jobs:
       run: node scripts/release_smoke.ts "$RUNNER_TEMP/first" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA"
 
     - name: Upload validated package artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: validated-release-packages-${{ matrix.os }}
         path: ${{ runner.temp }}/first/*
@@ -269,7 +269,7 @@ jobs:
   net11-consumer:
     name: .NET 11 GA consumer (linux-x64 JIT and NativeAOT)
     needs: package-validation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       RC_SDK: 11.0.100
@@ -279,22 +279,22 @@ jobs:
       PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
     - name: Checkout exact package source
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Download this run's stable-built Linux package
-      uses: actions/download-artifact@v8
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        name: validated-release-packages-ubuntu-latest
+        name: validated-release-packages-ubuntu-26.04
         path: ${{ runner.temp }}/net11-packages
     - name: Setup exact .NET 11 GA SDK
-      uses: actions/setup-dotnet@v6
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: ${{ env.RC_SDK }}
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: '24'
+        node-version: '24.24.0'
     - name: Verify exact source and package identity
       shell: bash
       run: |
@@ -314,7 +314,7 @@ jobs:
         git diff --exit-code
     - name: Retain .NET 11 GA consumer evidence
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: net11-consumer-evidence-linux-x64
         path: ${{ runner.temp }}/net11-evidence/
@@ -324,7 +324,7 @@ jobs:
   net11-windows-consumer:
     name: .NET 11 GA consumer (win-x64 managed JIT)
     needs: package-validation
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     env:
       RC_SDK: 11.0.100
@@ -334,22 +334,22 @@ jobs:
       PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
     - name: Checkout exact package source
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Download this run's stable-built Windows package
-      uses: actions/download-artifact@v8
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        name: validated-release-packages-windows-latest
+        name: validated-release-packages-windows-2025
         path: ${{ runner.temp }}/windows-net11-packages
     - name: Setup exact .NET 11 GA SDK
-      uses: actions/setup-dotnet@v6
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: ${{ env.RC_SDK }}
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: '24'
+        node-version: '24.24.0'
     - name: Verify exact source and package identity
       shell: bash
       run: |
@@ -364,7 +364,7 @@ jobs:
         git diff --exit-code
     - name: Retain Windows .NET 11 GA consumer evidence
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: net11-consumer-evidence-win-x64
         path: ${{ runner.temp }}/windows-net11-evidence/
@@ -374,14 +374,14 @@ jobs:
   net11-full-suite:
     name: .NET 11 GA full suite (linux-x64 runtime)
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
       RC_SDK: 11.0.100
       RC_RUNTIME: 11.0.0
     steps:
     - name: Checkout exact test source
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Setup stable build SDKs
@@ -394,13 +394,13 @@ jobs:
         dotnet restore tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj --locked-mode -p:NuGetAudit=true -p:NuGetAuditMode=all -p:TreatWarningsAsErrors=true
         dotnet build tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj --configuration Release --no-restore --framework net10.0
     - name: Setup exact .NET 11 GA SDK
-      uses: actions/setup-dotnet@v6
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: ${{ env.RC_SDK }}
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: '24'
+        node-version: '24.24.0'
     - name: Execute complete suite on exact .NET 11 GA runtime
       shell: bash
       run: |
@@ -408,7 +408,7 @@ jobs:
         git diff --exit-code
     - name: Retain full .NET 11 GA suite evidence
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: net11-full-suite-linux-x64
         path: ${{ runner.temp }}/net11-full-suite/
@@ -418,14 +418,14 @@ jobs:
   net11-compiler:
     name: .NET 11 GA compiler (linux-x64 original TFMs)
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
       RC_SDK: 11.0.100
       RC_RUNTIME: 11.0.0
     steps:
     - name: Checkout exact compiler source
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Setup existing target SDKs
@@ -433,13 +433,13 @@ jobs:
       with:
         dotnet-version: ${{ needs.setup.outputs.versions }}
     - name: Setup exact .NET 11 GA SDK
-      uses: actions/setup-dotnet@v6
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: ${{ env.RC_SDK }}
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: '24'
+        node-version: '24.24.0'
     - name: Compile original TFMs and execute complete suite
       shell: bash
       run: |
@@ -447,7 +447,7 @@ jobs:
         git diff --exit-code
     - name: Retain .NET 11 GA compiler evidence
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: net11-compiler-linux-x64
         path: ${{ runner.temp }}/net11-compiler/
@@ -456,7 +456,7 @@ jobs:
 
   dependency-review:
     name: Dependency Review
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       pull-requests: write
@@ -464,12 +464,12 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0  # Need full history for comparing commits on push events
 
     - name: Dependency Review
-      uses: actions/dependency-review-action@v5
+      uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
       with:
         fail-on-severity: high
         allow-licenses: MIT, Apache-2.0
@@ -482,10 +482,10 @@ jobs:
   netstandard-clear-consumer:
     name: netstandard2.0 memory-clear consumer (.NET 10 host)
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout exact source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -512,7 +512,7 @@ jobs:
 
       - name: Retain raw assembly identity and per-call GC evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netstandard-clear-consumer-evidence
           path: ${{ runner.temp }}/netstandard-clear-consumer.json
@@ -522,10 +522,10 @@ jobs:
   netstandard21-consumer:
     name: netstandard2.1 consumer (.NET 10 host)
     needs: setup
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout exact source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -552,7 +552,7 @@ jobs:
 
       - name: Retain netstandard2.1 consumer evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netstandard21-consumer-evidence
           path: ${{ runner.temp }}/netstandard21-consumer.json
