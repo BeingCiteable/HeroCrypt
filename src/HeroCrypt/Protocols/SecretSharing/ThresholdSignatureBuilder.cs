@@ -1,27 +1,30 @@
+using HeroCrypt.Polyfills;
+using HeroCrypt.Security;
+
 namespace HeroCrypt.Protocols.SecretSharing;
 
 #if !NETSTANDARD2_0
 
 /// <summary>
-/// Reserved builder for threshold signatures. All operations are unsupported.
+/// Fluent builder for RFC 9591 FROST(Ed25519, SHA-512) threshold signatures.
 /// </summary>
-/// <remarks>
-/// No secure threshold signature protocol is implemented. Configured operations throw
-/// <see cref="NotSupportedException"/>.
-/// </remarks>
 public sealed class ThresholdSignatureBuilder
 {
     private int numParties = 3;
     private int threshold = 2;
-    private ThresholdSignatures.SignatureScheme scheme = ThresholdSignatures.SignatureScheme.Schnorr;
+    private ThresholdSignatures.SignatureScheme scheme = ThresholdSignatures.SignatureScheme.EdDSA;
     private byte[]? message;
     private ThresholdSignatures.KeyShare? keyShare;
     private int[]? signers;
+    private FrostSigningNonces? nonces;
+    private IReadOnlyList<FrostSigningCommitment>? commitments;
+    private IReadOnlyList<FrostVerificationShare>? verificationShares;
     private ThresholdSignatures.PartialSignature[]? partialSignatures;
     private byte[]? publicKey;
+    private SecurityPolicyOptions? policy;
 
     /// <summary>
-    /// Sets the total number of parties.
+    /// Sets the total number of parties (<c>n</c>).
     /// </summary>
     /// <param name="count">Number of parties.</param>
     /// <returns>This builder for chaining.</returns>
@@ -32,9 +35,9 @@ public sealed class ThresholdSignatureBuilder
     }
 
     /// <summary>
-    /// Sets the threshold (t) - need t+1 parties to sign.
+    /// Sets the minimum number of signers required (<c>t</c> in a t-of-n scheme).
     /// </summary>
-    /// <param name="threshold">The threshold value.</param>
+    /// <param name="threshold">The minimum signer threshold (at least 2).</param>
     /// <returns>This builder for chaining.</returns>
     public ThresholdSignatureBuilder WithThreshold(int threshold)
     {
@@ -43,7 +46,7 @@ public sealed class ThresholdSignatureBuilder
     }
 
     /// <summary>
-    /// Sets the signature scheme.
+    /// Sets the signature scheme. Defaults to <see cref="ThresholdSignatures.SignatureScheme.EdDSA"/>.
     /// </summary>
     /// <param name="scheme">The signature scheme to use.</param>
     /// <returns>This builder for chaining.</returns>
@@ -54,23 +57,25 @@ public sealed class ThresholdSignatureBuilder
     }
 
     /// <summary>
-    /// Sets the message to sign.
+    /// Sets the message to sign or verify.
     /// </summary>
     /// <param name="message">The message bytes.</param>
     /// <returns>This builder for chaining.</returns>
     public ThresholdSignatureBuilder WithMessage(byte[] message)
     {
+        ArgumentHelper.ThrowIfNull(message);
         this.message = message;
         return this;
     }
 
     /// <summary>
-    /// Sets the key share for signing.
+    /// Sets the key share for Round 1 commitment or Round 2 signing.
     /// </summary>
     /// <param name="keyShare">The party's key share.</param>
     /// <returns>This builder for chaining.</returns>
     public ThresholdSignatureBuilder WithKeyShare(ThresholdSignatures.KeyShare keyShare)
     {
+        ArgumentHelper.ThrowIfNull(keyShare);
         this.keyShare = keyShare;
         return this;
     }
@@ -82,7 +87,44 @@ public sealed class ThresholdSignatureBuilder
     /// <returns>This builder for chaining.</returns>
     public ThresholdSignatureBuilder WithSigners(int[] signers)
     {
+        ArgumentHelper.ThrowIfNull(signers);
         this.signers = signers;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the single-use Round 1 nonces for Round 2 partial signing.
+    /// </summary>
+    /// <param name="nonces">The participant's Round 1 nonces.</param>
+    /// <returns>This builder for chaining.</returns>
+    public ThresholdSignatureBuilder WithNonces(FrostSigningNonces nonces)
+    {
+        ArgumentHelper.ThrowIfNull(nonces);
+        this.nonces = nonces;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the Round 1 signing commitments from all participating signers.
+    /// </summary>
+    /// <param name="commitments">The Round 1 commitments.</param>
+    /// <returns>This builder for chaining.</returns>
+    public ThresholdSignatureBuilder WithCommitments(IReadOnlyList<FrostSigningCommitment> commitments)
+    {
+        ArgumentHelper.ThrowIfNull(commitments);
+        this.commitments = commitments;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the public verification shares for signature combination.
+    /// </summary>
+    /// <param name="verificationShares">The participants' public verification shares.</param>
+    /// <returns>This builder for chaining.</returns>
+    public ThresholdSignatureBuilder WithVerificationShares(IReadOnlyList<FrostVerificationShare> verificationShares)
+    {
+        ArgumentHelper.ThrowIfNull(verificationShares);
+        this.verificationShares = verificationShares;
         return this;
     }
 
@@ -93,46 +135,89 @@ public sealed class ThresholdSignatureBuilder
     /// <returns>This builder for chaining.</returns>
     public ThresholdSignatureBuilder WithPartialSignatures(ThresholdSignatures.PartialSignature[] partials)
     {
+        ArgumentHelper.ThrowIfNull(partials);
         partialSignatures = partials;
         return this;
     }
 
     /// <summary>
-    /// Sets the public key for verification or combination.
+    /// Sets the group public key for verification or combination.
     /// </summary>
-    /// <param name="publicKey">The public key bytes.</param>
+    /// <param name="publicKey">The 32-byte group public key bytes.</param>
     /// <returns>This builder for chaining.</returns>
     public ThresholdSignatureBuilder WithPublicKey(byte[] publicKey)
     {
+        ArgumentHelper.ThrowIfNull(publicKey);
         this.publicKey = publicKey;
         return this;
     }
 
     /// <summary>
-    /// Generates key shares for all parties.
+    /// Sets an optional security policy override for threshold operations.
     /// </summary>
-    /// <returns>Key generation result with shares for each party.</returns>
-    public ThresholdSignatures.KeyGenerationResult GenerateKeys()
+    /// <param name="policy">The security policy options.</param>
+    /// <returns>This builder for chaining.</returns>
+    public ThresholdSignatureBuilder WithPolicy(SecurityPolicyOptions policy)
     {
-        var threshold = new ThresholdSignatures();
-        return threshold.GenerateKeys(numParties, this.threshold, scheme);
+        ArgumentHelper.ThrowIfNull(policy);
+        this.policy = policy;
+        return this;
     }
 
     /// <summary>
-    /// Creates a partial signature using the configured key share.
+    /// Generates t-of-n threshold key shares for all parties.
+    /// </summary>
+    /// <returns>Key generation result with shares and group public key.</returns>
+    public ThresholdSignatures.KeyGenerationResult GenerateKeys()
+    {
+        var protocol = new ThresholdSignatures(policy);
+        return protocol.GenerateKeys(numParties, threshold, scheme);
+    }
+
+    /// <summary>
+    /// Executes FROST Round 1 commitment generation for the configured key share.
+    /// </summary>
+    /// <returns>The single-use secret nonces and public Round 1 commitment.</returns>
+    public (FrostSigningNonces Nonces, FrostSigningCommitment Commitment) Commit()
+    {
+        if (keyShare is null)
+        {
+            throw new InvalidOperationException("Key share not set. Use WithKeyShare() first.");
+        }
+
+        var protocol = new ThresholdSignatures(policy);
+        return protocol.Commit(keyShare);
+    }
+
+    /// <summary>
+    /// Executes FROST Round 2 partial signing using the configured key share, nonces, commitments, and message.
     /// </summary>
     /// <returns>The partial signature from this party.</returns>
     public ThresholdSignatures.PartialSignature SignPartial()
     {
-        if (message == null)
+        if (message is null)
+        {
             throw new InvalidOperationException("Message not set. Use WithMessage() first.");
-        if (keyShare == null)
-            throw new InvalidOperationException("Key share not set. Use WithKeyShare() first.");
-        if (signers == null)
-            throw new InvalidOperationException("Signers not set. Use WithSigners() first.");
+        }
 
-        var threshold = new ThresholdSignatures();
-        return threshold.SignPartial(message, keyShare, signers);
+        if (keyShare is null)
+        {
+            throw new InvalidOperationException("Key share not set. Use WithKeyShare() first.");
+        }
+
+        var protocol = new ThresholdSignatures(policy);
+        if (nonces is not null && commitments is not null)
+        {
+            return protocol.SignPartial(message, keyShare, nonces, commitments);
+        }
+
+        if (signers is null)
+        {
+            throw new InvalidOperationException(
+                "Round 1 nonces and commitments not set. Use WithNonces() and WithCommitments() first.");
+        }
+
+        return protocol.SignPartial(message, keyShare, signers);
     }
 
     /// <summary>
@@ -141,31 +226,56 @@ public sealed class ThresholdSignatureBuilder
     /// <returns>The combined threshold signature.</returns>
     public ThresholdSignatures.ThresholdSignature CombineSignatures()
     {
-        if (message == null)
+        if (message is null)
+        {
             throw new InvalidOperationException("Message not set. Use WithMessage() first.");
-        if (partialSignatures == null)
-            throw new InvalidOperationException("Partial signatures not set. Use WithPartialSignatures() first.");
-        if (publicKey == null)
-            throw new InvalidOperationException("Public key not set. Use WithPublicKey() first.");
+        }
 
-        var threshold = new ThresholdSignatures();
-        return threshold.CombineSignatures(message, partialSignatures, publicKey, scheme);
+        if (partialSignatures is null)
+        {
+            throw new InvalidOperationException("Partial signatures not set. Use WithPartialSignatures() first.");
+        }
+
+        if (publicKey is null)
+        {
+            throw new InvalidOperationException("Public key not set. Use WithPublicKey() first.");
+        }
+
+        var protocol = new ThresholdSignatures(policy);
+        if (commitments is not null && verificationShares is not null)
+        {
+            return protocol.CombineSignatures(
+                message,
+                partialSignatures,
+                commitments,
+                publicKey,
+                verificationShares,
+                scheme,
+                threshold);
+        }
+
+        return protocol.CombineSignatures(message, partialSignatures, publicKey, scheme);
     }
 
     /// <summary>
-    /// Verifies a threshold signature.
+    /// Verifies a threshold signature against the configured message and group public key.
     /// </summary>
     /// <param name="signature">The signature to verify.</param>
-    /// <returns>True if the signature is valid.</returns>
+    /// <returns><see langword="true"/> if the signature is valid; otherwise, <see langword="false"/>.</returns>
     public bool VerifySignature(ThresholdSignatures.ThresholdSignature signature)
     {
-        if (message == null)
+        if (message is null)
+        {
             throw new InvalidOperationException("Message not set. Use WithMessage() first.");
-        if (publicKey == null)
-            throw new InvalidOperationException("Public key not set. Use WithPublicKey() first.");
+        }
 
-        var threshold = new ThresholdSignatures();
-        return threshold.VerifySignature(message, signature, publicKey);
+        if (publicKey is null)
+        {
+            throw new InvalidOperationException("Public key not set. Use WithPublicKey() first.");
+        }
+
+        var protocol = new ThresholdSignatures(policy);
+        return protocol.VerifySignature(message, signature, publicKey);
     }
 }
 

@@ -11,12 +11,12 @@ namespace HeroCrypt.Protocols.HdWallet;
 public sealed class HdWalletResult
 {
     /// <summary>
-    /// The canonical English mnemonic phrase used, or null when a seed was supplied.
+    /// The canonical English mnemonic phrase used, or null when a seed or extended key was supplied.
     /// </summary>
     public string? Mnemonic { get; }
 
     /// <summary>
-    /// Owned seed bytes. Callers must clear this buffer when finished.
+    /// Owned seed bytes (empty when derived from an imported extended key). Callers must clear this buffer when finished.
     /// </summary>
     public byte[] Seed { get; }
 
@@ -30,18 +30,45 @@ public sealed class HdWalletResult
     /// </summary>
     public string? Path { get; }
 
-    internal HdWalletResult(string? mnemonic, byte[] seed, Bip32HdWallet.ExtendedKey key, string? path)
+    /// <summary>
+    /// The network associated with this wallet result.
+    /// </summary>
+    public Bip32HdWallet.ExtendedKeyNetwork Network { get; }
+
+    internal HdWalletResult(
+        string? mnemonic,
+        byte[] seed,
+        Bip32HdWallet.ExtendedKey key,
+        string? path,
+        Bip32HdWallet.ExtendedKeyNetwork network = Bip32HdWallet.ExtendedKeyNetwork.Mainnet)
     {
         Mnemonic = mnemonic;
         Seed = seed;
         Key = key;
         Path = path;
+        Network = network;
     }
+
+    /// <summary>
+    /// Serializes <see cref="Key"/> to Base58Check format (<c>xprv</c>/<c>xpub</c> or <c>tprv</c>/<c>tpub</c>).
+    /// </summary>
+    /// <param name="network">Optional network override; uses <see cref="Network"/> when null.</param>
+    /// <returns>The Base58Check extended key string.</returns>
+    public string ToExtendedKey(Bip32HdWallet.ExtendedKeyNetwork? network = null) =>
+        new Bip32HdWallet().SerializeExtendedKey(Key, network ?? Network);
+
+    /// <summary>
+    /// Serializes the public half of <see cref="Key"/> to Base58Check format (<c>xpub</c> or <c>tpub</c>).
+    /// </summary>
+    /// <param name="network">Optional network override; uses <see cref="Network"/> when null.</param>
+    /// <returns>The Base58Check extended public key string.</returns>
+    public string ToPublicExtendedKey(Bip32HdWallet.ExtendedKeyNetwork? network = null) =>
+        new Bip32HdWallet().SerializePublicKey(Key, network ?? Network);
 }
 
 /// <summary>
 /// Fluent builder for BIP32/BIP39 HD wallet operations.
-/// The last seed or mnemonic source selected replaces the previous source.
+/// The last seed, mnemonic, or extended key source selected replaces the previous source.
 /// </summary>
 public sealed class HdWalletBuilder
 {
@@ -50,6 +77,9 @@ public sealed class HdWalletBuilder
     private string passphrase = "";
     private string? derivationPath;
     private byte[]? seed;
+    private string? serializedExtendedKey;
+    private Bip32HdWallet.ExtendedKeyNetwork network = Bip32HdWallet.ExtendedKeyNetwork.Mainnet;
+    private bool networkExplicitlySet;
 
     /// <summary>
     /// Generates a new random mnemonic with the specified word count.
@@ -61,6 +91,7 @@ public sealed class HdWalletBuilder
         this.wordCount = wordCount;
         mnemonic = null; // Will be generated during terminal operation
         seed = null;
+        serializedExtendedKey = null;
         return this;
     }
 
@@ -79,6 +110,7 @@ public sealed class HdWalletBuilder
         }
         this.mnemonic = mnemonic;
         seed = null;
+        serializedExtendedKey = null;
         return this;
     }
 
@@ -92,6 +124,39 @@ public sealed class HdWalletBuilder
         ArgumentHelper.ThrowIfNull(seed);
         this.seed = seed;
         mnemonic = null;
+        serializedExtendedKey = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Imports an existing BIP32 Base58Check extended key (<c>xprv</c>, <c>xpub</c>, <c>tprv</c>, or <c>tpub</c>)
+    /// as the root key for derivation.
+    /// </summary>
+    /// <param name="extendedKey">The Base58Check-encoded extended key string.</param>
+    /// <returns>This builder for chaining.</returns>
+    public HdWalletBuilder FromExtendedKey(string extendedKey)
+    {
+        ArgumentHelper.ThrowIfNull(extendedKey);
+        if (string.IsNullOrWhiteSpace(extendedKey))
+        {
+            throw new ArgumentException("Extended key cannot be null or whitespace.", nameof(extendedKey));
+        }
+        serializedExtendedKey = extendedKey;
+        mnemonic = null;
+        seed = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the target BIP32 network prefix (<see cref="Bip32HdWallet.ExtendedKeyNetwork.Mainnet"/> or
+    /// <see cref="Bip32HdWallet.ExtendedKeyNetwork.Testnet"/>).
+    /// </summary>
+    /// <param name="network">The BIP32 network.</param>
+    /// <returns>This builder for chaining.</returns>
+    public HdWalletBuilder WithNetwork(Bip32HdWallet.ExtendedKeyNetwork network)
+    {
+        this.network = network;
+        networkExplicitlySet = true;
         return this;
     }
 
@@ -109,7 +174,7 @@ public sealed class HdWalletBuilder
     /// <summary>
     /// Sets the derivation path.
     /// </summary>
-    /// <param name="path">BIP32 derivation path (e.g., "m/44'/0'/0'/0/0").</param>
+    /// <param name="path">BIP32 derivation path (e.g., "m/44'/0'/0'/0/0" or "0/1").</param>
     /// <returns>This builder for chaining.</returns>
     public HdWalletBuilder WithPath(string path)
     {
@@ -123,24 +188,38 @@ public sealed class HdWalletBuilder
     }
 
     /// <summary>
-    /// Generates the wallet and derives the key at the specified path.
+    /// Generates or imports the wallet and derives the key at the specified path.
     /// </summary>
     /// <returns>The HD wallet result containing mnemonic, seed, and derived key.</returns>
     public HdWalletResult Derive()
     {
         byte[]? derivedSeed = null;
-        Bip32HdWallet.ExtendedKey? masterKey = null;
+        Bip32HdWallet.ExtendedKey? rootKey = null;
         Bip32HdWallet.ExtendedKey? finalKey = null;
         var succeeded = false;
         string? resultMnemonic = mnemonic;
+        var resolvedNetwork = network;
 
         try
         {
-            if (seed != null)
+            var bip32 = new Bip32HdWallet();
+            if (serializedExtendedKey != null)
+            {
+                rootKey = bip32.ParseExtendedKey(serializedExtendedKey, out var detectedNetwork);
+                if (!networkExplicitlySet)
+                {
+                    resolvedNetwork = detectedNetwork;
+                }
+
+                derivedSeed = [];
+                resultMnemonic = null;
+            }
+            else if (seed != null)
             {
                 // Result ownership is independent of the caller's seed buffer.
                 derivedSeed = seed.ToArray();
                 resultMnemonic = null;
+                rootKey = bip32.GenerateMasterKey(derivedSeed);
             }
             else
             {
@@ -156,24 +235,23 @@ public sealed class HdWalletBuilder
                     SecureMemoryOperations.SecureClear(entropy);
                 }
                 derivedSeed = bip39.MnemonicToSeed(resultMnemonic, passphrase);
+                rootKey = bip32.GenerateMasterKey(derivedSeed);
             }
 
-            var bip32 = new Bip32HdWallet();
-            masterKey = bip32.GenerateMasterKey(derivedSeed);
             finalKey = string.IsNullOrEmpty(derivationPath)
-                ? masterKey
-                : bip32.DerivePath(masterKey, derivationPath);
+                ? rootKey
+                : bip32.DerivePath(rootKey, derivationPath);
 
-            var result = new HdWalletResult(resultMnemonic, derivedSeed, finalKey, derivationPath);
+            var result = new HdWalletResult(resultMnemonic, derivedSeed, finalKey, derivationPath, resolvedNetwork);
             succeeded = true;
             return result;
         }
         finally
         {
-            if (masterKey != null && (!succeeded || masterKey != finalKey)) masterKey.Clear();
+            if (rootKey != null && (!succeeded || rootKey != finalKey)) rootKey.Clear();
             if (!succeeded)
             {
-                if (finalKey != null && finalKey != masterKey) finalKey.Clear();
+                if (finalKey != null && finalKey != rootKey) finalKey.Clear();
                 if (derivedSeed != null) SecureMemoryOperations.SecureClear(derivedSeed);
             }
         }

@@ -586,10 +586,29 @@ public class Bip32TestVectors
         }
 
         [Fact]
-        public void PublicChildDerivation_ReportsUnsupportedOperation()
+        public void PublicChildDerivation_HardenedIndex_ReportsUnsupportedOperation()
         {
             var parent = new Bip32HdWallet.ExtendedKey(Convert.FromHexString(Generator), new byte[32]);
-            Assert.Throws<NotSupportedException>(() => new Bip32HdWallet().DeriveChild(parent, 0));
+            Assert.Throws<NotSupportedException>(() =>
+                new Bip32HdWallet().DeriveChild(parent, Bip32HdWallet.HardenedOffset));
+        }
+
+        [Fact]
+        public void PublicChildDerivation_NormalIndex_MatchesNeuteredPrivateChild()
+        {
+            var wallet = new Bip32HdWallet();
+            using var master = wallet.GenerateMasterKey(Convert.FromHexString("000102030405060708090a0b0c0d0e0f"));
+            using var parentPub = wallet.Neuter(master);
+            using var privChild = wallet.DeriveChild(master, 0);
+            using var expectedPubChild = wallet.Neuter(privChild);
+            using var actualPubChild = wallet.DeriveChild(parentPub, 0);
+
+            Assert.False(actualPubChild.IsPrivate);
+            Assert.Equal(expectedPubChild.Key, actualPubChild.Key);
+            Assert.Equal(expectedPubChild.ChainCode, actualPubChild.ChainCode);
+            Assert.Equal(expectedPubChild.ParentFingerprint, actualPubChild.ParentFingerprint);
+            Assert.Equal(expectedPubChild.Depth, actualPubChild.Depth);
+            Assert.Equal(expectedPubChild.ChildIndex, actualPubChild.ChildIndex);
         }
 
         [Theory]
