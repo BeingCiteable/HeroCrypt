@@ -26,86 +26,66 @@ A cryptographic library for .NET with standards-based primitives, OpenPGP suppor
 
 ## ✨ Features
 
-- **🔐 Argon2 Password Hashing** - Full RFC 9106 compliance
-  - Argon2d, Argon2i, and Argon2id variants
-  - Configurable memory, iterations, and parallelism
-  - Secure salt generation and constant-time comparison
+As of **v1.4.0**, all **36/36 `Operations/*` algorithms** are implemented (zero remaining `[NotImplemented]` gaps) and accessible through the unified `Crypto.*` root SDK, `HeroCryptBuilder`, and `HeroCrypt.Operations.*` across **6 target frameworks** (`netstandard2.0`, `netstandard2.1`, `net8.0`, `net9.0`, `net10.0`, `net11.0`).
 
-- **#️⃣ Blake2b Hashing** - Full RFC 7693 compliance
-  - Variable output sizes (1-64 bytes)
-  - Keyed hashing (MAC) support
-  - Blake2b-Long for outputs > 64 bytes
+- **🔐 Password Hashing & KDFs**
+  - **Argon2** (RFC 9106) - Argon2d, Argon2i, and Argon2id variants with configurable memory, iterations, parallelism, and constant-time comparison
+  - **bcrypt** - OpenBSD Eksblowfish (`$2b$` default, verifies `$2a$`/`$2b$`/`$2y$`, `SecurityPolicy` gated)
+  - **PBKDF2** (SHA-256/384/512), **HKDF** (RFC 5869, zero-alloc `Span`/`Try*`), **Scrypt** (RFC 7914), and **Balloon Hashing**
+  - **BIP32 / BIP39** - Official English mnemonics (12–24 words), checksum validation, NFKD seed conversion, and secp256k1 private-parent HD derivation with HASH160 fingerprints (public-parent derivation and xprv/xpub import/export are unsupported in v1.4.0)
+  - **Shamir's Secret Sharing (SSS)**, key rotation, and hierarchical key management
 
-- **🔑 RSA Encryption** - PKCS#1 v2.2 support
-  - Key generation (512-4096 bits)
-  - PKCS#1 v1.5 and OAEP padding
-  - Digital signatures
-
-- **📧 PGP Encryption** - OpenPGP-compatible
-  - Hybrid encryption with AES session keys
-  - RSA key pair support
-  - Passphrase protection for private keys
+- **#️⃣ Cryptographic Hashing & XOFs**
+  - **BLAKE3** - Merkle tree, 32-byte keyed MAC, derive-key mode, and arbitrary-length XOF (`0 B/op` `TryHashBlake3`)
+  - **BLAKE2b & BLAKE2s** (RFC 7693) - Variable output sizes, keyed MAC, salt, personalization (`0 B/op` `TryHashBlake2b`/`TryHashBlake2s`)
+  - **SHA-2** (`SHA-224`, `SHA-256`, `SHA-384`, `SHA-512`, `SHA-512/256`) and **SHA-3 / SHAKE128 / SHAKE256** (pure-managed FIPS 202 `KeccakCore` across all 6 TFMs)
+  - **RIPEMD-160** (blocked in `Strict`/`Compliance` policies)
 
 - **🔒 Modern Symmetric Encryption (AEAD)**
-  - ChaCha20-Poly1305 (RFC 8439) with SIMD optimizations
-  - XChaCha20-Poly1305 (extended 24-byte nonce)
-  - AES-GCM with hardware acceleration
-  - AES-CCM (RFC 3610)
-  - AES-SIV (RFC 5297) - nonce-misuse resistant
-  - AES-OCB (RFC 7253) - high-performance AEAD
+  - **ChaCha20-Poly1305** (RFC 8439, `0 B/op`) and **XChaCha20-Poly1305** (24-byte extended nonce, `0 B/op`)
+  - **AES-GCM** (NIST SP 800-38D, platform hardware-accelerated on `.NET 8+`)
+  - **AES-GCM-SIV** (RFC 8452, nonce-misuse resistant, constant-time POLYVAL, zero `CipherMode.ECB`)
+  - **AES-EAX** (Bellare-Rogaway-Wagner, variable nonce/tag, zero `CipherMode.ECB`)
+  - **Ascon-128 & Ascon-128a** (v1.2 lightweight AEAD, `0 B/op`)
+  - **AES-CCM** (RFC 3610), **AES-SIV** (RFC 5297), **AES-OCB** (RFC 7253), and **AES-CBC + HMAC-SHA256** (RFC 7518 §5.2.2 Encrypt-then-MAC)
 
-- **🌊 Stream Ciphers**
-  - ChaCha8/ChaCha12/ChaCha20 variants
-  - XSalsa20
-  - Rabbit cipher (RFC 4503) - Fully RFC-compliant with correct endianness
-  - HC-128 and HC-256 (eSTREAM portfolio)
+- **🌊 Stream & Block Ciphers**
+  - ChaCha8/ChaCha12/ChaCha20, XSalsa20, Rabbit (RFC 4503), HC-128, and HC-256 (eSTREAM portfolio)
+  - OpenPGP symmetric ciphers: AES-128/192/256, Twofish, Camellia-128/192/256, plus policy-gated legacy RFC 4880 ciphers
 
-- **📐 Elliptic Curve Cryptography**
-  - Curve25519 (X25519 key exchange)
-  - Ed25519 (digital signatures)
-  - Secp256k1 (Bitcoin-compatible)
-  - Hardware-accelerated field arithmetic
+- **📐 Elliptic Curve, RSA & Hybrid Cryptography**
+  - **Ed25519 & Ed448** (RFC 8032 / RFC 8410 DER PKCS#8 & SPKI) - Pure-managed stack-only `0 B/op` signing, verification, and public-key derivation
+  - **Curve25519 (X25519)** (RFC 7748, `0 B/op` stack-only Montgomery ladder)
+  - **NIST ECDSA (`P-256`, `P-384`, `P-521`)** - IEEE P1363 signatures, stack-only `NistCurveMath` FIPS 186-4 mathematical on-curve validation (`0 B/op` coordinate extraction & SPKI encoding), and reusable `EcdsaKeyHandle`
+  - **RSA** (PKCS#1 v1.5, OAEP, PSS; ≥ 2048-bit enforced on stateless/handle paths) and reusable `RsaKeyHandle`
+  - **Secp256k1** (RFC 6979 deterministic ECDSA with low-S normalization)
+  - **HPKE** (RFC 9180 Base mode: `DHKEM(X25519)` and `DHKEM(P-256)`) and **ECIES** (`P-256`/`P-384`) hybrid encryption
+  - **Zero-Dependency JWK Codec** (RFC 7517, 7518, 7638, 8037, 9864) for `EC`, `OKP`, `RSA`, and `AKP` keys + SHA-256 thumbprints
 
-- **🔑 Key Derivation & Management**
-  - PBKDF2 (with SHA256/SHA384/SHA512)
-  - HKDF (RFC 5869)
-  - Scrypt (memory-hard KDF)
-  - Balloon Hashing (cache-timing resistant)
-  - BIP32 master and private-parent key derivation with secp256k1 and HASH160 fingerprints;
-    public-parent derivation and xprv/xpub import/export are unsupported
-  - BIP39 official English mnemonics (12/15/18/21/24 words), checksum-validated wallet entry and NFKD seed conversion; review migration guidance for older placeholder phrases
-  - Shamir's Secret Sharing (SSS)
-  - Key rotation and hierarchical key management
+- **📧 OpenPGP Support (RFC 9580 Subset)**
+  - V4/V6 signatures, encrypted envelopes (RSA/X25519, SEIPD v1 & AES-GCM SEIPD v2), ZIP/ZLIB/BZip2 compression, Argon2 S2K with resource limits, and authenticated key-ring policy validation
 
-- **🔮 Post-Quantum Cryptography**
-  - **ML-KEM (FIPS 203)** - Key encapsulation mechanism (formerly CRYSTALS-Kyber)
-    - Platform-dependent .NET 10+ BCL implementation; validate availability and integration
-    - ML-KEM-512, ML-KEM-768, ML-KEM-1024 parameter sets
-    - Protection against "harvest now, decrypt later" attacks
-  - **ML-DSA (FIPS 204)** - Digital signatures (formerly CRYSTALS-Dilithium)
-    - Platform-dependent .NET 10+ BCL implementation; validate availability and integration
-    - ML-DSA-44, ML-DSA-65, ML-DSA-87 parameter sets
-    - Lattice-based quantum-resistant signatures
-  - **SLH-DSA (FIPS 205)** - Stateless hash-based signatures (formerly SPHINCS+)
-    - Platform-dependent .NET 10+ BCL implementation; validate availability and integration
-    - "Small" and "Fast" variants at 128/192/256-bit security levels
-    - Conservative security based on hash functions only
-  - ⚠️ Requires .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+
+- **🔮 Post-Quantum & Hybrid PQC Cryptography**
+  - **ML-KEM (FIPS 203)** (`ML-KEM-512/768/1024`) — Uses native `.NET 10+` BCL when available and HeroCrypt's pure-managed `ManagedMLKem` fallback across `netstandard2.0`–`net9.0` and OSes without native PQC (e.g. macOS)
+  - **ML-DSA (FIPS 204)** (`ML-DSA-44/65/87`) — Uses native `.NET 10+` BCL when available and pure-managed `ManagedMLDsa` fallback across all 6 TFMs and OSes; includes reusable `MLDsaKeyHandle` (`0 B/op` on native `.NET 10/11`) and RFC 9864 AKP JWK support
+  - **SLH-DSA (FIPS 205)** — Stateless hash-based signatures (6 SHA2 + 6 SHAKE variants); native `.NET 10+` BCL in v1.4.0 (portable pure-managed fallback in progress for v1.5.0)
+  - **X-Wing & `HybridPqc()`** — Hybrid X25519 + ML-KEM-768 KEM (`draft-connolly-cfrg-xwing-kem`) paired with AEAD across all 6 TFMs
+  - ⚠️ Pure-managed PQC fallbacks below `.NET 10` (or without native OS PQC) do not carry hardware-verified constant-time guarantees; prefer native `.NET 10+` OS providers for high-assurance signing. See [Production Readiness](PRODUCTION_READINESS.md#ml-dsa-native-and-managed-readiness).
 
 - **🎭 Advanced Protocol Availability**
   - Ring signatures and zk-SNARKs are not implemented. Their insecure prototypes were removed before the first release; see the [verification audit](SECURITY.md#ring-signature-and-zk-snark-verification-audit---2026-09-30).
-  - Threshold signature operations are disabled: the former simulation did not authenticate signatures
-  - MPC, private set intersection, and Beaver triple operations are disabled in 1.0.2: the former local simulation did not provide distributed privacy or authenticated computation; see the [migration guide](docs/migration-guide.md#mpc-security-change-in-v102).
+  - Threshold signature operations are disabled in v1.4.0: the former simulation did not authenticate signatures
+  - MPC, private set intersection, and Beaver triple operations remain disabled: the former local simulation did not provide distributed privacy or authenticated computation; see the [migration guide](docs/migration-guide.md#mpc-security-change-in-v102).
 
 - **🔒 Integration boundaries**
   - The repository includes hardware capability detection helpers, not integrated PKCS#11 HSM, Azure Key Vault, TPM/TEE, sealed storage or remote-attestation providers.
   - External HSM/cloud-key integrations require separate implementations and security review.
 
 - **⚡ Performance & allocation**
-  - Synchronous `ReadOnlySpan<byte>` entry points avoid some caller-side copying; individual implementations can still allocate internally
-  - BLAKE2b-256 builder span-input change removes one full-input copy; see [paired allocation samples](docs/performance/blake2b-span-allocation.md)
+  - Unified `Crypto.*` root `Try*` hot paths achieve verified steady-state `0 B/op` on `.NET 8+` for BLAKE2b, BLAKE2s, BLAKE3, SHA-2, SHA-3/SHAKE, ChaCha20-Poly1305, XChaCha20-Poly1305, Ascon-128/128a, Ed25519, Ed448 (v1.5.0), X25519, HMAC-SHA2, ECDSA coordinate extraction/SPKI encoding, `SyncLock`, and native `RsaKeyHandle`/`MLDsaKeyHandle`
+  - `AesGcmSivCore` and `AesEaxCore` reuse pooled scratch/key buffers and avoid `CipherMode.ECB` (unreleased v1.5.0 halves per-call allocations down to BCL `Aes`/`ICryptoTransform` handle overhead only)
   - The `netstandard2.0` secure-clear fallback no longer forces two garbage collections per call; see [the scoped consumer and GC evidence](docs/performance/netstandard-secureclear-gc.md)
-  - No universal SIMD acceleration, zero-allocation, batch throughput multiplier or cryptographic side-channel guarantee is implied; [benchmark and validation guidance](docs/performance-guide.md)
+  - No universal SIMD acceleration, zero-allocation, batch throughput multiplier or cryptographic side-channel guarantee is implied; see [benchmark and validation guidance](docs/performance-guide.md)
 
 - **🔗 Cryptographic Protocols**
   - Noise Protocol Framework - Educational/reference implementation; not a qualified production protocol
@@ -130,33 +110,32 @@ The library targets the following frameworks. Target compatibility does not mean
 
 ### Feature Availability by Framework
 
-#### Core Cryptography (All Frameworks)
-- ✅ Argon2, Blake2b, PBKDF2, HKDF, Scrypt
-- ✅ ChaCha20-Poly1305, XChaCha20-Poly1305
-- ✅ RSA, ECDSA, Ed25519
-- ✅ AES-CCM: HeroCrypt's CBC-MAC/CTR construction over the platform AES primitive
-- ✅ Stream ciphers (Rabbit, ChaCha, HC-128/256, etc.)
-- ✅ Hash functions (SHA-2, SHA-3, BLAKE2, etc.)
+#### Core Cryptography (All 6 Frameworks: `netstandard2.0` / `netstandard2.1` / `net8.0`–`net11.0`)
+- ✅ Argon2, bcrypt, PBKDF2, HKDF, Scrypt, Balloon Hashing
+- ✅ BLAKE3, BLAKE2b, BLAKE2s, SHA-2 (`224`/`256`/`384`/`512`/`512-256`), SHA-3 & SHAKE128/256 (`KeccakCore`), RIPEMD-160
+- ✅ ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM-SIV, AES-EAX, Ascon-128/128a, AES-CCM, AES-SIV, AES-OCB, AES-CBC+HMAC-SHA256
+- ✅ RSA, NIST ECDSA (`P-256`/`P-384`/`P-521` with `NistCurveMath` on-curve checks), Ed25519, Ed448, X25519, Secp256k1
+- ✅ HPKE (RFC 9180 Base mode with ChaCha20-Poly1305), ECIES (`P-256`/`P-384`), JWK (`EC`/`OKP`/`RSA`/`AKP`), X-Wing & `HybridPqc()`
+- ✅ **ML-KEM (FIPS 203)** & **ML-DSA (FIPS 204)** — Uses native `.NET 10+` BCL when available and pure-managed fallbacks (`ManagedMLKem`, `ManagedMLDsa`) on `netstandard2.0`–`net9.0` and macOS/older OSes
+- ✅ Stream ciphers (Rabbit, ChaCha, HC-128/256, XSalsa20) and OpenPGP compression (ZIP/ZLIB/BZip2) & ciphers (AES/Twofish/Camellia)
 
 #### .NET 8.0+ Enhanced Features
-- ✅ Platform AES-GCM with a fixed 16-byte authentication tag; runtime/provider limits apply
-- 📝 Ed25519 uses HeroCrypt's managed implementation across supported target frameworks, not a built-in BCL implementation.
-- 📝 AES-GCM is unavailable when targeting .NET Standard 2.0/2.1; its operations throw `PlatformNotSupportedException`.
+- ✅ Platform AES-GCM with a fixed 16-byte authentication tag (also enables HPKE AES-128/256-GCM and OpenPGP SEIPD v2); runtime/provider limits apply
+- ✅ Native AOT & trimming compatibility (`IsAotCompatible`, `IsTrimmable`) with zero extra NuGet runtime dependencies
+- 📝 Ed25519 and Ed448 use HeroCrypt's pure-managed stack-only implementations across all 6 target frameworks.
+- 📝 In v1.4.0, AES-GCM operations throw `PlatformNotSupportedException` on `.NET Standard 2.0/2.1` (portable managed fallback tracked for unreleased v1.5.0).
 
-#### .NET 10.0+ Only
-- ✅ **ML-KEM (FIPS 203)** - Post-quantum key encapsulation
-- ✅ **ML-DSA (FIPS 204)** - Post-quantum digital signatures
-- ✅ **SLH-DSA (FIPS 205)** - Stateless hash-based signatures
-- ⚠️ Requires Windows CNG with PQC support or OpenSSL 3.5+
+#### .NET 10.0+ Native PQC Acceleration
+- ✅ Native OS-backed **ML-KEM (FIPS 203)**, **ML-DSA (FIPS 204)**, and **SLH-DSA (FIPS 205)** when supported by the OS (Windows CNG with PQC support or OpenSSL 3.5+)
+- 📝 In v1.4.0, SLH-DSA requires `.NET 10+` with native OS support (portable managed SLH-DSA fallback tracked for unreleased v1.5.0).
 
 ### .NET Standard 2.0 / 2.1 Compatibility
 
-When targeting .NET Standard 2.0 or 2.1, HeroCrypt automatically uses polyfills and fallback implementations:
-- On .NET Standard 2.0, uses `RandomNumberGenerator.Create().GetBytes()` instead of `RandomNumberGenerator.Fill()` and volatile byte writes for `SecureClear`
+When targeting .NET Standard 2.0 or 2.1, HeroCrypt automatically uses polyfills and portable pure-managed implementations:
+- On .NET Standard 2.0, uses `RandomNumberGenerator.Create().GetBytes()` and volatile byte writes for `SecureClear`
 - On .NET Standard 2.1, uses `Span<T>` stream/hash/RNG APIs and `CryptographicOperations.ZeroMemory`
-- AES-GCM operations throw `PlatformNotSupportedException`; use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative
-- AES-CCM uses HeroCrypt's CBC-MAC/CTR construction over the platform AES primitive
-- Post-quantum cryptography is not available (compile-time excluded)
+- ML-KEM (FIPS 203), ML-DSA (FIPS 204), SHA-3/SHAKE, RSA/ECDSA ASN.1 DER codecs, and JWK operate via pure-managed implementations without native OS PQC dependencies
+- In v1.4.0, AES-GCM and SLH-DSA throw `PlatformNotSupportedException` on `.NET Standard`; use ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM-SIV, AES-EAX, or Ascon-128/128a where portable AEAD is needed
 - Feature availability still depends on the selected API and runtime; see [Production Readiness](PRODUCTION_READINESS.md)
 
 ## 📦 Installation
@@ -427,20 +406,25 @@ var plaintext = HeroCryptBuilder.Decrypt()
 
 > **Tip:** Use `Base64Url` for URLs, APIs, and JWTs. Use `Hex` for logs and debugging. See [API Patterns](docs/api-patterns.md#text-encoding-conventions) for full details.
 
-### Stateless Signature & Key Generation APIs (v1.2.0)
+### Unified `Crypto` Root SDK, Reusable Key Handles & Stateless APIs (v1.4.0)
 
-For high-throughput JOSE/JWT and SD-JWT hot paths across all 6 target frameworks, HeroCrypt provides lock-free, `ReadOnlySpan<byte>` static helpers in `HeroCrypt.Operations`:
+For high-throughput JOSE/JWT, SD-JWT, and COSE hot paths across all 6 target frameworks, HeroCrypt exposes lock-free `ReadOnlySpan<byte>` operations on `Crypto.*` (forwarding directly to `HeroCrypt.Operations.*` with `[MethodImpl(MethodImplOptions.AggressiveInlining)]`):
 
-- **`CryptoKeyGenerator`** — generates HMAC keys (`GenerateHmacKey`), DER PKCS#8/SPKI RSA (`GenerateRsaKeyPair`) and NIST ECDSA (`GenerateEcdsaKeyPair`) key pairs, and raw RFC 8032 Ed25519 key pairs (`GenerateEd25519KeyPair`).
-- **`CryptoSignatures`** — stateless `ComputeHmacSha256/384/512`, `VerifyHmacSha256/384/512`, `SignRsa`/`VerifyRsa` (`RS256/384/512`, `PS256/384/512`), `SignEcdsa`/`VerifyEcdsa` (`ES256/384/512` accepting PKCS#8 or SEC1 DER private keys and emitting IEEE P1363 signatures), and `SignEd25519`/`VerifyEd25519` (accepting 32-byte seeds, 64-byte expanded keys, and RFC 8410 DER PKCS#8/SPKI).
+- **`Crypto` / `CryptoKeyGenerator`** — generates HMAC keys (`GenerateHmacKey`), DER PKCS#8/SPKI RSA (`GenerateRsaKeyPair`) and NIST ECDSA (`GenerateEcdsaKeyPair`) key pairs, RFC 8032 Ed25519/Ed448 key pairs (`GenerateEd25519KeyPair`, `GenerateEd448KeyPair`), and FIPS 204 ML-DSA key pairs (`GenerateMlDsaKeyPair`).
+- **`Crypto` / `CryptoSignatures`** — stateless `ComputeHmacSha256/384/512`, `TryComputeHmacSha*`, `VerifyHmacSha*`, `SignRsa`/`TrySignRsa`/`VerifyRsa` (`RS256/384/512`, `PS256/384/512`), `SignEcdsa`/`TrySignEcdsa`/`VerifyEcdsa` (`ES256/384/512`, IEEE P1363), `SignEd25519`/`TrySignEd25519`/`VerifyEd25519`, `SignEd448`/`TrySignEd448`/`VerifyEd448`, and `SignMlDsa`/`TrySignMlDsa`/`VerifyMlDsa`.
+- **Reusable Key Handles (`EcdsaKeyHandle`, `RsaKeyHandle`, `MLDsaKeyHandle`)** — import and strictly validate DER/raw keys once via `Crypto.ImportEcdsaPrivateKeyHandle`, `Crypto.ImportRsaPrivateKeyHandle`, `Crypto.ImportMlDsaPrivateKeyHandle` (and `*PublicKeyHandle` counterparts) for repeated low-allocation / `0 B/op` signing and verification.
+- **`Crypto` / `CryptoKeyConverter`** — strict ECDSA SPKI ↔ `(X, Y)` conversion backed by stack-only `NistCurveMath` FIPS 186-4 on-curve validation (`0 B/op` `TryExtractEcdsaPublicKeyCoordinates` / `TryEncodeEcdsaSubjectPublicKeyInfo`), plus Ed25519 & Ed448 key derivation and RFC 8410 DER PKCS#8/SPKI export helpers (with structured `KeyFormatException` failure metadata).
 
 ```csharp
-using System.Security.Cryptography;
-using HeroCrypt.Operations;
+using HeroCrypt;
 
-var (pkcs8Private, spkiPublic) = CryptoKeyGenerator.GenerateEcdsaKeyPair(256);
-byte[] sig = CryptoSignatures.SignEcdsa(pkcs8Private, data, curveSizeBits: 256);
-bool valid = CryptoSignatures.VerifyEcdsa(spkiPublic, data, sig, curveSizeBits: 256);
+var (pkcs8Private, spkiPublic) = Crypto.GenerateEcdsaKeyPair(256);
+using var signHandle = Crypto.ImportEcdsaPrivateKeyHandle(pkcs8Private, 256);
+using var verifyHandle = Crypto.ImportEcdsaPublicKeyHandle(spkiPublic, 256);
+
+Span<byte> sig = stackalloc byte[64];
+signHandle.TrySign(data, sig, out _);
+bool valid = verifyHandle.Verify(data, sig);
 ```
 
 ### Security Policy Levels
@@ -448,19 +432,19 @@ bool valid = CryptoSignatures.VerifyEcdsa(spkiPublic, data, sig, curveSizeBits: 
 Configure runtime enforcement using `SecurityPolicy` and `SecurityLevel`:
 
 - `SecurityLevel.None` — disables algorithm restrictions (testing/legacy only)
-- `SecurityLevel.Standard` — default; blocks broken algorithms (MD5, SHA-1, DES, RC4) while allowing modern non-FIPS primitives (ChaCha20, Blake2b, Argon2, Ed25519)
-- `SecurityLevel.Strict` — requires AEAD modes, 256-bit symmetric keys, 3072-bit+ RSA keys, blocks RSA PKCS#1 v1.5, RIPEMD-160, SHA-224, Bcrypt, Argon2d, and deterministic non-SIV nonces
-- `SecurityLevel.Compliance` — FIPS 140-2/140-3 aligned allowlist mode (permits AES, SHA-2/3, RSA, NIST ECDSA, PBKDF2, HKDF; blocks ChaCha20, Blake2b, Argon2, Ed25519, X25519, Secp256k1)
+- `SecurityLevel.Standard` — default; blocks broken algorithms (MD5, SHA-1, DES, RC4, HMAC-SHA1) while allowing modern non-FIPS primitives (ChaCha20, Blake2b, Blake3, Argon2, bcrypt, Ed25519, Ed448, Ascon)
+- `SecurityLevel.Strict` — requires AEAD modes, 256-bit symmetric keys, 3072-bit+ RSA keys, blocks RSA PKCS#1 v1.5, RIPEMD-160, SHA-224, Bcrypt, Argon2d, Ascon-128/128a, AES-CBC-HMAC-SHA256, and deterministic non-SIV nonces
+- `SecurityLevel.Compliance` — FIPS 140-2/140-3 aligned allowlist mode (permits AES, SHA-2/3, RSA, NIST ECDSA, PBKDF2, HKDF; blocks ChaCha20, Blake2/3, Argon2, bcrypt, Ed25519, Ed448, X25519, Secp256k1, Ascon)
 
-### Post-Quantum Cryptography (.NET 10+)
+### Post-Quantum Cryptography (All 6 TFMs + Native .NET 10+)
 
-The .NET 10+ targets expose `HeroCryptBuilder.MLKem()`, `HeroCryptBuilder.MLDsa()`, `HeroCryptBuilder.XWing()`, and `HeroCryptBuilder.HybridPqc()`, plus the stateless `MLDsaOperations` helper (`IsSupported`, `GenerateKeyPair`, `Sign`, `TrySign`, `Verify`) when a compatible platform provider is available:
+`Crypto.GenerateMlDsaKeyPair()`, `Crypto.SignMlDsa()`, `Crypto.VerifyMlDsa()`, `Crypto.ImportMlDsa*KeyHandle()`, `Crypto.XWing()`, and `Crypto.HybridPqc()` operate across all 6 target frameworks using native `.NET 10+` BCL when supported by the OS and pure-managed FIPS 203/204 implementations otherwise. On `.NET 10+`, `Crypto.MLKem()`, `Crypto.MLDsa()`, and `Crypto.SlhDsa()` also expose the primitive builders directly:
 
-- **`HeroCryptBuilder.XWing()`** — hybrid X25519 + ML-KEM-768 KEM (`draft-connolly-cfrg-xwing-kem`)
-- **`HeroCryptBuilder.HybridPqc()`** — hybrid classical + post-quantum authenticated encryption pairing X-Wing with AES-256-GCM, ChaCha20-Poly1305, or XChaCha20-Poly1305
-- **`MLDsaOperations`** — binary-oriented ML-DSA-44/65/87 signing and verification
+- **`Crypto.XWing()` / `HeroCryptBuilder.XWing()`** — hybrid X25519 + ML-KEM-768 KEM (`draft-connolly-cfrg-xwing-kem`)
+- **`Crypto.HybridPqc()` / `HeroCryptBuilder.HybridPqc()`** — hybrid classical + post-quantum authenticated encryption pairing X-Wing with AES-256-GCM, ChaCha20-Poly1305, or XChaCha20-Poly1305
+- **`MLDsaOperations` / `MLDsaKeyHandle`** — binary-oriented ML-DSA-44/65/87 signing, verification, and RFC 9864 AKP JWK interoperability
 
-Earlier examples using `MlKem()` / `MlDsa()`, `WithParameterSet(...)`, and positional sign/encapsulation arguments did not match these APIs and were removed. A published-package PQC example still requires an actual consumer compilation before it is labelled runnable; repository CI does not prove that separate package-consumer example.
+A published-package PQC example still requires an actual consumer compilation before it is labelled runnable; repository CI does not prove that separate package-consumer example.
 
 ## 🏗️ Architecture
 
@@ -473,28 +457,34 @@ HeroCrypt is built with a small, layered architecture:
 
 | Algorithm | Standard | Status |
 |-----------|----------|--------|
-| Argon2d   | RFC 9106 | Test-vector coverage |
-| Argon2i   | RFC 9106 | Test-vector coverage |
-| Argon2id  | RFC 9106 | Test-vector coverage |
-| Blake2b   | RFC 7693 | Test-vector coverage |
+| Argon2d / Argon2i / Argon2id | RFC 9106 | Test-vector coverage |
+| Blake2b / Blake2s | RFC 7693 | Test-vector coverage |
+| BLAKE3 | BLAKE3 Spec | Test-vector coverage |
+| SHA-3 / SHAKE128 / SHAKE256 | FIPS 202 | Test-vector coverage (pure-managed `KeccakCore`) |
 | ChaCha20-Poly1305 | RFC 8439 | Test-vector coverage |
+| AES-GCM-SIV | RFC 8452 | Test-vector coverage + BouncyCastle cross-checks |
+| AES-EAX | BRW EAX | Test-vector coverage + BouncyCastle cross-checks |
+| Ascon-128 / Ascon-128a | Ascon v1.2 | Test-vector coverage + BouncyCastle cross-checks |
 | Curve25519 (X25519) | RFC 7748 | Test-vector coverage |
+| Ed25519 / Ed448 | RFC 8032 / RFC 8410 | Test-vector coverage + BouncyCastle cross-checks |
+| HPKE (Base mode) | RFC 9180 | Test-vector coverage |
+| JWK / Thumbprint / AKP | RFC 7517, 7638, 8037, 9864 | Test-vector coverage |
 | Rabbit Stream Cipher | RFC 4503 | Test-vector coverage |
 | HKDF | RFC 5869 | Test-vector coverage |
-| ML-KEM (FIPS 203) | FIPS 203 | Platform-dependent BCL (.NET 10+) |
-| ML-DSA (FIPS 204) | FIPS 204 | Platform-dependent BCL (.NET 10+) |
-| SLH-DSA (FIPS 205) | FIPS 205 | Platform-dependent BCL (.NET 10+) |
-| RSA       | RFC 8017 | ✅ Basic Support |
+| ML-KEM (FIPS 203) | FIPS 203 | Native `.NET 10+` BCL + pure-managed fallback (all 6 TFMs) |
+| ML-DSA (FIPS 204) | FIPS 204 | Native `.NET 10+` BCL + pure-managed fallback (all 6 TFMs) |
+| SLH-DSA (FIPS 205) | FIPS 205 | Platform-dependent BCL (`.NET 10+`; managed fallback in v1.5.0) |
+| RSA | RFC 8017 | ✅ Basic Support |
 
 ## 🔒 Security
 
-- Core algorithms (Argon2, Blake2b, ChaCha20, Rabbit) implemented from scratch following RFC specifications
+- Core algorithms (Argon2, Blake2b/2s, BLAKE3, Keccak/SHA-3, ChaCha20, Ascon, Ed25519, Ed448, Rabbit) implemented from scratch following RFC/NIST specifications
 - secp256k1 key operations, RFC 6979 ECDSA signatures and BIP32 RIPEMD-160 fingerprints use HeroCrypt's managed implementations. Bouncy Castle is used only for independent comparison tests and is not a runtime dependency.
 - Managed secp256k1 uses variable-time `BigInteger` arithmetic; timing/cache side-channel resistance and complete secret zeroization are not established.
-- Post-quantum cryptography uses .NET 10+ native BCL implementations (FIPS 203/204/205)
-- Constant-time comparisons for sensitive operations
-- Secure memory management with automatic zeroing
-- Comprehensive test coverage with RFC test vectors and real-world scenarios
+- NIST ECDSA (`P-256`, `P-384`, `P-521`) key conversion and coordinate extraction enforce FIPS 186-4 mathematical on-curve checks via stack-only `NistCurveMath` (zero `BigInteger`).
+- Post-quantum ML-KEM and ML-DSA use native `.NET 10+` BCL providers when available and pure-managed fallbacks otherwise; CLR/JIT-executed managed cryptographic code does not carry hardware-verified constant-time guarantees (see [Production Readiness](PRODUCTION_READINESS.md)).
+- Constant-time comparisons for sensitive operations and `finally`-scoped secret zeroization
+- Comprehensive test coverage with RFC/NIST test vectors, independent cross-checks, and tamper/negative regressions; no independent security audit or FIPS 140 certification is claimed
 
 ## 📖 Documentation
 

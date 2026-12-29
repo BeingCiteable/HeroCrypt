@@ -105,6 +105,30 @@ internal sealed class Ed448Core
     }
 
     /// <summary>
+    /// Statelessly derives the 57-byte Ed448 public key into a caller-provided buffer without heap allocations.
+    /// </summary>
+    internal static bool TryDerivePublicKey(ReadOnlySpan<byte> privateKey, Span<byte> publicKey)
+    {
+        SecurityPolicy.CurrentPolicy.ValidateSignature("ED448");
+        Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
+        try
+        {
+            ExtractSeed(privateKey, seed);
+            if (publicKey.Length < PUBLIC_KEY_SIZE)
+            {
+                return false;
+            }
+
+            SharedImpl.DerivePublicKey(seed, publicKey[..PUBLIC_KEY_SIZE]);
+            return true;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(seed);
+        }
+    }
+
+    /// <summary>
     /// Signs a message using the private key and optional context (0–255 bytes).
     /// </summary>
     public byte[] Sign(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> context = default)
@@ -408,19 +432,7 @@ internal sealed class Ed448Core
         try
         {
             ExtractPublicKey(publicKey, rawPublicKey);
-            if (!SharedImpl.IsCanonicalPublicKey(rawPublicKey))
-            {
-                throw new KeyFormatException(
-                    KeyValidationFailureReason.NonCanonicalPoint,
-                    "Ed448 public key is not a canonical point encoding.");
-            }
-
-            if (signature.Length != SIGNATURE_SIZE)
-            {
-                throw new ArgumentException($"Signature must be {SIGNATURE_SIZE} bytes", nameof(signature));
-            }
-
-            return SharedImpl.Verify(message, signature, rawPublicKey, context);
+            return SharedImpl.VerifyStrict(message, signature, rawPublicKey, context);
         }
         finally
         {
@@ -776,6 +788,37 @@ internal sealed class Ed448Impl
     }
 
     /// <summary>
+    /// Verifies an Ed448 signature with strict RFC 8032 §5.2.7 canonical point decoding
+    /// (decoding the public key once, throwing <see cref="KeyFormatException"/> if non-canonical,
+    /// <see cref="ArgumentException"/> if signature length is wrong),
+    /// <c>0 &lt;= S &lt; L</c> anti-malleability, and small-order point rejection.
+    /// </summary>
+    public bool VerifyStrict(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> pk, ReadOnlySpan<byte> context)
+    {
+        Point3 pointA = default;
+        try
+        {
+            if (pk.Length != Ed448Core.PUBLIC_KEY_SIZE || !DecodePoint(pk, out pointA))
+            {
+                throw new KeyFormatException(
+                    KeyValidationFailureReason.NonCanonicalPoint,
+                    "Ed448 public key is not a canonical point encoding.");
+            }
+
+            if (signature.Length != Ed448Core.SIGNATURE_SIZE)
+            {
+                throw new ArgumentException($"Signature must be {Ed448Core.SIGNATURE_SIZE} bytes", nameof(signature));
+            }
+
+            return VerifyDecoded(message, signature, pk, in pointA, context);
+        }
+        finally
+        {
+            pointA.Clear();
+        }
+    }
+
+    /// <summary>
     /// Verifies an Ed448 signature with strict RFC 8032 §5.2.7 canonical point decoding,
     /// <c>0 &lt;= S &lt; L</c> anti-malleability, and small-order point rejection.
     /// </summary>
@@ -786,6 +829,29 @@ internal sealed class Ed448Impl
             return false;
         }
 
+        Point3 pointA = default;
+        try
+        {
+            if (!DecodePoint(pk, out pointA))
+            {
+                return false;
+            }
+
+            return VerifyDecoded(message, signature, pk, in pointA, context);
+        }
+        finally
+        {
+            pointA.Clear();
+        }
+    }
+
+    private static bool VerifyDecoded(
+        ReadOnlySpan<byte> message,
+        ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> pk,
+        in Point3 pointA,
+        ReadOnlySpan<byte> context)
+    {
         var rSpan = signature[..57];
         var sSpan = signature.Slice(57, 57);
 
@@ -800,7 +866,6 @@ internal sealed class Ed448Impl
         Span<uint> sScalar = stackalloc uint[14];
         Span<uint> kScalar = stackalloc uint[14];
         Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
-        Point3 pointA = default;
         Point3 pointR = default;
         Point3 negA = default;
         Point3 sb = default;
@@ -808,7 +873,7 @@ internal sealed class Ed448Impl
 
         try
         {
-            if (!DecodePoint(pk, out pointA) || !DecodePoint(rSpan, out pointR))
+            if (!DecodePoint(rSpan, out pointR))
             {
                 return false;
             }
@@ -847,7 +912,6 @@ internal sealed class Ed448Impl
             SecureMemoryOperations.SecureClear(sScalar);
             SecureMemoryOperations.SecureClear(kScalar);
             SecureMemoryOperations.SecureClear(spongeState);
-            pointA.Clear();
             pointR.Clear();
             negA.Clear();
             sb.Clear();

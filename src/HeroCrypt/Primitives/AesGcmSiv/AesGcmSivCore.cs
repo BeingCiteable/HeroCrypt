@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
@@ -39,6 +40,9 @@ internal sealed class AesGcmSivCore
     // Reduction constant for x^-1 mod (x^128 + x^127 + x^126 + x^121 + 1):
     // x^-1 = x^127 + x^126 + x^125 + x^120 => high 64-bit word = 0xE100_0000_0000_0000.
     private const ulong PolyvalReduceHi = 0xE100_0000_0000_0000UL;
+
+    // Shared immutable zero IV for single-block CBC emulation (never mutated; avoids per-call IV array allocation).
+    private static readonly byte[] ZeroIv = new byte[BlockSize];
 
     private SecurityPolicyOptions? Policy { get; }
 
@@ -291,18 +295,21 @@ internal sealed class AesGcmSivCore
         ReadOnlySpan<byte> associatedData)
     {
         var keySize = key.Length;
-        var msgEncKey = new byte[keySize];
-        var workBuffer = new byte[BlockSize];
-        var prevCiphertext = new byte[BlockSize];
+        var rentedKey = ArrayPool<byte>.Shared.Rent(keySize);
+        var keyBuffer = rentedKey.Length == keySize ? rentedKey : new byte[keySize];
+        var blockScratch = ArrayPool<byte>.Shared.Rent(BlockSize * 2);
 
         Span<byte> msgAuthKey = stackalloc byte[BlockSize];
+        Span<byte> msgEncKey = stackalloc byte[keySize];
         Span<byte> s = stackalloc byte[BlockSize];
         Span<byte> counterBlock = stackalloc byte[BlockSize];
         Span<byte> keystream = stackalloc byte[BlockSize];
 
         try
         {
-            DeriveKeys(key, nonce, msgAuthKey, msgEncKey, workBuffer, prevCiphertext);
+            using var aes = CreateSingleBlockAes();
+
+            DeriveKeys(aes, key, nonce, msgAuthKey, msgEncKey, keyBuffer, blockScratch);
 
             // Compute S = POLYVAL(msg_auth_key, pad(AAD), pad(plaintext), len64_le(AAD_bits) || len64_le(PT_bits))
             ComputePolyvalForMessage(s, msgAuthKey, associatedData, plaintext);
@@ -315,17 +322,17 @@ internal sealed class AesGcmSivCore
             s[15] &= 0x7F;
 
             // Encrypt S with msg_enc_key to produce the 16-byte tag, then run AES-CTR
-            using var aes = CreateSingleBlockAes(msgEncKey);
-            using var encryptor = aes.CreateEncryptor();
-            Array.Clear(prevCiphertext, 0, BlockSize);
+            msgEncKey.CopyTo(keyBuffer);
+            using var encryptor = aes.CreateEncryptor(keyBuffer, ZeroIv);
+            Array.Clear(blockScratch, BlockSize, BlockSize);
 
-            EncryptSingleBlockCbc(encryptor, s, tag, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, s, tag, blockScratch);
 
             if (!plaintext.IsEmpty)
             {
                 tag.CopyTo(counterBlock);
                 counterBlock[15] |= 0x80;
-                ApplyCtr(encryptor, ciphertext, plaintext, counterBlock, keystream, workBuffer, prevCiphertext);
+                ApplyCtr(encryptor, ciphertext, plaintext, counterBlock, keystream, blockScratch);
             }
 
             return true;
@@ -337,8 +344,14 @@ internal sealed class AesGcmSivCore
             SecureMemoryOperations.SecureClear(s);
             SecureMemoryOperations.SecureClear(counterBlock);
             SecureMemoryOperations.SecureClear(keystream);
-            SecureMemoryOperations.SecureClear(workBuffer);
-            SecureMemoryOperations.SecureClear(prevCiphertext);
+            SecureMemoryOperations.SecureClear(keyBuffer);
+            if (!ReferenceEquals(rentedKey, keyBuffer))
+            {
+                SecureMemoryOperations.SecureClear(rentedKey);
+            }
+            ArrayPool<byte>.Shared.Return(rentedKey);
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, BlockSize * 2));
+            ArrayPool<byte>.Shared.Return(blockScratch);
         }
     }
 
@@ -351,11 +364,12 @@ internal sealed class AesGcmSivCore
         ReadOnlySpan<byte> associatedData)
     {
         var keySize = key.Length;
-        var msgEncKey = new byte[keySize];
-        var workBuffer = new byte[BlockSize];
-        var prevCiphertext = new byte[BlockSize];
+        var rentedKey = ArrayPool<byte>.Shared.Rent(keySize);
+        var keyBuffer = rentedKey.Length == keySize ? rentedKey : new byte[keySize];
+        var blockScratch = ArrayPool<byte>.Shared.Rent(BlockSize * 2);
 
         Span<byte> msgAuthKey = stackalloc byte[BlockSize];
+        Span<byte> msgEncKey = stackalloc byte[keySize];
         Span<byte> s = stackalloc byte[BlockSize];
         Span<byte> expectedTag = stackalloc byte[TagSize];
         Span<byte> counterBlock = stackalloc byte[BlockSize];
@@ -363,18 +377,20 @@ internal sealed class AesGcmSivCore
 
         try
         {
-            DeriveKeys(key, nonce, msgAuthKey, msgEncKey, workBuffer, prevCiphertext);
+            using var aes = CreateSingleBlockAes();
 
-            using var aes = CreateSingleBlockAes(msgEncKey);
-            using var encryptor = aes.CreateEncryptor();
-            Array.Clear(prevCiphertext, 0, BlockSize);
+            DeriveKeys(aes, key, nonce, msgAuthKey, msgEncKey, keyBuffer, blockScratch);
+
+            msgEncKey.CopyTo(keyBuffer);
+            using var encryptor = aes.CreateEncryptor(keyBuffer, ZeroIv);
+            Array.Clear(blockScratch, BlockSize, BlockSize);
 
             // Decrypt ciphertext via AES-CTR using received tag with bit 127 set as initial counter
             if (!ciphertext.IsEmpty)
             {
                 tag.CopyTo(counterBlock);
                 counterBlock[15] |= 0x80;
-                ApplyCtr(encryptor, plaintext, ciphertext, counterBlock, keystream, workBuffer, prevCiphertext);
+                ApplyCtr(encryptor, plaintext, ciphertext, counterBlock, keystream, blockScratch);
             }
 
             // Recompute expected tag over AAD and candidate plaintext
@@ -385,7 +401,7 @@ internal sealed class AesGcmSivCore
             }
             s[15] &= 0x7F;
 
-            EncryptSingleBlockCbc(encryptor, s, expectedTag, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, s, expectedTag, blockScratch);
 
             if (!SecureMemoryOperations.ConstantTimeEquals(tag, expectedTag))
             {
@@ -403,8 +419,14 @@ internal sealed class AesGcmSivCore
             SecureMemoryOperations.SecureClear(expectedTag);
             SecureMemoryOperations.SecureClear(counterBlock);
             SecureMemoryOperations.SecureClear(keystream);
-            SecureMemoryOperations.SecureClear(workBuffer);
-            SecureMemoryOperations.SecureClear(prevCiphertext);
+            SecureMemoryOperations.SecureClear(keyBuffer);
+            if (!ReferenceEquals(rentedKey, keyBuffer))
+            {
+                SecureMemoryOperations.SecureClear(rentedKey);
+            }
+            ArrayPool<byte>.Shared.Return(rentedKey);
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, BlockSize * 2));
+            ArrayPool<byte>.Shared.Return(blockScratch);
         }
     }
 
@@ -412,32 +434,32 @@ internal sealed class AesGcmSivCore
     /// Derives the 16-byte message authentication key and 16/32-byte message encryption key per RFC 8452 Section 4.
     /// </summary>
     private static void DeriveKeys(
+        Aes aes,
         ReadOnlySpan<byte> keyGeneratingKey,
         ReadOnlySpan<byte> nonce,
         Span<byte> msgAuthKey,
         Span<byte> msgEncKey,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
+        byte[] keyBuffer,
+        byte[] blockScratch)
     {
-        var kgkArray = keyGeneratingKey.ToArray();
         Span<byte> inputBlock = stackalloc byte[BlockSize];
         Span<byte> outputBlock = stackalloc byte[BlockSize];
 
         try
         {
-            using var aes = CreateSingleBlockAes(kgkArray);
-            using var encryptor = aes.CreateEncryptor();
-            Array.Clear(prevCiphertext, 0, BlockSize);
+            keyGeneratingKey.CopyTo(keyBuffer);
+            using var encryptor = aes.CreateEncryptor(keyBuffer, ZeroIv);
+            Array.Clear(blockScratch, BlockSize, BlockSize);
 
             nonce.CopyTo(inputBlock.Slice(4, NonceSize));
 
             // Derive 16-byte msg_auth_key from counters 0 and 1 (first 8 bytes of each encrypted block)
             BinaryHelpers.WriteUInt32LittleEndian(inputBlock, 0, 0u);
-            EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, blockScratch);
             outputBlock[..8].CopyTo(msgAuthKey[..8]);
 
             BinaryHelpers.WriteUInt32LittleEndian(inputBlock, 0, 1u);
-            EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, blockScratch);
             outputBlock[..8].CopyTo(msgAuthKey.Slice(8, 8));
 
             // Derive 16-byte (AES-128) or 32-byte (AES-256) msg_enc_key from counters 2..3 or 2..5
@@ -445,13 +467,12 @@ internal sealed class AesGcmSivCore
             for (var i = 0; i < encBlocks; i++)
             {
                 BinaryHelpers.WriteUInt32LittleEndian(inputBlock, 0, (uint)(2 + i));
-                EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, workBuffer, prevCiphertext);
+                EncryptSingleBlockCbc(encryptor, inputBlock, outputBlock, blockScratch);
                 outputBlock[..8].CopyTo(msgEncKey.Slice(i * 8, 8));
             }
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(kgkArray);
             SecureMemoryOperations.SecureClear(inputBlock);
             SecureMemoryOperations.SecureClear(outputBlock);
         }
@@ -569,15 +590,14 @@ internal sealed class AesGcmSivCore
         ReadOnlySpan<byte> source,
         Span<byte> counterBlock,
         Span<byte> keystream,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         var offset = 0;
         var counter = BinaryHelpers.ReadUInt32LittleEndian(counterBlock, 0);
 
         while (offset < source.Length)
         {
-            EncryptSingleBlockCbc(encryptor, counterBlock, keystream, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, counterBlock, keystream, blockScratch);
 
             var blockLen = Math.Min(BlockSize, source.Length - offset);
             for (var i = 0; i < blockLen; i++)
@@ -592,37 +612,36 @@ internal sealed class AesGcmSivCore
     }
 
     /// <summary>
-    /// Creates an AES instance configured for single-block CBC with a zero IV (never uses ECB mode).
+    /// Creates an AES instance configured for single-block CBC emulation (never uses ECB mode).
+    /// Key and IV are passed directly to <see cref="SymmetricAlgorithm.CreateEncryptor(byte[], byte[])"/>
+    /// to avoid redundant property setter/getter array clones.
     /// </summary>
-    private static Aes CreateSingleBlockAes(byte[] key)
+    private static Aes CreateSingleBlockAes()
     {
         var aes = Aes.Create();
-        aes.Key = key;
         aes.Mode = CipherMode.CBC;
         aes.Padding = PaddingMode.None;
-        aes.IV = new byte[BlockSize];
         return aes;
     }
 
     /// <summary>
-    /// Encrypts a single 16-byte block using a stateful CBC encryptor by XORing out the prior ciphertext block.
-    /// Avoids ECB mode across all target frameworks.
+    /// Encrypts a single 16-byte block using a stateful CBC encryptor by XORing out the prior ciphertext block
+    /// stored in <c>blockScratch[16..32]</c>. Avoids ECB mode across all target frameworks.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void EncryptSingleBlockCbc(
         ICryptoTransform encryptor,
         ReadOnlySpan<byte> input,
         Span<byte> output,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         for (var i = 0; i < BlockSize; i++)
         {
-            workBuffer[i] = (byte)(input[i] ^ prevCiphertext[i]);
+            blockScratch[i] = (byte)(input[i] ^ blockScratch[BlockSize + i]);
         }
 
-        encryptor.TransformBlock(workBuffer, 0, BlockSize, prevCiphertext, 0);
-        prevCiphertext.AsSpan(0, BlockSize).CopyTo(output);
+        encryptor.TransformBlock(blockScratch, 0, BlockSize, blockScratch, BlockSize);
+        blockScratch.AsSpan(BlockSize, BlockSize).CopyTo(output);
     }
 
     private static void ValidateKey(ReadOnlySpan<byte> key)

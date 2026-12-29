@@ -1,10 +1,12 @@
+using System.Runtime.CompilerServices;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Ed25519;
+using HeroCrypt.Primitives.Ed448;
 
 namespace HeroCrypt.Operations;
 
 /// <summary>
-/// Stateless key format conversion and coordinate extraction helpers for ECDSA and Ed25519 keys.
+/// Stateless key format conversion and coordinate extraction helpers for ECDSA, Ed25519, and Ed448 keys.
 /// </summary>
 /// <remarks>
 /// Designed for JOSE/JWK/COSE and SD-JWT workflows that need to convert between ASN.1 DER
@@ -182,5 +184,99 @@ public static class CryptoKeyConverter
     public static byte[] ExportEd25519SubjectPublicKeyInfo(ReadOnlySpan<byte> publicKey)
     {
         return Ed25519Core.ExportSubjectPublicKeyInfo(publicKey);
+    }
+
+    /// <summary>
+    /// Derives the 57-byte raw Ed448 public key from a private key.
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key (using only the first 57-byte seed),
+    /// or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <returns>The derived 57-byte raw Ed448 public key.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] DeriveEd448PublicKey(ReadOnlySpan<byte> privateKey)
+    {
+        return Ed448Core.DerivePublicKeyStateless(privateKey);
+    }
+
+    /// <summary>
+    /// Derives the 57-byte raw Ed448 public key into a caller-provided buffer with zero heap allocations (0 B/op).
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key (using only the first 57-byte seed),
+    /// or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <param name="destination">The destination buffer (must be at least 57 bytes).</param>
+    /// <param name="bytesWritten">When this method returns, contains 57 on success or 0 if <paramref name="destination"/> is too small.</param>
+    /// <returns><see langword="true"/> if the 57-byte public key was written to <paramref name="destination"/>; <see langword="false"/> if <paramref name="destination"/> is too small.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryDeriveEd448PublicKey(
+        ReadOnlySpan<byte> privateKey,
+        Span<byte> destination,
+        out int bytesWritten)
+    {
+        if (!Ed448Core.TryDerivePublicKey(privateKey, destination))
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        bytesWritten = Ed448Core.PUBLIC_KEY_SIZE;
+        return true;
+    }
+
+    /// <summary>
+    /// Exports an Ed448 private key in canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c> format.
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key (using only the first 57-byte seed),
+    /// or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <returns>The canonical 73-byte RFC 8410 DER PKCS#8 private key.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] ExportEd448Pkcs8PrivateKey(ReadOnlySpan<byte> privateKey)
+    {
+        return Ed448Core.ExportPkcs8PrivateKey(privateKey);
+    }
+
+    /// <summary>
+    /// Exports an Ed448 private key in 114-byte expanded format (<c>seed || publicKey</c>),
+    /// always freshly deriving the trailing 57-byte public key from the 57-byte seed.
+    /// </summary>
+    /// <param name="privateKey">
+    /// The Ed448 private key: a 57-byte raw seed, a 114-byte expanded key (using only the first 57-byte seed),
+    /// or a canonical 73-byte RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
+    /// </param>
+    /// <returns>The 114-byte expanded Ed448 private key.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="privateKey"/> has an unsupported length.</exception>
+    /// <exception cref="KeyFormatException">Thrown when a DER PKCS#8 private key is malformed or contains trailing bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] ExportEd448ExpandedPrivateKey(ReadOnlySpan<byte> privateKey)
+    {
+        return Ed448Core.ExportExpandedPrivateKey(privateKey);
+    }
+
+    /// <summary>
+    /// Exports an Ed448 public key in canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c> format.
+    /// </summary>
+    /// <param name="publicKey">
+    /// The Ed448 public key: a 57-byte raw public key or a canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.
+    /// </param>
+    /// <returns>The canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="publicKey"/> has an unsupported length.</exception>
+    /// <exception cref="KeyFormatException">
+    /// Thrown when a DER SPKI public key is malformed or contains trailing bytes, or when the 57-byte point encoding is non-canonical.
+    /// </exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte[] ExportEd448SubjectPublicKeyInfo(ReadOnlySpan<byte> publicKey)
+    {
+        return Ed448Core.ExportSubjectPublicKeyInfo(publicKey);
     }
 }

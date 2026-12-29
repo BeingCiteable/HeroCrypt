@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
@@ -36,6 +37,13 @@ internal sealed class AesEaxCore
     internal const int DefaultTagSize = 16;
     internal const int MinTagSize = 1;
     internal const int MaxTagSize = 16;
+
+    // Shared immutable zero IV for single-block CBC emulation (never mutated; avoids per-call IV array allocation).
+    private static readonly byte[] ZeroIv = new byte[BlockSize];
+
+    // Exact 24-byte thread-local buffer for AES-192 keys (ArrayPool rounds 24 up to 32); always zeroized in finally.
+    [ThreadStatic]
+    private static byte[]? threadAes192KeyBuffer;
 
     private SecurityPolicyOptions? Policy { get; }
 
@@ -273,9 +281,8 @@ internal sealed class AesEaxCore
         ReadOnlySpan<byte> associatedData,
         int tagSize)
     {
-        var keyArray = key.ToArray();
-        var workBuffer = new byte[BlockSize];
-        var prevCiphertext = new byte[BlockSize];
+        var keyBuffer = RentExactKeyBuffer(key, out var rentedFromPool);
+        var blockScratch = ArrayPool<byte>.Shared.Rent(BlockSize * 2);
 
         Span<byte> k1 = stackalloc byte[BlockSize];
         Span<byte> k2 = stackalloc byte[BlockSize];
@@ -287,24 +294,25 @@ internal sealed class AesEaxCore
 
         try
         {
-            using var aes = CreateSingleBlockAes(keyArray);
-            using var encryptor = aes.CreateEncryptor();
+            using var aes = CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyBuffer, ZeroIv);
+            Array.Clear(blockScratch, BlockSize, BlockSize);
 
-            GenerateCmacSubkeys(k1, k2, encryptor, workBuffer, prevCiphertext);
+            GenerateCmacSubkeys(k1, k2, encryptor, blockScratch);
 
             // N = OMAC_0(nonce), H = OMAC_1(associatedData)
-            ComputeOmac(nTag, 0, nonce, k1, k2, encryptor, workBuffer, prevCiphertext);
-            ComputeOmac(hTag, 1, associatedData, k1, k2, encryptor, workBuffer, prevCiphertext);
+            ComputeOmac(nTag, 0, nonce, k1, k2, encryptor, blockScratch);
+            ComputeOmac(hTag, 1, associatedData, k1, k2, encryptor, blockScratch);
 
             // C = CTR_K(N, plaintext)
             if (!plaintext.IsEmpty)
             {
                 nTag.CopyTo(counter);
-                ApplyCtr(encryptor, ciphertext, plaintext, counter, keystream, workBuffer, prevCiphertext);
+                ApplyCtr(encryptor, ciphertext, plaintext, counter, keystream, blockScratch);
             }
 
             // C_tag = OMAC_2(ciphertext)
-            ComputeOmac(cTag, 2, ciphertext, k1, k2, encryptor, workBuffer, prevCiphertext);
+            ComputeOmac(cTag, 2, ciphertext, k1, k2, encryptor, blockScratch);
 
             // Tag = (N ^ H ^ C_tag)[0..tagSize]
             for (var i = 0; i < tagSize; i++)
@@ -314,9 +322,9 @@ internal sealed class AesEaxCore
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(keyArray);
-            SecureMemoryOperations.SecureClear(workBuffer);
-            SecureMemoryOperations.SecureClear(prevCiphertext);
+            ReturnExactKeyBuffer(keyBuffer, rentedFromPool);
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, BlockSize * 2));
+            ArrayPool<byte>.Shared.Return(blockScratch);
             SecureMemoryOperations.SecureClear(k1);
             SecureMemoryOperations.SecureClear(k2);
             SecureMemoryOperations.SecureClear(nTag);
@@ -335,9 +343,8 @@ internal sealed class AesEaxCore
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData)
     {
-        var keyArray = key.ToArray();
-        var workBuffer = new byte[BlockSize];
-        var prevCiphertext = new byte[BlockSize];
+        var keyBuffer = RentExactKeyBuffer(key, out var rentedFromPool);
+        var blockScratch = ArrayPool<byte>.Shared.Rent(BlockSize * 2);
 
         Span<byte> k1 = stackalloc byte[BlockSize];
         Span<byte> k2 = stackalloc byte[BlockSize];
@@ -350,15 +357,16 @@ internal sealed class AesEaxCore
 
         try
         {
-            using var aes = CreateSingleBlockAes(keyArray);
-            using var encryptor = aes.CreateEncryptor();
+            using var aes = CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyBuffer, ZeroIv);
+            Array.Clear(blockScratch, BlockSize, BlockSize);
 
-            GenerateCmacSubkeys(k1, k2, encryptor, workBuffer, prevCiphertext);
+            GenerateCmacSubkeys(k1, k2, encryptor, blockScratch);
 
             // Authenticate BEFORE decrypting: T' = (OMAC_0(N) ^ OMAC_1(H) ^ OMAC_2(C))[0..tau]
-            ComputeOmac(nTag, 0, nonce, k1, k2, encryptor, workBuffer, prevCiphertext);
-            ComputeOmac(hTag, 1, associatedData, k1, k2, encryptor, workBuffer, prevCiphertext);
-            ComputeOmac(cTag, 2, ciphertext, k1, k2, encryptor, workBuffer, prevCiphertext);
+            ComputeOmac(nTag, 0, nonce, k1, k2, encryptor, blockScratch);
+            ComputeOmac(hTag, 1, associatedData, k1, k2, encryptor, blockScratch);
+            ComputeOmac(cTag, 2, ciphertext, k1, k2, encryptor, blockScratch);
 
             for (var i = 0; i < tag.Length; i++)
             {
@@ -375,16 +383,16 @@ internal sealed class AesEaxCore
             if (!ciphertext.IsEmpty)
             {
                 nTag.CopyTo(counter);
-                ApplyCtr(encryptor, plaintext, ciphertext, counter, keystream, workBuffer, prevCiphertext);
+                ApplyCtr(encryptor, plaintext, ciphertext, counter, keystream, blockScratch);
             }
 
             return true;
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(keyArray);
-            SecureMemoryOperations.SecureClear(workBuffer);
-            SecureMemoryOperations.SecureClear(prevCiphertext);
+            ReturnExactKeyBuffer(keyBuffer, rentedFromPool);
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, BlockSize * 2));
+            ArrayPool<byte>.Shared.Return(blockScratch);
             SecureMemoryOperations.SecureClear(k1);
             SecureMemoryOperations.SecureClear(k2);
             SecureMemoryOperations.SecureClear(nTag);
@@ -400,12 +408,11 @@ internal sealed class AesEaxCore
         Span<byte> k1,
         Span<byte> k2,
         ICryptoTransform encryptor,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         Span<byte> zeros = stackalloc byte[BlockSize];
         zeros.Clear();
-        EncryptSingleBlockCbc(encryptor, zeros, k1, workBuffer, prevCiphertext);
+        EncryptSingleBlockCbc(encryptor, zeros, k1, blockScratch);
         DblConstantTime(k1);
         k1.CopyTo(k2);
         DblConstantTime(k2);
@@ -421,8 +428,7 @@ internal sealed class AesEaxCore
         ReadOnlySpan<byte> k1,
         ReadOnlySpan<byte> k2,
         ICryptoTransform encryptor,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         Span<byte> mac = stackalloc byte[BlockSize];
         Span<byte> block = stackalloc byte[BlockSize];
@@ -435,18 +441,18 @@ internal sealed class AesEaxCore
             {
                 // [t]_16 || empty is a single complete 16-byte block: E_K([t]_16 ^ K1)
                 XorBlock(block, k1);
-                EncryptSingleBlockCbc(encryptor, block, output, workBuffer, prevCiphertext);
+                EncryptSingleBlockCbc(encryptor, block, output, blockScratch);
                 return;
             }
 
             // First block is always [t]_16 (non-final since data is non-empty)
-            EncryptSingleBlockCbc(encryptor, block, mac, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, block, mac, blockScratch);
 
             var blockCount = (data.Length + BlockSize - 1) / BlockSize;
             for (var i = 0; i < blockCount - 1; i++)
             {
                 XorBlock(mac, data.Slice(i * BlockSize, BlockSize));
-                EncryptSingleBlockCbc(encryptor, mac, mac, workBuffer, prevCiphertext);
+                EncryptSingleBlockCbc(encryptor, mac, mac, blockScratch);
             }
 
             var lastStart = (blockCount - 1) * BlockSize;
@@ -466,7 +472,7 @@ internal sealed class AesEaxCore
                 XorBlock(mac, k2);
             }
 
-            EncryptSingleBlockCbc(encryptor, mac, output, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, mac, output, blockScratch);
         }
         finally
         {
@@ -481,13 +487,12 @@ internal sealed class AesEaxCore
         ReadOnlySpan<byte> source,
         Span<byte> counter,
         Span<byte> keystream,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         var offset = 0;
         while (offset < source.Length)
         {
-            EncryptSingleBlockCbc(encryptor, counter, keystream, workBuffer, prevCiphertext);
+            EncryptSingleBlockCbc(encryptor, counter, keystream, blockScratch);
 
             var blockLen = Math.Min(BlockSize, source.Length - offset);
             for (var i = 0; i < blockLen; i++)
@@ -537,38 +542,69 @@ internal sealed class AesEaxCore
         }
     }
 
+    private static byte[] RentExactKeyBuffer(ReadOnlySpan<byte> key, out bool rentedFromPool)
+    {
+        if (key.Length == AesConstants.Aes192KeySize)
+        {
+            rentedFromPool = false;
+            var buf = threadAes192KeyBuffer ??= new byte[AesConstants.Aes192KeySize];
+            key.CopyTo(buf);
+            return buf;
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(key.Length);
+        if (rented.Length == key.Length)
+        {
+            rentedFromPool = true;
+            key.CopyTo(rented);
+            return rented;
+        }
+
+        ArrayPool<byte>.Shared.Return(rented);
+        rentedFromPool = false;
+        return key.ToArray();
+    }
+
+    private static void ReturnExactKeyBuffer(byte[] keyBuffer, bool rentedFromPool)
+    {
+        SecureMemoryOperations.SecureClear(keyBuffer);
+        if (rentedFromPool)
+        {
+            ArrayPool<byte>.Shared.Return(keyBuffer);
+        }
+    }
+
     /// <summary>
-    /// Creates an AES instance configured for single-block CBC with a zero IV (never uses ECB mode).
+    /// Creates an AES instance configured for single-block CBC emulation (never uses ECB mode).
+    /// Key and IV are passed directly to <see cref="SymmetricAlgorithm.CreateEncryptor(byte[], byte[])"/>
+    /// to avoid redundant property setter/getter array clones.
     /// </summary>
-    private static Aes CreateSingleBlockAes(byte[] key)
+    private static Aes CreateSingleBlockAes()
     {
         var aes = Aes.Create();
-        aes.Key = key;
         aes.Mode = CipherMode.CBC;
         aes.Padding = PaddingMode.None;
-        aes.IV = new byte[BlockSize];
         return aes;
     }
 
     /// <summary>
-    /// Encrypts a single 16-byte block using a stateful CBC encryptor by XORing out the prior ciphertext block.
-    /// Avoids ECB mode across all target frameworks.
+    /// Encrypts a single 16-byte block using a stateful CBC encryptor by XORing out the prior ciphertext block
+    /// stored in <c>blockScratch[16..32]</c>. Avoids ECB mode across all target frameworks.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void EncryptSingleBlockCbc(
         ICryptoTransform encryptor,
         ReadOnlySpan<byte> input,
         Span<byte> output,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         for (var i = 0; i < BlockSize; i++)
         {
-            workBuffer[i] = (byte)(input[i] ^ prevCiphertext[i]);
+            blockScratch[i] = (byte)(input[i] ^ blockScratch[BlockSize + i]);
         }
 
-        encryptor.TransformBlock(workBuffer, 0, BlockSize, prevCiphertext, 0);
-        prevCiphertext.AsSpan(0, BlockSize).CopyTo(output);
+        encryptor.TransformBlock(blockScratch, 0, BlockSize, blockScratch, BlockSize);
+        blockScratch.AsSpan(BlockSize, BlockSize).CopyTo(output);
     }
 
     private static void ValidateKey(ReadOnlySpan<byte> key)
