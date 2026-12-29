@@ -4,6 +4,9 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+#if NETSTANDARD
+using HeroCrypt.Primitives.AesGcm;
+#endif
 using HeroCrypt.Primitives.AesOcb;
 using HeroCrypt.Primitives.Hkdf;
 using HeroCrypt.Primitives.S2K;
@@ -1025,14 +1028,23 @@ public readonly struct PgpSecretKeyPacket
         {
             if (AeadAlgorithm == 3)
             {
-#if NETSTANDARD
-                throw new PlatformNotSupportedException("AES-GCM secret key decryption requires .NET Core 3.0 or later.");
-#else
                 int plaintextLength = SecretKeyMaterial.Length - TagSize;
                 byte[] plaintext = new byte[plaintextLength];
                 bool authenticated = false;
                 try
                 {
+#if NETSTANDARD
+                    if (!ManagedAesGcm.TryDecrypt(
+                            aeadKey,
+                            IV.Span,
+                            SecretKeyMaterial.Span.Slice(0, plaintextLength),
+                            SecretKeyMaterial.Span.Slice(plaintextLength, TagSize),
+                            plaintext,
+                            associatedData))
+                    {
+                        throw new CryptographicException("AES-GCM secret key authentication failed.");
+                    }
+#else
                     using var gcm = new System.Security.Cryptography.AesGcm(aeadKey, TagSize);
                     gcm.Decrypt(
                         IV.Span,
@@ -1040,6 +1052,7 @@ public readonly struct PgpSecretKeyPacket
                         SecretKeyMaterial.Span.Slice(plaintextLength, TagSize),
                         plaintext,
                         associatedData);
+#endif
                     authenticated = true;
                     return plaintext;
                 }
@@ -1050,7 +1063,6 @@ public readonly struct PgpSecretKeyPacket
                         SecureMemoryOperations.SecureClear(plaintext);
                     }
                 }
-#endif
             }
 
             if (AeadAlgorithm == 2)

@@ -14,8 +14,9 @@ namespace HeroCrypt.Primitives.AesGcm;
 /// IPsec, and many other protocols.
 /// </para>
 /// <para>
-/// <b>Platform Support:</b> AES-GCM is not supported on .NET Standard 2.0.
-/// Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as alternatives.
+/// <b>Platform Support:</b> Supported on all target frameworks (.NET Standard 2.0/2.1 and .NET 8.0–11.0).
+/// Uses hardware-accelerated BCL <c>System.Security.Cryptography.AesGcm</c> on .NET 8.0+ and a
+/// constant-time pure-managed NIST SP 800-38D implementation on .NET Standard 2.0/2.1.
 /// </para>
 /// </remarks>
 /// <example>
@@ -153,7 +154,6 @@ public sealed class AesGcmBuilder : IDisposable
     /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
     /// <exception cref="InvalidOperationException">If key or nonce is not set.</exception>
     /// <exception cref="ArgumentNullException">If plaintext is null.</exception>
-    /// <exception cref="PlatformNotSupportedException">On .NET Standard 2.0.</exception>
     public byte[] Encrypt(byte[] plaintext)
     {
         ArgumentHelper.ThrowIfNull(plaintext);
@@ -167,7 +167,6 @@ public sealed class AesGcmBuilder : IDisposable
     /// <returns>The ciphertext including authentication tag.</returns>
     /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
     /// <exception cref="InvalidOperationException">If key or nonce is not set.</exception>
-    /// <exception cref="PlatformNotSupportedException">On .NET Standard 2.0.</exception>
     public byte[] Encrypt(ReadOnlySpan<byte> plaintext)
     {
         ArgumentHelper.ThrowIfDisposed(disposed, this);
@@ -186,7 +185,6 @@ public sealed class AesGcmBuilder : IDisposable
     /// <exception cref="InvalidOperationException">If key or nonce is not set.</exception>
     /// <exception cref="ArgumentNullException">If ciphertext is null.</exception>
     /// <exception cref="CryptographicException">If authentication fails.</exception>
-    /// <exception cref="PlatformNotSupportedException">On .NET Standard 2.0.</exception>
     public byte[] Decrypt(byte[] ciphertext)
     {
         ArgumentHelper.ThrowIfNull(ciphertext);
@@ -201,7 +199,6 @@ public sealed class AesGcmBuilder : IDisposable
     /// <exception cref="ObjectDisposedException">If the builder has been disposed.</exception>
     /// <exception cref="InvalidOperationException">If key or nonce is not set.</exception>
     /// <exception cref="CryptographicException">If authentication fails.</exception>
-    /// <exception cref="PlatformNotSupportedException">On .NET Standard 2.0.</exception>
     public byte[] Decrypt(ReadOnlySpan<byte> ciphertext)
     {
         ArgumentHelper.ThrowIfDisposed(disposed, this);

@@ -1,6 +1,9 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using HeroCrypt.Operations;
+#if NETSTANDARD
+using HeroCrypt.Primitives.AesGcm;
+#endif
 using HeroCrypt.Primitives.Hkdf;
 using HeroCrypt.Security;
 
@@ -15,27 +18,38 @@ internal static class PgpSeipdAead
         SymmetricCipherAlgorithm cipher, AeadAlgorithm aead, byte chunkSize, byte[] salt,
         SecurityPolicyOptions? policy)
     {
-#if NETSTANDARD
-        throw new PlatformNotSupportedException("AEAD encryption requires .NET Core 3.0 or later.");
-#else
         byte[] aad = CreateHeader(sessionKey, cipher, aead, chunkSize, salt);
         var material = DeriveMaterial(sessionKey, salt, aad, policy);
+        var nonce = new byte[12];
         try
         {
             int size = 1 << (chunkSize + 6);
             int chunks = Math.Max(1, (int)(((long)plaintext.Length + size - 1) / size));
             var result = new byte[checked(plaintext.Length + 16 * chunks + 16)];
-            var nonce = new byte[12];
             material.AsSpan(sessionKey.Length).CopyTo(nonce);
+#if NETSTANDARD
+            var encryptionKey = material.AsSpan(0, sessionKey.Length);
+#else
             using var gcm = new System.Security.Cryptography.AesGcm(material.AsSpan(0, sessionKey.Length), 16);
+#endif
             int inputOffset = 0;
             int outputOffset = 0;
             for (int index = 0; index < chunks; index++)
             {
                 int length = Math.Min(size, plaintext.Length - inputOffset);
                 BinaryPrimitives.WriteUInt64BigEndian(nonce.AsSpan(4), (ulong)index);
+#if NETSTANDARD
+                ManagedAesGcm.Encrypt(
+                    encryptionKey,
+                    nonce,
+                    plaintext.AsSpan(inputOffset, length),
+                    result.AsSpan(outputOffset, length),
+                    result.AsSpan(outputOffset + length, 16),
+                    aad);
+#else
                 gcm.Encrypt(nonce, plaintext.AsSpan(inputOffset, length), result.AsSpan(outputOffset, length),
                     result.AsSpan(outputOffset + length, 16), aad);
+#endif
                 inputOffset += length;
                 outputOffset += length + 16;
             }
@@ -44,22 +58,23 @@ internal static class PgpSeipdAead
             var finalAad = FinalAad(aad, plaintext.Length);
             ReadOnlySpan<byte> empty = [];
             Span<byte> emptyOutput = [];
+#if NETSTANDARD
+            ManagedAesGcm.Encrypt(encryptionKey, nonce, empty, emptyOutput, result.AsSpan(outputOffset, 16), finalAad);
+#else
             gcm.Encrypt(nonce, empty, emptyOutput, result.AsSpan(outputOffset, 16), finalAad);
+#endif
             return result;
         }
         finally
         {
             SecureMemoryOperations.SecureClear(material);
+            SecureMemoryOperations.SecureClear(nonce);
         }
-#endif
     }
 
     internal static byte[] Decrypt(PgpSymEncryptedIntegrityProtectedDataPacket packet,
         byte[] sessionKey, SecurityPolicyOptions? policy)
     {
-#if NETSTANDARD
-        throw new PlatformNotSupportedException("AEAD decryption requires .NET Core 3.0 or later.");
-#else
         byte[] aad = CreateHeader(sessionKey, packet.CipherAlgorithm, packet.AeadAlgorithm,
             packet.ChunkSize, packet.Salt.Span);
         var data = packet.EncryptedData.Span;
@@ -80,20 +95,37 @@ internal static class PgpSeipdAead
 
         var material = DeriveMaterial(sessionKey, packet.Salt.Span, aad, policy);
         var plaintext = new byte[plaintextLength];
+        var nonce = new byte[12];
         bool authenticated = false;
         try
         {
-            var nonce = new byte[12];
             material.AsSpan(sessionKey.Length).CopyTo(nonce);
+#if NETSTANDARD
+            var encryptionKey = material.AsSpan(0, sessionKey.Length);
+#else
             using var gcm = new System.Security.Cryptography.AesGcm(material.AsSpan(0, sessionKey.Length), 16);
+#endif
             int inputOffset = 0;
             int outputOffset = 0;
             for (int index = 0; index < chunks; index++)
             {
                 int length = Math.Min(size, plaintext.Length - outputOffset);
                 BinaryPrimitives.WriteUInt64BigEndian(nonce.AsSpan(4), (ulong)index);
+#if NETSTANDARD
+                if (!ManagedAesGcm.TryDecrypt(
+                        encryptionKey,
+                        nonce,
+                        data.Slice(inputOffset, length),
+                        data.Slice(inputOffset + length, 16),
+                        plaintext.AsSpan(outputOffset, length),
+                        aad))
+                {
+                    throw new CryptographicException("AEAD chunk authentication failed.");
+                }
+#else
                 gcm.Decrypt(nonce, data.Slice(inputOffset, length), data.Slice(inputOffset + length, 16),
                     plaintext.AsSpan(outputOffset, length), aad);
+#endif
                 inputOffset += length + 16;
                 outputOffset += length;
             }
@@ -101,22 +133,34 @@ internal static class PgpSeipdAead
             BinaryPrimitives.WriteUInt64BigEndian(nonce.AsSpan(4), (ulong)chunks);
             ReadOnlySpan<byte> empty = [];
             Span<byte> emptyOutput = [];
+#if NETSTANDARD
+            if (!ManagedAesGcm.TryDecrypt(
+                    encryptionKey,
+                    nonce,
+                    empty,
+                    data.Slice(framedLength, 16),
+                    emptyOutput,
+                    FinalAad(aad, plaintext.Length)))
+            {
+                throw new CryptographicException("AEAD final authentication tag verification failed.");
+            }
+#else
             gcm.Decrypt(nonce, empty, data.Slice(framedLength, 16), emptyOutput, FinalAad(aad, plaintext.Length));
+#endif
             authenticated = true;
             return plaintext;
         }
         finally
         {
             SecureMemoryOperations.SecureClear(material);
+            SecureMemoryOperations.SecureClear(nonce);
             if (!authenticated)
             {
                 SecureMemoryOperations.SecureClear(plaintext);
             }
         }
-#endif
     }
 
-#if !NETSTANDARD
     private static byte[] CreateHeader(byte[] sessionKey, SymmetricCipherAlgorithm cipher,
         AeadAlgorithm aead, byte chunkSize, ReadOnlySpan<byte> salt)
     {
@@ -144,5 +188,4 @@ internal static class PgpSeipdAead
         BinaryPrimitives.WriteUInt64BigEndian(result.AsSpan(5), (ulong)length);
         return result;
     }
-#endif
 }

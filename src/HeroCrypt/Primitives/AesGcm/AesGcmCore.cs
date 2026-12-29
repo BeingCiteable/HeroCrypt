@@ -26,124 +26,12 @@ public readonly struct AesGcmEncryptionResult
 /// NIST SP 800-38D compliant AEAD cipher.
 /// </summary>
 /// <remarks>
-/// AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 as an alternative.
+/// Supported across all target frameworks: uses hardware-accelerated BCL
+/// <c>System.Security.Cryptography.AesGcm</c> on .NET 8.0+ and the constant-time
+/// pure-managed <see cref="ManagedAesGcm"/> implementation on .NET Standard 2.0/2.1.
 /// </remarks>
 internal sealed class AesGcmCore
 {
-#if NETSTANDARD
-    /// <summary>
-    /// Initializes a new instance of the <see cref="AesGcmCore"/> class.
-    /// </summary>
-    /// <param name="policy">The security policy to use. Ignored on .NET Standard where AES-GCM is unsupported.</param>
-    public AesGcmCore(SecurityPolicyOptions? policy = null)
-    {
-        _ = policy;
-    }
-
-    /// <summary>
-    /// Encrypts plaintext using AES-GCM.
-    /// </summary>
-    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard 2.0.</exception>
-    public AesGcmEncryptionResult Encrypt(
-        ReadOnlySpan<byte> plaintext,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> nonce = default,
-        ReadOnlySpan<byte> associatedData = default,
-        bool deterministicMode = false)
-    {
-        _ = plaintext;
-        _ = key;
-        _ = nonce;
-        _ = associatedData;
-        _ = deterministicMode;
-        throw new PlatformNotSupportedException("AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative.");
-    }
-
-    /// <summary>
-    /// Decrypts ciphertext using AES-GCM.
-    /// </summary>
-    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard 2.0.</exception>
-    public byte[] Decrypt(
-        ReadOnlySpan<byte> ciphertext,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> nonce,
-        ReadOnlySpan<byte> associatedData = default)
-    {
-        throw new PlatformNotSupportedException("AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative.");
-    }
-
-    /// <summary>
-    /// Encrypts plaintext using AES-GCM into caller-provided buffers.
-    /// </summary>
-    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
-    public bool TryEncrypt(
-        Span<byte> ciphertext,
-        Span<byte> tag,
-        ReadOnlySpan<byte> plaintext,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> nonce,
-        ReadOnlySpan<byte> associatedData = default)
-        => TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData);
-
-    /// <summary>
-    /// Decrypts ciphertext using AES-GCM into a caller-provided buffer.
-    /// </summary>
-    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
-    public bool TryDecrypt(
-        Span<byte> plaintext,
-        ReadOnlySpan<byte> ciphertext,
-        ReadOnlySpan<byte> tag,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> nonce,
-        ReadOnlySpan<byte> associatedData = default)
-        => TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
-
-    /// <summary>
-    /// Stateless AES-GCM encryption into caller-provided buffers.
-    /// </summary>
-    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
-    internal static bool TryEncryptStatic(
-        Span<byte> ciphertext,
-        Span<byte> tag,
-        ReadOnlySpan<byte> plaintext,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> nonce,
-        ReadOnlySpan<byte> associatedData = default,
-        SecurityPolicyOptions? policy = null)
-    {
-        _ = ciphertext;
-        _ = tag;
-        _ = plaintext;
-        _ = key;
-        _ = nonce;
-        _ = associatedData;
-        _ = policy;
-        throw new PlatformNotSupportedException("AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative.");
-    }
-
-    /// <summary>
-    /// Stateless AES-GCM decryption into a caller-provided buffer.
-    /// </summary>
-    /// <exception cref="PlatformNotSupportedException">AES-GCM is not supported on .NET Standard.</exception>
-    internal static bool TryDecryptStatic(
-        Span<byte> plaintext,
-        ReadOnlySpan<byte> ciphertext,
-        ReadOnlySpan<byte> tag,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> nonce,
-        ReadOnlySpan<byte> associatedData = default,
-        SecurityPolicyOptions? policy = null)
-    {
-        _ = plaintext;
-        _ = ciphertext;
-        _ = tag;
-        _ = key;
-        _ = nonce;
-        _ = associatedData;
-        _ = policy;
-        throw new PlatformNotSupportedException("AES-GCM is not supported on .NET Standard 2.0. Use ChaCha20-Poly1305 or XChaCha20-Poly1305 as an alternative.");
-    }
-#else
     private const int NONCE_SIZE = 12;
     private const int TAG_SIZE = 16;
 
@@ -225,8 +113,12 @@ internal sealed class AesGcmCore
             return false;
         }
 
+#if NETSTANDARD
+        ManagedAesGcm.Encrypt(key, nonce, plaintext, ciphertext[..plaintext.Length], tag[..TAG_SIZE], associatedData);
+#else
         using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
         aesGcm.Encrypt(nonce, plaintext, ciphertext[..plaintext.Length], tag[..TAG_SIZE], associatedData);
+#endif
         return true;
     }
 
@@ -259,6 +151,9 @@ internal sealed class AesGcmCore
             return false;
         }
 
+#if NETSTANDARD
+        return ManagedAesGcm.TryDecrypt(key, nonce, ciphertext, tag, plaintextOut, associatedData);
+#else
         try
         {
             using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
@@ -275,7 +170,9 @@ internal sealed class AesGcmCore
             SecureMemoryOperations.SecureClear(plaintextOut);
             return false;
         }
+#endif
     }
+
     /// <summary>
     /// Encrypts plaintext using AES-GCM.
     /// </summary>
@@ -331,8 +228,12 @@ internal sealed class AesGcmCore
         var ciphertextOnly = ciphertext.AsSpan(0, plaintext.Length);
         var tag = ciphertext.AsSpan(plaintext.Length, TAG_SIZE);
 
+#if NETSTANDARD
+        ManagedAesGcm.Encrypt(key, nonceArray, plaintext, ciphertextOnly, tag, associatedData);
+#else
         using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
         aesGcm.Encrypt(nonceArray, plaintext, ciphertextOnly, tag, associatedData);
+#endif
 
         return new AesGcmEncryptionResult
         {
@@ -374,6 +275,15 @@ internal sealed class AesGcmCore
         var ciphertextOnly = ciphertext[..plaintextLength];
         var tag = ciphertext.Slice(plaintextLength, TAG_SIZE);
 
+#if NETSTANDARD
+        if (!ManagedAesGcm.TryDecrypt(key, nonce, ciphertextOnly, tag, plaintext, associatedData))
+        {
+            SecureMemoryOperations.SecureClear(plaintext);
+            throw new CryptographicException("AES-GCM decryption failed: authentication tag mismatch.");
+        }
+
+        return plaintext;
+#else
         try
         {
             using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
@@ -390,6 +300,7 @@ internal sealed class AesGcmCore
             SecureMemoryOperations.SecureClear(plaintext);
             throw;
         }
+#endif
     }
 
     /// <summary>
@@ -411,5 +322,4 @@ internal sealed class AesGcmCore
                 nameof(nonce));
         }
     }
-#endif
 }
