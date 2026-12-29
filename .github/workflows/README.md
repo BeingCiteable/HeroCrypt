@@ -109,11 +109,12 @@ the expected package is available and verified.
 ## Local validation helpers
 
 ```bash
-python3 -m unittest discover -s scripts -p 'test_release_validation.py' -v
-python3 scripts/release_validation.py --help
-python3 scripts/release_smoke.py --help
+node --test scripts/test_release_validation.ts
+node scripts/release_validation.ts --help
+node scripts/release_smoke.ts --help
 ```
 
-The Python validators use the standard library. The smoke test additionally needs
-the pinned .NET SDK and supported runtimes. See [test status](../../TEST_STATUS.md)
-and [production scope](../../PRODUCTION_READINESS.md) for evidence and limitations.
+The Node 24 TypeScript validators use only the Node.js standard library (zero
+dependencies, no build step). The smoke test additionally needs the pinned .NET
+SDK and supported runtimes. See [test status](../../TEST_STATUS.md) and
+[production scope](../../PRODUCTION_READINESS.md) for evidence and limitations.

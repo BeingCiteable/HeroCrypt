@@ -48,10 +48,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       - name: Require the complete exact-source main CI run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/release_ci.py --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
+        run: node scripts/release_ci.ts --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
 
       - name: Extract build configuration
         id: config
@@ -81,7 +86,7 @@ jobs:
           printf '\nSource commit: %s\nWorkflow run: %s/actions/runs/%s\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$RELEASE_ARTIFACTS/toolchain.txt"
 
       - name: Test release validation gates
-        run: python3 -m unittest discover -s scripts -p 'test_release_validation.py' -v
+        run: node --test scripts/test_release_validation.ts
 
       - name: Restore locked dependencies and fail closed on audit errors
         run: |
@@ -103,19 +108,19 @@ jobs:
       - name: Pack and validate the tested Release build
         run: |
           dotnet pack src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-build --no-restore --output "$RELEASE_ARTIFACTS" -p:ContinuousIntegrationBuild=true -p:RepositoryBranch=refs/heads/main "-p:PackageVersion=$RELEASE_VERSION" "-p:Version=$RELEASE_VERSION" "-p:RepositoryCommit=$GITHUB_SHA"
-          python3 scripts/release_validation.py validate "$RELEASE_ARTIFACTS/HeroCrypt.$RELEASE_VERSION.nupkg" "$RELEASE_ARTIFACTS/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          node scripts/release_validation.ts validate "$RELEASE_ARTIFACTS/HeroCrypt.$RELEASE_VERSION.nupkg" "$RELEASE_ARTIFACTS/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
 
       - name: Rebuild and compare every package payload byte
         run: |
           dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --no-incremental -p:GeneratePackageOnBuild=false -p:ContinuousIntegrationBuild=true -p:RepositoryBranch=refs/heads/main "-p:Version=$RELEASE_VERSION" "-p:PackageVersion=$RELEASE_VERSION" "-p:RepositoryCommit=$GITHUB_SHA"
           dotnet pack src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-build --no-restore --output "$RUNNER_TEMP/rebuilt-packages" -p:ContinuousIntegrationBuild=true -p:RepositoryBranch=refs/heads/main "-p:PackageVersion=$RELEASE_VERSION" "-p:Version=$RELEASE_VERSION" "-p:RepositoryCommit=$GITHUB_SHA"
           for extension in nupkg snupkg; do
-            python3 scripts/release_validation.py compare "$RELEASE_ARTIFACTS/HeroCrypt.$RELEASE_VERSION.$extension" "$RUNNER_TEMP/rebuilt-packages/HeroCrypt.$RELEASE_VERSION.$extension"
+            node scripts/release_validation.ts compare "$RELEASE_ARTIFACTS/HeroCrypt.$RELEASE_VERSION.$extension" "$RUNNER_TEMP/rebuilt-packages/HeroCrypt.$RELEASE_VERSION.$extension"
           done
           git diff --exit-code
 
       - name: Smoke-test the packaged public APIs on every runtime
-        run: python3 scripts/release_smoke.py "$RELEASE_ARTIFACTS" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA"
+        run: node scripts/release_smoke.ts "$RELEASE_ARTIFACTS" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA"
 
       - name: Install Microsoft SBOM tool
         run: |
@@ -210,19 +215,14 @@ jobs:
 
           # Put prepared security and migration guidance before generated PR notes.
           # Resolve repository-relative Markdown links against the immutable commit.
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          from scripts.release_validation import release_notes_section
-
-          section = release_notes_section(
-              Path("CHANGELOG.md").read_text(), os.environ["RELEASE_VERSION"],
-              os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"],
-          )
-          temporary = Path(os.environ["RUNNER_TEMP"])
-          notes = section + "\n\n" + (temporary / "auto-notes.md").read_text() + (temporary / "release-footer.md").read_text()
-          (temporary / "release-notes.md").write_text(notes)
-          PY
+          node scripts/release_validation.ts release-notes \
+            --changelog CHANGELOG.md \
+            --version "$RELEASE_VERSION" \
+            --repository "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" \
+            --auto-notes "$RUNNER_TEMP/auto-notes.md" \
+            --footer "$RUNNER_TEMP/release-footer.md" \
+            --output "$RUNNER_TEMP/release-notes.md"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -237,7 +237,7 @@ jobs:
           test ! -s "$RUNNER_TEMP/existing-tag" || { echo "Tag appeared while building"; exit 1; }
           (cd "$RELEASE_ARTIFACTS" && sha256sum *.nupkg *.snupkg *.json toolchain.txt > SHA256SUMS)
           # Recheck just before publication in case CI was rerun during this build.
-          python3 scripts/release_ci.py --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
+          node scripts/release_ci.ts --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
           # Atomically reserve the new tag; a racing preexisting tag fails here.
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v${RELEASE_VERSION}" -f sha="$GITHUB_SHA"
           gh release create "v${RELEASE_VERSION}" \

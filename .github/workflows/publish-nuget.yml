@@ -104,6 +104,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       - name: Verify immutable release source and tag
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_RELEASE_SHA"
@@ -113,7 +118,7 @@ jobs:
       - name: Require complete exact-source main CI, including manual recovery
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/release_ci.py --repository "$GITHUB_REPOSITORY" --commit "$EXPECTED_RELEASE_SHA"
+        run: node scripts/release_ci.ts --repository "$GITHUB_REPOSITORY" --commit "$EXPECTED_RELEASE_SHA"
 
       - name: Extract pinned build configuration
         id: config
@@ -149,7 +154,7 @@ jobs:
       - name: Validate checksums, package contents and source identity
         run: |
           (cd packages && sha256sum --check --strict SHA256SUMS)
-          python3 scripts/release_validation.py validate "packages/HeroCrypt.$RELEASE_VERSION.nupkg" "packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$EXPECTED_RELEASE_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          node scripts/release_validation.ts validate "packages/HeroCrypt.$RELEASE_VERSION.nupkg" "packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$EXPECTED_RELEASE_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
 
       - name: Independently rebuild the verified source before trusting release assets
         run: |
@@ -162,9 +167,9 @@ jobs:
           dotnet restore src/HeroCrypt/HeroCrypt.csproj --locked-mode --force --no-http-cache --configfile "$RUNNER_TEMP/rebuild-nuget.config" -p:NuGetAudit=true -p:NuGetAuditMode=all -p:NuGetAuditLevel=low -p:TreatWarningsAsErrors=true
           dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --no-incremental -p:GeneratePackageOnBuild=false -p:ContinuousIntegrationBuild=true -p:RepositoryBranch=refs/heads/main "-p:Version=$RELEASE_VERSION" "-p:PackageVersion=$RELEASE_VERSION" "-p:RepositoryCommit=$EXPECTED_RELEASE_SHA"
           dotnet pack src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-build --no-restore --output "$RUNNER_TEMP/source-rebuilt" -p:ContinuousIntegrationBuild=true -p:RepositoryBranch=refs/heads/main "-p:PackageVersion=$RELEASE_VERSION" "-p:Version=$RELEASE_VERSION" "-p:RepositoryCommit=$EXPECTED_RELEASE_SHA"
-          python3 scripts/release_validation.py validate "$RUNNER_TEMP/source-rebuilt/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/source-rebuilt/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$EXPECTED_RELEASE_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          node scripts/release_validation.ts validate "$RUNNER_TEMP/source-rebuilt/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/source-rebuilt/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$EXPECTED_RELEASE_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           for extension in nupkg snupkg; do
-            python3 scripts/release_validation.py compare "$RUNNER_TEMP/source-rebuilt/HeroCrypt.$RELEASE_VERSION.$extension" "packages/HeroCrypt.$RELEASE_VERSION.$extension"
+            node scripts/release_validation.ts compare "$RUNNER_TEMP/source-rebuilt/HeroCrypt.$RELEASE_VERSION.$extension" "packages/HeroCrypt.$RELEASE_VERSION.$extension"
           done
           git diff --exit-code
           test "$(git rev-parse HEAD)" = "$EXPECTED_RELEASE_SHA"

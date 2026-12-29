@@ -151,9 +151,20 @@ jobs:
     needs: build-and-test
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
 
     steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+
     - name: Download Linux coverage
       run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name test-results-ubuntu-latest-net10.0 --dir TestResults
       env:
@@ -161,30 +172,7 @@ jobs:
 
     - name: Validate coverage and publish summary
       shell: bash
-      run: |
-        python3 - <<'PY'
-        import glob
-        import os
-        import xml.etree.ElementTree as ET
-
-        reports = glob.glob('TestResults/coverage.cobertura*.xml')
-        if len(reports) != 1:
-            raise SystemExit(f'Expected one Cobertura report, found {len(reports)}')
-
-        coverage = ET.parse(reports[0]).getroot()
-        if coverage.tag != 'coverage':
-            raise SystemExit('Cobertura report has no coverage root element')
-
-        valid = int(coverage.attrib['lines-valid'])
-        covered = int(coverage.attrib['lines-covered'])
-        rate = float(coverage.attrib['line-rate'])
-        if valid <= 0 or not 0 <= covered <= valid or not 0 <= rate <= 1:
-            raise SystemExit('Cobertura report contains invalid coverage totals')
-
-        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-            summary.write(f'## Test coverage\n\n{covered:,} of {valid:,} lines covered ({rate:.1%}).\n')
-            summary.write('The Cobertura report is available in the Linux .NET 10 test artifact.\n')
-        PY
+      run: node scripts/ci_helpers.ts verify-coverage
 
   code-quality:
     name: Code Quality
@@ -236,8 +224,13 @@ jobs:
       with:
         dotnet-version: ${{ needs.setup.outputs.versions }}
 
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+
     - name: Test package validation gates
-      run: python -m unittest discover -s scripts -p 'test_release_validation.py' -v
+      run: node --test scripts/test_release_validation.ts
 
     - name: Restore locked dependencies and fail closed on audit errors
       run: |
@@ -255,15 +248,15 @@ jobs:
         for iteration in first second; do
           dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --no-incremental -p:GeneratePackageOnBuild=false -p:ContinuousIntegrationBuild=true "-p:Version=$RELEASE_VERSION" "-p:PackageVersion=$RELEASE_VERSION" "-p:RepositoryCommit=$GITHUB_SHA"
           dotnet pack src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-build --no-restore --output "$RUNNER_TEMP/$iteration" -p:ContinuousIntegrationBuild=true "-p:PackageVersion=$RELEASE_VERSION" "-p:Version=$RELEASE_VERSION" "-p:RepositoryCommit=$GITHUB_SHA"
-          python scripts/release_validation.py validate "$RUNNER_TEMP/$iteration/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/$iteration/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          node scripts/release_validation.ts validate "$RUNNER_TEMP/$iteration/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/$iteration/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
         done
         for extension in nupkg snupkg; do
-          python scripts/release_validation.py compare "$RUNNER_TEMP/first/HeroCrypt.$RELEASE_VERSION.$extension" "$RUNNER_TEMP/second/HeroCrypt.$RELEASE_VERSION.$extension"
+          node scripts/release_validation.ts compare "$RUNNER_TEMP/first/HeroCrypt.$RELEASE_VERSION.$extension" "$RUNNER_TEMP/second/HeroCrypt.$RELEASE_VERSION.$extension"
         done
         git diff --exit-code
 
     - name: Smoke-test packaged public APIs on each runtime
-      run: python scripts/release_smoke.py "$RUNNER_TEMP/first" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA"
+      run: node scripts/release_smoke.ts "$RUNNER_TEMP/first" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA"
 
     - name: Upload validated package artifacts
       uses: actions/upload-artifact@v7
@@ -298,24 +291,17 @@ jobs:
       uses: actions/setup-dotnet@v6
       with:
         dotnet-version: ${{ env.RC_SDK }}
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
     - name: Verify exact source and package identity
       shell: bash
       run: |
         mkdir -p "$RUNNER_TEMP/net11-evidence"
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-        python scripts/release_validation.py validate "$RUNNER_TEMP/net11-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/net11-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-        python - <<'PY'
-        import hashlib, json, os, platform, subprocess
-        from pathlib import Path
-        package = Path(os.environ["RUNNER_TEMP"]) / "net11-packages" / ("HeroCrypt." + os.environ["RELEASE_VERSION"] + ".nupkg")
-        digest = hashlib.sha256(package.read_bytes()).hexdigest()
-        record = {key: os.environ.get(key) for key in ("GITHUB_SHA", "GITHUB_REF", "GITHUB_EVENT_NAME", "PR_HEAD_SHA", "PR_BASE_SHA", "RC_SDK", "RC_RUNTIME", "RELEASE_VERSION", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-        record.update(package_id="HeroCrypt", package_sha256=digest, tree=subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(), os=platform.platform(), rid="linux-x64", scope=".NET 11 GA Linux x64 consumer only; not all-OS or WASM; no publication")
-        (Path(os.environ["RUNNER_TEMP"]) / "net11-evidence/identity.json").write_text(json.dumps(record, indent=2))
-        with open(os.environ["GITHUB_ENV"], "a") as stream:
-            stream.write("PACKAGE_SHA256=" + digest + "\n")
-        print(json.dumps(record, indent=2))
-        PY
+        node scripts/release_validation.ts validate "$RUNNER_TEMP/net11-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/net11-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+        node scripts/ci_helpers.ts write-consumer-identity --packages-dir "$RUNNER_TEMP/net11-packages" --evidence-dir "$RUNNER_TEMP/net11-evidence" --rid linux-x64 --scope ".NET 11 GA Linux x64 consumer only; not all-OS or WASM; no publication"
     - name: Execute .NET 11 GA JIT and native consumers with negative controls
       shell: bash
       run: |
@@ -323,8 +309,8 @@ jobs:
         dotnet_path="$(realpath "$(command -v dotnet)")"
         (cd "$RUNNER_TEMP" && "$dotnet_path" --info) | tee "$RUNNER_TEMP/net11-evidence/toolchain.log"
         common=("$RUNNER_TEMP/net11-packages" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --sha256 "$PACKAGE_SHA256" --framework net11.0 --dotnet "$dotnet_path" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --verify-execution)
-        python scripts/release_smoke.py "${common[@]}" 2>&1 | tee "$RUNNER_TEMP/net11-evidence/jit.log"
-        python scripts/release_smoke.py "${common[@]}" --aot --rid linux-x64 2>&1 | tee "$RUNNER_TEMP/net11-evidence/aot.log"
+        node scripts/release_smoke.ts "${common[@]}" 2>&1 | tee "$RUNNER_TEMP/net11-evidence/jit.log"
+        node scripts/release_smoke.ts "${common[@]}" --aot --rid linux-x64 2>&1 | tee "$RUNNER_TEMP/net11-evidence/aot.log"
         git diff --exit-code
     - name: Retain .NET 11 GA consumer evidence
       if: always()
@@ -360,48 +346,21 @@ jobs:
       uses: actions/setup-dotnet@v6
       with:
         dotnet-version: ${{ env.RC_SDK }}
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
     - name: Verify exact source and package identity
       shell: bash
       run: |
         mkdir -p "$RUNNER_TEMP/windows-net11-evidence"
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-        python scripts/release_validation.py validate "$RUNNER_TEMP/windows-net11-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/windows-net11-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-        python - <<'PY'
-        import hashlib, json, os, platform, subprocess
-        from pathlib import Path
-        package = Path(os.environ["RUNNER_TEMP"]) / "windows-net11-packages" / ("HeroCrypt." + os.environ["RELEASE_VERSION"] + ".nupkg")
-        digest = hashlib.sha256(package.read_bytes()).hexdigest()
-        record = {key: os.environ.get(key) for key in ("GITHUB_SHA", "GITHUB_REF", "GITHUB_EVENT_NAME", "PR_HEAD_SHA", "PR_BASE_SHA", "RC_SDK", "RC_RUNTIME", "RELEASE_VERSION", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-        record.update(package_id="HeroCrypt", package_sha256=digest, tree=subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(), os=platform.platform(), rid="win-x64", scope=".NET 11 GA Windows x64 managed JIT consumer only; not all-OS or WASM; no publication")
-        (Path(os.environ["RUNNER_TEMP"]) / "windows-net11-evidence/identity.json").write_text(json.dumps(record, indent=2))
-        with open(os.environ["GITHUB_ENV"], "a") as stream:
-            stream.write("PACKAGE_SHA256=" + digest + "\n")
-        print(json.dumps(record, indent=2))
-        PY
+        node scripts/release_validation.ts validate "$RUNNER_TEMP/windows-net11-packages/HeroCrypt.$RELEASE_VERSION.nupkg" "$RUNNER_TEMP/windows-net11-packages/HeroCrypt.$RELEASE_VERSION.snupkg" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+        node scripts/ci_helpers.ts write-consumer-identity --packages-dir "$RUNNER_TEMP/windows-net11-packages" --evidence-dir "$RUNNER_TEMP/windows-net11-evidence" --rid win-x64 --scope ".NET 11 GA Windows x64 managed JIT consumer only; not all-OS or WASM; no publication"
     - name: Execute Windows .NET 11 GA JIT consumer with negative controls
       shell: bash
       run: |
-        python - <<'PYTHON'
-        import os, re, shutil, subprocess, sys
-        from pathlib import Path
-        root = Path(os.environ["RUNNER_TEMP"])
-        dotnet = str(Path(shutil.which("dotnet")).resolve())
-        info = subprocess.check_output([dotnet, "--info"], cwd=root, text=True)
-        (root / "windows-net11-evidence/toolchain.log").write_text(info)
-        print(info, flush=True)
-        if not re.search(r"(?m)^\s*RID:\s*win-x64\s*$", info):
-            raise SystemExit("Expected Windows x64 SDK host RID")
-        command = [sys.executable, "scripts/release_smoke.py", str(root / "windows-net11-packages"),
-                   "--version", os.environ["RELEASE_VERSION"], "--commit", os.environ["GITHUB_SHA"],
-                   "--sha256", os.environ["PACKAGE_SHA256"], "--framework", "net11.0", "--dotnet", dotnet,
-                   "--sdk-version", os.environ["RC_SDK"], "--runtime-version", os.environ["RC_RUNTIME"],
-                   "--verify-execution"]
-        with (root / "windows-net11-evidence/jit.log").open("w") as log:
-            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
-        print((root / "windows-net11-evidence/jit.log").read_text(), flush=True)
-        if result.returncode:
-            raise SystemExit(result.returncode)
-        PYTHON
+        node scripts/ci_helpers.ts run-windows-consumer --packages-dir "$RUNNER_TEMP/windows-net11-packages" --evidence-dir "$RUNNER_TEMP/windows-net11-evidence" --version "$RELEASE_VERSION" --commit "$GITHUB_SHA" --sha256 "$PACKAGE_SHA256" --framework net11.0 --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --rid win-x64 --verify-execution
         git diff --exit-code
     - name: Retain Windows .NET 11 GA consumer evidence
       if: always()
@@ -438,10 +397,14 @@ jobs:
       uses: actions/setup-dotnet@v6
       with:
         dotnet-version: ${{ env.RC_SDK }}
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
     - name: Execute complete suite on exact .NET 11 GA runtime
       shell: bash
       run: |
-        python scripts/rc_full_tests.py --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/net11-full-suite"
+        node scripts/rc_full_tests.ts --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/net11-full-suite"
         git diff --exit-code
     - name: Retain full .NET 11 GA suite evidence
       if: always()
@@ -473,10 +436,14 @@ jobs:
       uses: actions/setup-dotnet@v6
       with:
         dotnet-version: ${{ env.RC_SDK }}
+    - name: Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
     - name: Compile original TFMs and execute complete suite
       shell: bash
       run: |
-        python scripts/rc_compile_tests.py --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/net11-compiler"
+        node scripts/rc_compile_tests.ts --dotnet "$(realpath "$(command -v dotnet)")" --sdk-version "$RC_SDK" --runtime-version "$RC_RUNTIME" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/net11-compiler"
         git diff --exit-code
     - name: Retain .NET 11 GA compiler evidence
       if: always()
