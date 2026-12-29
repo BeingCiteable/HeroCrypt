@@ -1,14 +1,14 @@
-#if NET10_0_OR_GREATER
-#pragma warning disable SYSLIB5006 // SLH-DSA wrapper uses experimental APIs in .NET 10+
 using System.Security.Cryptography;
 using System.Text;
+using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.SlhDsa;
 
 /// <summary>
 /// Fluent builder for SLH-DSA (Stateless Hash-Based Digital Signature Algorithm) operations.
-/// Provides an intuitive API for quantum-resistant hash-based signatures (SHA2 and SHAKE variants).
+/// Provides an intuitive API for quantum-resistant hash-based signatures (SHA2 and SHAKE variants)
+/// across all target frameworks and operating systems.
 /// </summary>
 public class SlhDsaBuilder : IDisposable
 {
@@ -26,18 +26,9 @@ public class SlhDsaBuilder : IDisposable
     /// Creates a new SLH-DSA builder instance.
     /// </summary>
     /// <returns>A new builder instance.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown if SLH-DSA is not supported on this platform.</exception>
     public static SlhDsaBuilder Create()
     {
-        var core = new SlhDsaCore();
-        if (!core.IsSupported())
-        {
-            throw new PlatformNotSupportedException(
-                "SLH-DSA is not supported on this platform. " +
-                "Requires .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+.");
-        }
-
-        return new SlhDsaBuilder(core);
+        return new SlhDsaBuilder(new SlhDsaCore());
     }
 
     private SlhDsaBuilder(SlhDsaCore core)
@@ -115,7 +106,7 @@ public class SlhDsaBuilder : IDisposable
     public SlhDsaBuilder WithPublicKey(string publicKeyPem)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(publicKeyPem);
+        PqcPemHelper.ThrowIfNull(publicKeyPem);
 
         ClearRawPublicKey();
         this.publicKeyPem = publicKeyPem;
@@ -145,7 +136,7 @@ public class SlhDsaBuilder : IDisposable
     public SlhDsaBuilder WithKeyPair(SlhDsaCore.SlhDsaKeyPair keyPair)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(keyPair);
+        PqcPemHelper.ThrowIfNull(keyPair);
 
         this.keyPair = keyPair;
         return this;
@@ -160,7 +151,7 @@ public class SlhDsaBuilder : IDisposable
     public SlhDsaBuilder WithData(byte[] data)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(data);
         return WithData(data.AsSpan());
     }
 
@@ -186,7 +177,7 @@ public class SlhDsaBuilder : IDisposable
     public SlhDsaBuilder WithData(string data)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(data);
+        PqcPemHelper.ThrowIfNull(data);
 
         ClearData();
         this.data = Encoding.UTF8.GetBytes(data);
@@ -306,7 +297,7 @@ public class SlhDsaBuilder : IDisposable
     public bool Verify(byte[] signature)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(signature);
+        PqcPemHelper.ThrowIfNull(signature);
         return Verify(signature.AsSpan());
     }
 
@@ -399,8 +390,6 @@ public class SlhDsaBuilder : IDisposable
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
+        PqcPemHelper.ThrowIfDisposed(disposed, this);
     }
 }
-#pragma warning restore SYSLIB5006
-#endif

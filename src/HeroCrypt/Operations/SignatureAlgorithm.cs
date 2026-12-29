@@ -80,19 +80,19 @@ public enum SignatureAlgorithm
     MLDsa65,
     /// <summary>ML-DSA-87 post-quantum signature (256-bit security, .NET 10+).</summary>
     MLDsa87,
-
-    // SLH-DSA Post-Quantum Signatures (.NET 10+)
-    /// <summary>SLH-DSA-SHA2-128f post-quantum signature (fast, 128-bit security, .NET 10+).</summary>
-    SlhDsaSha2_128f,
-    /// <summary>SLH-DSA-SHA2-128s post-quantum signature (small, 128-bit security, .NET 10+).</summary>
-    SlhDsaSha2_128s,
-    /// <summary>SLH-DSA-SHA2-192f post-quantum signature (fast, 192-bit security, .NET 10+).</summary>
-    SlhDsaSha2_192f,
-    /// <summary>SLH-DSA-SHA2-192s post-quantum signature (small, 192-bit security, .NET 10+).</summary>
-    SlhDsaSha2_192s,
-    /// <summary>SLH-DSA-SHA2-256f post-quantum signature (fast, 256-bit security, .NET 10+).</summary>
-    SlhDsaSha2_256f,
-    /// <summary>SLH-DSA-SHA2-256s post-quantum signature (small, 256-bit security, .NET 10+).</summary>
-    SlhDsaSha2_256s,
 #endif
+
+    // SLH-DSA Post-Quantum Signatures (FIPS 205, all target frameworks; explicit value preserves net10.0+ ABI)
+    /// <summary>SLH-DSA-SHA2-128f post-quantum signature (fast, 128-bit security).</summary>
+    SlhDsaSha2_128f = 23,
+    /// <summary>SLH-DSA-SHA2-128s post-quantum signature (small, 128-bit security).</summary>
+    SlhDsaSha2_128s,
+    /// <summary>SLH-DSA-SHA2-192f post-quantum signature (fast, 192-bit security).</summary>
+    SlhDsaSha2_192f,
+    /// <summary>SLH-DSA-SHA2-192s post-quantum signature (small, 192-bit security).</summary>
+    SlhDsaSha2_192s,
+    /// <summary>SLH-DSA-SHA2-256f post-quantum signature (fast, 256-bit security).</summary>
+    SlhDsaSha2_256f,
+    /// <summary>SLH-DSA-SHA2-256s post-quantum signature (small, 256-bit security).</summary>
+    SlhDsaSha2_256s,
 }

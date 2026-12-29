@@ -21,12 +21,12 @@ using HeroCrypt.Primitives.Rsa;
 using HeroCrypt.Primitives.S2K;
 using HeroCrypt.Primitives.Scrypt;
 using HeroCrypt.Primitives.Secp256k1;
+using HeroCrypt.Primitives.SlhDsa;
 using HeroCrypt.Primitives.XChaCha20Poly1305;
 using HeroCrypt.Primitives.XSalsa20;
 #if NET10_0_OR_GREATER
 using HeroCrypt.Primitives.MLDsa;
 using HeroCrypt.Primitives.MLKem;
-using HeroCrypt.Primitives.SlhDsa;
 #endif
 
 namespace HeroCrypt;
@@ -442,16 +442,16 @@ public static partial class HeroCryptBuilder
     /// </remarks>
     /// <returns>An ML-KEM builder instance.</returns>
     public static MLKemBuilder MLKem() => MLKemBuilder.Create();
+#pragma warning restore SYSLIB5006
+#endif
 
     /// <summary>
     /// Creates an SLH-DSA (Stateless Hash-Based Digital Signature Algorithm) builder.
     /// </summary>
     /// <remarks>
-    /// SLH-DSA (formerly SPHINCS+) is a post-quantum digital signature algorithm
-    /// based on hash functions. Provides conservative quantum-resistant signatures.
+    /// SLH-DSA (formerly SPHINCS+, NIST FIPS 205) is a post-quantum digital signature algorithm
+    /// based on hash functions. Available across all target frameworks and operating systems.
     /// </remarks>
     /// <returns>An SLH-DSA builder instance.</returns>
     public static SlhDsaBuilder SlhDsa() => SlhDsaBuilder.Create();
-#pragma warning restore SYSLIB5006
-#endif
 }
