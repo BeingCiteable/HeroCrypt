@@ -17,9 +17,9 @@ The release process must establish these gates for the exact source commit:
   compile both `.NET Standard 2.0` and `2.1` library targets and run standalone
   `.NET Standard 2.0/2.1` consumer verification checks
 - Standards-vector, independent-implementation and tamper/negative regressions
-  for the supported cryptographic paths (all 36/36 `Operations/*` algorithms implemented as of v1.4.0)
+  for the supported cryptographic paths (all 36/36 `Operations/*` algorithms implemented)
 - Dependency vulnerability checks, warnings-as-errors, XML documentation checks, and formatting checks
-- Package identity, source commit, 6-TFM target-framework contents, license and notices
+- Package identity, source commit, 6-TFM target-framework contents, Native AOT / trim checks (`net8.0`–`net11.0`), license and notices
 - Package consumer smoke tests and repeated-build payload comparisons on Ubuntu
   and Windows across the supported .NET runtimes
 - An immutable new version, prepared migration notes and a verified publication
@@ -38,10 +38,9 @@ specific profile rather than infer interoperability from the library name.
 | Signatures | Supported v4/v6 RSA and Ed25519 paths, RFC framing and salted v6 hashing | Trust in the actual signing key remains application policy |
 | Ring encryption recipients | Current authenticated encryption flags, exact bindings, expiration and revocation | Caller authenticates primary identity and metadata freshness |
 | Ring signature verification | Authenticated current Sign flags, exact subkey bindings and signing cross-certification; expiration/revocation checks | Metadata freshness, stripped evidence and historical acceptance require application policy |
-| Encrypted envelopes | RSA/X25519, AES/Twofish/Camellia/policy-gated legacy session ciphers; ZIP/ZLIB/BZip2 compression; SEIPD v1 and AES-GCM SEIPD v2 | ECDH v6 sessions and OpenPGP EAX/OCB are unsupported; see RSA decryption exposure limit below |
-| SEIPD v2 | `.NET 8/9/10/11` AES-GCM with authenticated chunks and final length tag | `.NET Standard 2.0/2.1` throws in v1.4.0 (portable fallback tracked for v1.5.0); general AES-OCB primitive availability does not enable OpenPGP OCB |
-| Message encryption/decryption | Literal-data payloads with integrity validation | Decryption does not verify an embedded sender signature or authenticate sender identity |
-| Integrated signed-and-encrypted messages | No high-level combined API | Encrypting serialized signed-message bytes creates a nested literal payload, not a standard integrated packet stream |
+| Encrypted envelopes | RSA/X25519, AES/Twofish/Camellia/policy-gated legacy session ciphers; ZIP/ZLIB/BZip2 compression; SEIPD v1 and SEIPD v2 (AES-GCM, EAX, OCB) | ECDH v6 sessions remain unsupported; see RSA decryption exposure limit below |
+| SEIPD v2 | All 6 TFMs (`netstandard2.0`–`net11.0`): AES-GCM (BCL on `.NET 8+`, `ManagedAesGcm` on `.NET Standard 2.0/2.1`), EAX, and OCB with authenticated chunks and final length tag | Pure-managed AEAD on `.NET Standard` carries the CLR/JIT timing caveat below |
+| Message encryption/decryption | Literal-data payloads and integrated Sign-and-Encrypt packet streams with integrity validation | Plain decryption without signature verification does not authenticate sender identity; always validate signing-key trust policy |
 | Key preferences | Authenticated preference getters and object association | Getters do not negotiate ciphers or establish external identity trust |
 
 ### RSA decryption exposure limit
@@ -80,18 +79,19 @@ freshness. A mathematically valid key is not necessarily an authorized recipient
 
 ## Primitive and platform scope
 
-All **36/36 `Operations/*` algorithms** are implemented in v1.4.0 and exposed via the unified `Crypto.*` root SDK (`Crypto.*`, `HeroCryptBuilder`, and `HeroCrypt.Operations.*`). Implementation completeness does not equate to independent audit or constant-time certification:
+All **36/36 `Operations/*` algorithms** are implemented in v1.5.0 and exposed via the unified `Crypto.*` root SDK (`Crypto.*`, `HeroCryptBuilder`, and `HeroCrypt.Operations.*`). Implementation completeness does not equate to independent audit or constant-time certification:
 
 | Category | Implementation scope | Deployment requirement |
 |----------|----------------------|------------------------|
 | Hashes and KDFs | SHA-2 (`224/256/384/512/512-256`), SHA-3/SHAKE (`KeccakCore`), BLAKE2b, BLAKE2s, BLAKE3, RIPEMD-160, Argon2, bcrypt, PBKDF2, HKDF, Scrypt, Balloon | Use the intended variant and resource limits; `SHA-224`, `RIPEMD-160`, `bcrypt`, `Argon2d`, and `HMAC-SHA1` are policy-gated under `Strict`/`Compliance` |
-| AEAD | AES-GCM, AES-GCM-SIV, AES-EAX, AES-CCM, AES-SIV, AES-OCB, AES-CBC+HMAC-SHA256, Ascon-128/128a, ChaCha20-Poly1305, XChaCha20-Poly1305 | Unique nonces where required; verify associated context and handle authentication failure; AES-GCM requires `.NET 8+` in v1.4.0 (portable `.NET Standard` support tracked for v1.5.0) |
-| Ed25519 / Ed448 / X25519 | Pure-managed stack-only implementations (`0 B/op` signing/verification/derivation) with RFC 8032 / RFC 7748 / RFC 8410 vectors, strict canonical decoding, anti-malleability, and small-order rejection | Pure-managed CLR/JIT code carries no hardware-verified constant-time or independent-audit certification |
-| RSA / NIST ECDSA / Key Handles | Runtime cryptography with reusable `EcdsaKeyHandle` & `RsaKeyHandle`; stack-only `NistCurveMath` enforces FIPS 186-4 mathematical on-curve checks (`P-256`/`P-384`/`P-521`); secp256k1 uses HeroCrypt's managed SEC 2/RFC 6979 implementation | Validate runtime support, key sizes (≥ 2048-bit RSA), and `KeyFormatException` failure reasons; managed secp256k1 uses variable-time `BigInteger` and is not qualified against timing/cache side channels |
-| Hybrid Encryption (HPKE & ECIES) | RFC 9180 HPKE Base mode (`DHKEM(X25519)` & `DHKEM(P-256)`) and ECIES (`P-256`/`P-384` with `NistCurveMath`); distinct from legacy custom compositions | Validate recipient identity and application context; HPKE AES-GCM suites require `.NET 8+` in v1.4.0 (ChaCha20-Poly1305 works on all 6 TFMs) |
-| ML-KEM / ML-DSA / SLH-DSA | Native `.NET 10+` OS providers when supported; ML-KEM (FIPS 203) and ML-DSA (FIPS 204) include pure-managed fallbacks (`ManagedMLKem`, `ManagedMLDsa`) across all 6 TFMs and macOS/older OSes; SLH-DSA (FIPS 205) uses native `.NET 10+` BCL in v1.4.0 (managed fallback in v1.5.0) | Prefer `.NET 10+` native OS providers for high-assurance signing/decapsulation; see ML-DSA & ML-KEM native and managed readiness below |
-| BIP39/BIP32 | Official English mnemonic list; checksum validation; private-parent HD derivation | No public-parent derivation or xprv/xpub import/export in v1.4.0; review historical recovery guidance |
-| Shamir sharing | Trusted-dealer confidentiality primitive | Authenticate shares and session metadata separately; enforce the original threshold |
+| AEAD & Streaming | AES-GCM (BCL on `.NET 8+`, `ManagedAesGcm` on `.NET Standard 2.0/2.1`), AES-GCM-SIV, AES-EAX, AES-CCM, AES-SIV, AES-OCB, AES-CBC+HMAC-SHA256, Ascon-128/128a, ChaCha20-Poly1305, XChaCha20-Poly1305, and chunked `StreamingAead` | Unique nonces where required; verify associated context and handle authentication failure; see [`ManagedAesGcm` constant-time note](#managedaesgcm-constant-time-note) |
+| Ed25519 / Ed448 / X25519 / X448 | Pure-managed implementations (`0 B/op` signing/verification/derivation for Ed25519/Ed448/X25519) with RFC 8032 / RFC 7748 / RFC 8410 vectors, strict canonical decoding, anti-malleability, and small-order rejection | Pure-managed CLR/JIT code carries no hardware-verified constant-time or independent-audit certification |
+| RSA / NIST ECDSA / Secp256k1 / Key Handles | Runtime cryptography with reusable `EcdsaKeyHandle` & `RsaKeyHandle`; stack-only `NistCurveMath` enforces FIPS 186-4 mathematical on-curve checks (`P-256`/`P-384`/`P-521`) and portable `P-256`/`P-384` ECDH; `Secp256k1Core` uses fixed-width stack limbs (`0 B/op` `TrySign`/`TryDerivePublicKey`) | Validate runtime support, key sizes (≥ 2048-bit RSA), and `KeyFormatException` failure reasons; pure-managed scalar arithmetic is not certified against hardware/JIT timing or cache side channels |
+| Hybrid Encryption (HPKE & ECIES) | RFC 9180 HPKE Base mode (`DHKEM(X25519)` & `DHKEM(P-256)`) and ECIES (`P-256`/`P-384` with `NistCurveMath`) across all 6 TFMs (including AES-GCM suites via `ManagedAesGcm` on `.NET Standard`); distinct from legacy custom compositions | Validate recipient identity and application context |
+| ML-KEM / ML-DSA / SLH-DSA | Native `.NET 10+` OS providers when supported; pure-managed fallbacks (`ManagedMLKem`, `ManagedMLDsa`, `ManagedSLHDsa`) across all 6 TFMs and macOS/older OSes (all FIPS 203, 204, and 12 FIPS 205 SHA2/SHAKE parameter sets) | Prefer `.NET 10+` native OS providers for high-assurance signing/decapsulation; see [ML-DSA & ML-KEM](#ml-dsa-and-ml-kem-native-and-managed-readiness) and [SLH-DSA](#slh-dsa-native-and-managed-readiness) readiness sections below |
+| FROST Threshold Signatures | RFC 9591 §6.1 `FROST(Ed25519, SHA-512)` 2-round signing with Feldman VSS share verification (`FrostEd25519`, `ThresholdSignatures` EdDSA) on `netstandard2.1` and `.NET 8–11` | Trusted-dealer keygen only (no DKG); single-use nonces must never be reused; see [FROST scope](#frost-rfc-9591-trusted-dealer-scope) |
+| BIP39 / BIP32 | Official English mnemonic list; checksum validation; private-parent and public-parent (`CKDpub`) HD derivation; Base58Check `xprv`/`xpub`/`tprv`/`tpub` import/export on `netstandard2.1` and `.NET 8–11` | Protect extended public keys (with any non-hardened child private key, an `xpub` reveals the parent private key per BIP32); review historical recovery guidance |
+| Shamir sharing | Trusted-dealer confidentiality primitive on `netstandard2.1` and `.NET 8–11` | Authenticate shares and session metadata separately; enforce the original threshold |
 
 ### ML-DSA and ML-KEM native and managed readiness
 
@@ -102,9 +102,37 @@ All **36/36 `Operations/*` algorithms** are implemented in v1.4.0 and exposed vi
 - **Interoperability & vector verification:** `ManagedMLDsa` and `ManagedMLKem` are verified byte-for-byte for key generation, deterministic signing, hedged signing/verification, external-mu signing/verification, implicit rejection, and RFC 9881/9935 DER SPKI/PKCS#8 encodings against BouncyCastle 2.7.0, native `.NET 10+` / `.NET 11` BCL implementations, and FIPS 203/204 known-answer vectors, alongside negative canonical-hint, norm-bound, and raw private-key validation checks. No independent NIST ACVP lab certification or third-party security audit is claimed.
 - **Constant-time and timing-channel caveat below `.NET 10`:** Although `ManagedMLDsa` uses fixed-point reciprocals in `Decompose` to avoid variable-time integer division and `ManagedMLKem` uses constant-time Barrett NTT and implicit rejection, pure-managed C# running under the CLR/JIT on `netstandard2.0`–`net9.0` (or macOS without native PQC) does **not** carry a hardware-verified constant-time guarantee against JIT codegen differences, cache-timing, branch-prediction, garbage-collector pauses, or microarchitectural side channels during signing or decapsulation. For remotely observable or high-assurance production workloads, deploy on `.NET 10+` with native OS PQC (`MLDsa.IsSupported == true` / `MLKem.IsSupported == true`) or isolate private keys in an HSM/KMS. Public-key signature verification operates on public inputs only and does not expose secret signing material.
 
+### SLH-DSA native and managed readiness
+
+`SlhDsaCore`, `SlhDsaBuilder` (`Crypto.SlhDsa()`), and `SignatureBuilder`/`VerificationBuilder` SLH-DSA modes operate across all six target frameworks (`netstandard2.0`, `netstandard2.1`, `net8.0`, `net9.0`, `net10.0`, `net11.0`) and all operating systems:
+
+- **Native backend (`.NET 10+` when `System.Security.Cryptography.SlhDsa.IsSupported` is true):** Delegates directly to OS-backed native FIPS 205 SLH-DSA (Windows CNG / OpenSSL 3.5+).
+- **Managed fallback (`ManagedSLHDsa` on `netstandard2.0`–`net9.0`, and `.NET 10+` platforms without native OS SLH-DSA such as macOS):** Implements all 12 official NIST FIPS 205 parameter sets (`SLH-DSA-SHA2-128s/f`, `192s/f`, `256s/f` and `SLH-DSA-SHAKE-128s/f`, `192s/f`, `256s/f`) and RFC 9909 SPKI/PKCS#8 DER encodings in pure managed C#.
+- **Interoperability & vector verification:** `ManagedSLHDsa` is cross-verified byte-for-byte against BouncyCastle 2.7.0 across all 12 parameter sets (and against native `.NET 10+` BCL when available) for key generation, deterministic & hedged signing, context domain separation, raw and PEM/DER import/export, and negative signature/key tampering checks. No independent NIST ACVP lab certification or third-party security audit is claimed.
+- **Constant-time and timing-channel caveat:** Pure-managed C# execution of `ManagedSLHDsa` under the CLR/JIT does **not** carry hardware-verified constant-time guarantees against JIT codegen differences, cache timing, GC pauses, or microarchitectural side channels during secret-key signing (WOTS+ / FORS / XMSS traversal). For remotely observable or high-assurance signing services, prefer `.NET 10+` with native OS SLH-DSA support (`SlhDsa.IsSupported == true`) or an HSM/KMS boundary. Signature verification operates exclusively on public inputs.
+
+### `ManagedAesGcm` constant-time note
+
+On `.NET 8.0`–`.NET 11.0`, `AesGcmCore` delegates to hardware-accelerated BCL `System.Security.Cryptography.AesGcm`. On `.NET Standard 2.0/2.1`, HeroCrypt falls back transparently to `ManagedAesGcm`:
+
+- **Algorithmic protections:** `ManagedAesGcm` implements NIST SP 800-38D GHASH over GF(2^128) using branchless bitwise carryless multiplication with **zero secret-dependent lookup tables or branches**, runs GCTR counter mode via single-block zero-IV CBC (never `CipherMode.ECB`), verifies the authentication tag in constant time before writing decrypted plaintext, and clears sensitive buffers in `finally` blocks.
+- **Managed-runtime caveat:** Because `ManagedAesGcm` executes managed C# under the CLR/JIT (and invokes the runtime's `Aes` block cipher on `.NET Standard`), it does **not** carry hardware-verified constant-time certification or AES-NI/CLMUL throughput parity. For high-throughput or side-channel-critical deployments, prefer `.NET 8+` native BCL `AesGcm` (or `ChaCha20-Poly1305` where AES hardware acceleration is unavailable).
+
+### FROST RFC 9591 trusted-dealer scope
+
+`FrostEd25519` and `ThresholdSignatures` (`SignatureScheme.EdDSA`) implement **RFC 9591 §6.1 `FROST(Ed25519, SHA-512)`**, producing standard 64-byte RFC 8032 Ed25519 signatures verifiable by `Crypto.VerifyEd25519`:
+
+- **Trusted-dealer key generation only:** `FrostEd25519.GenerateKeys` uses trusted-dealer Shamir secret sharing with Feldman VSS polynomial commitments (`VerifyKeyShare`). The dealer momentarily holds the group secret during key generation and must securely erase the returned `FrostKeyPackage` after distributing shares. HeroCrypt does **not** yet implement interactive Distributed Key Generation (DKG); do not claim dealer-free key generation.
+- **Single-use nonce discipline:** Round 1 `FrostSigningNonces` are strictly single-use (`SignShare` consumes and zeroizes them in memory). Never serialize, clone, checkpoint, or reuse Round 1 nonces across signing attempts or process restarts — nonce reuse across distinct messages enables immediate private key share recovery.
+- **Transport & participant authentication:** Callers must authenticate participant channels, bind signing sessions against replay/equivocation, and protect participant shares at rest. Pure-managed CLR/JIT scalar arithmetic carries no hardware-verified constant-time certification.
+- **Unsupported schemes:** `ThresholdSignatures.SignatureScheme.Schnorr`, `ECDSA`, and `BLS` remain unimplemented and throw `NotSupportedException`.
+
+### .NET Standard 2.0/2.1 consumer caveat
+
 .NET Standard 2.0/2.1 compatibility does not guarantee that every API works on every
-.NET Standard consumer. Native and newer-runtime features (such as AES-GCM and SLH-DSA
-in v1.4.0) may throw `PlatformNotSupportedException`. The `.NET 8/9/10/11` test matrix
+.NET Standard consumer. Protocol builders explicitly gated out of `netstandard2.0`
+(`HdWallet`, `SecretSharing`, `ThresholdSignatures`) require `netstandard2.1` or `.NET 8+`,
+and `HybridEncryptionBuilder` requires `.NET 8+`. The `.NET 8/9/10/11` test matrix
 does not execute a `.NET Framework` consumer or every OS crypto provider.
 
 ## Custom encryption compositions
@@ -117,7 +145,7 @@ for hybrid classical+PQC). They provide no sender authentication or replay preve
 must independently validate expected associated context, sender identity and freshness. See the
 [security model](SECURITY.md#hybrid-encryption-security-model).
 
-## Educational disabled and external features
+## Educational, disabled and external features
 
 - The [Double Ratchet profile](docs/double-ratchet.md) implements classical X25519
   DH/symmetric ratchets, ChaCha20-Poly1305 messages, bounded skipped keys and replay
@@ -129,8 +157,10 @@ must independently validate expected associated context, sender identity and fre
   and zeroization limitations still apply.
 - Noise, OTR, OPAQUE, commitments and blind-signature demonstrations are
   educational/reference implementations and are not qualified production protocols
-- Threshold signatures, MPC sum/multiplication, private set intersection and Beaver
-  triple generation remain disabled; policy changes cannot enable them
+- MPC sum/multiplication, private set intersection and Beaver triple generation
+  remain disabled; policy changes cannot enable them
+- Non-EdDSA threshold signature schemes (`Schnorr`, `ECDSA`, `BLS`) remain unsupported
+  (see [FROST RFC 9591 trusted-dealer scope](#frost-rfc-9591-trusted-dealer-scope) for EdDSA)
 - Ring signatures and zk-SNARKs are not implemented
 - HSM, Key Vault, TPM, TEE and enterprise compliance abstractions need external
   implementations and their own security review; API names do not confer certification

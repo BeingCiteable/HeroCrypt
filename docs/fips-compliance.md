@@ -64,9 +64,9 @@ var ciphertext = builder.Encrypt(plaintext);
 | **SHA-256** | FIPS 180-4 | 256 bits | Recommended for most uses |
 | **SHA-384** | FIPS 180-4 | 384 bits | Higher security margin |
 | **SHA-512** | FIPS 180-4 | 512 bits | Maximum security |
-| **SHA3-256** | FIPS 202 | 256 bits | .NET 8+ only |
-| **SHA3-384** | FIPS 202 | 384 bits | .NET 8+ only |
-| **SHA3-512** | FIPS 202 | 512 bits | .NET 8+ only |
+| **SHA3-256** | FIPS 202 | 256 bits | All 6 TFMs (`KeccakCore` / BCL on `.NET 8+`) |
+| **SHA3-384** | FIPS 202 | 384 bits | All 6 TFMs (`KeccakCore` / BCL on `.NET 8+`) |
+| **SHA3-512** | FIPS 202 | 512 bits | All 6 TFMs (`KeccakCore` / BCL on `.NET 8+`) |
 
 ```csharp
 // FIPS-compliant hashing
@@ -148,7 +148,9 @@ var key = builder.DeriveKey(32);
 
 HeroCrypt uses `System.Security.Cryptography.RandomNumberGenerator`, which delegates to the operating system's FIPS-validated CSPRNG when running in FIPS mode.
 
-### Post-Quantum Cryptography (.NET 10+)
+### Post-Quantum Cryptography (All 6 TFMs; Native OS Providers on .NET 10+)
+
+All three NIST PQC algorithms run across all 6 TFMs via native `.NET 10+` OS providers when supported and pure-managed fallbacks (`ManagedMLKem`, `ManagedMLDsa`, `ManagedSLHDsa`) otherwise. For FIPS-mode deployments, rely on native `.NET 10+` OS providers rather than pure-managed fallbacks.
 
 | Algorithm | Standard | Notes |
 |-----------|----------|-------|

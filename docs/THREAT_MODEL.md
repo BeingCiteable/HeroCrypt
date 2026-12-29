@@ -17,7 +17,7 @@ HeroCrypt is a comprehensive cryptographic library for .NET providing:
 - Digital signatures (Ed25519, ECDSA, RSA)
 - Key derivation (PBKDF2, HKDF, Scrypt, Balloon)
 - Stream ciphers (ChaCha, Rabbit, HC-128/256, XSalsa20)
-- Post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA on .NET 10+)
+- Post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA across all 6 TFMs; native OS providers on `.NET 10+`, pure-managed fallbacks otherwise)
 - HD wallets (BIP32/BIP39)
 - Secret sharing (Shamir's)
 
@@ -257,7 +257,7 @@ Out of scope:
 
 ### 8.2 Known Limitations
 
-1. **Post-Quantum on older .NET**: ML-KEM/ML-DSA only available on .NET 10+
+1. **Post-Quantum native acceleration vs. managed fallbacks**: Native OS-backed ML-KEM/ML-DSA/SLH-DSA requires `.NET 10+` with Windows CNG PQC or OpenSSL 3.5+; earlier TFMs and macOS use pure-managed fallbacks without hardware-verified constant-time guarantees (see [Production Readiness](../PRODUCTION_READINESS.md))
 2. **Reference implementations**: Some advanced protocols are educational only
 3. **AES-OCB patents**: Commercial use may require licensing
 4. **No HSM integration**: Hardware security module support is abstraction only

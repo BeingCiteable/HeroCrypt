@@ -40,7 +40,7 @@ dotnet add package HeroCrypt
 ```xml
 <!-- Explicitly specify version in .csproj -->
 <ItemGroup>
-  <PackageReference Include="HeroCrypt" Version="1.2.0" />
+  <PackageReference Include="HeroCrypt" Version="1.5.0" />
 </ItemGroup>
 ```
 

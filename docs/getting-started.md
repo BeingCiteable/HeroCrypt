@@ -23,7 +23,7 @@ dotnet add package HeroCrypt
 
 - **.NET Standard 2.0**, **.NET Standard 2.1**, **.NET 8.0**, **.NET 9.0**, **.NET 10.0**, or **.NET 11.0**
 - Supported platforms: Windows, Linux, macOS
-- Optional: .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+ for native ML-KEM, ML-DSA, SLH-DSA, `XWing()`, and `HybridPqc()`
+- Optional: .NET 10+ with Windows CNG PQC support or OpenSSL 3.5+ for native OS acceleration of ML-KEM, ML-DSA, SLH-DSA, `XWing()`, and `HybridPqc()` (pure-managed FIPS 203/204/205 fallbacks work across all 6 TFMs and macOS)
 
 ## Quick Start
 
@@ -107,27 +107,24 @@ HeroCrypt enforces cryptographic policies via `SecurityPolicy` and `SecurityLeve
 
 Not all features in HeroCrypt are production-ready. Always refer to [PRODUCTION_READINESS.md](../PRODUCTION_READINESS.md) for the latest status.
 
-**Production-Ready Core:**
-- ✅ Argon2id password hashing
-- ✅ Blake2b hashing
-- ✅ ChaCha20-Poly1305 AEAD
-- ✅ AES-GCM (.NET 8.0+)
-- ✅ RSA (OAEP, PSS)
-- ✅ ECC (P-256, P-384, P-521) & Ed25519
-- ✅ Key derivation (HKDF, PBKDF2, Scrypt)
-- ✅ BIP39 mnemonic codes
+**Production-Ready Core (All 6 TFMs):**
+- ✅ Argon2id password hashing, bcrypt, HKDF, PBKDF2, Scrypt
+- ✅ BLAKE3, BLAKE2b/2s, SHA-2, SHA-3/SHAKE (`KeccakCore`)
+- ✅ ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM (BCL on `.NET 8+`, `ManagedAesGcm` on `.NET Standard 2.0/2.1`), AES-GCM-SIV, AES-EAX, Ascon-128/128a, `StreamingAead`
+- ✅ RSA (≥ 2048-bit; OAEP, PSS), ECC (`P-256`, `P-384`, `P-521`), Ed25519, Ed448, X25519, X448
+- ✅ Post-quantum cryptography across all 6 TFMs: ML-KEM (FIPS 203), ML-DSA (FIPS 204), SLH-DSA (FIPS 205), `XWing()`, `HybridPqc()`, `MLDsaOperations` (native `.NET 10+` OS providers + pure-managed fallbacks)
+- ✅ BIP39/BIP32 HD wallets (`xprv`/`xpub`/`CKDpub`) and FROST(Ed25519, SHA-512) RFC 9591 threshold signatures (trusted-dealer scope)
 
-**Platform-Dependent / Reference:**
-- 📚 Post-quantum cryptography (`.NET 10+`: ML-KEM, ML-DSA, SLH-DSA, `XWing()`, `HybridPqc()`, `MLDsaOperations`)
-- 📚 Advanced protocols (Noise, OTR, OPAQUE)
+**Educational / Reference Protocols:**
+- 📚 Advanced protocols (Noise, OTR, OPAQUE, in-memory Double Ratchet/X3DH profiles)
 
-**Unavailable:** Ring signatures and zk-SNARKs are not implemented. Their insecure
-prototypes were removed before the first release. Threshold signature operations
-throw `NotSupportedException` in 1.0.1. See the
-[verification audit](../SECURITY.md#ring-signature-and-zk-snark-verification-audit---2026-09-30).
-
-MPC, private set intersection, and Beaver triple operations are disabled in 1.0.2.
-See the [MPC migration guide](migration-guide.md#mpc-security-change-in-v102).
+**Unavailable / Disabled:** Ring signatures and zk-SNARKs are not implemented; their insecure
+prototypes were removed before the first release (see the
+[verification audit](../SECURITY.md#ring-signature-and-zk-snark-verification-audit---2026-09-30)).
+Non-EdDSA threshold signature schemes (`Schnorr`, `ECDSA`, `BLS`) remain unsupported (RFC 9591
+FROST(Ed25519, SHA-512) is implemented in v1.5.0).
+MPC, private set intersection, and Beaver triple operations remain disabled (since v1.0.2;
+see the [MPC migration guide](migration-guide.md#mpc-security-change-in-v102)).
 
 ### Memory Management
 

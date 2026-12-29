@@ -6,7 +6,7 @@ HeroCrypt is now builder-first: public entry points are the fluent builders, and
 
 1. [Architecture](#architecture)
 2. [Fluent API Pattern](#fluent-api-pattern)
-3. [Core Implementation Pattern](#core-implementation-pattern)
+3. [Stateless Operations Pattern](#stateless-operations-pattern)
 4. [Async/Await](#asyncawait)
 5. [Memory Management](#memory-management)
 6. [Error Handling](#error-handling)
@@ -66,11 +66,11 @@ using var kdf = HeroCryptBuilder.DeriveKey()
 byte[] derived = kdf.DeriveKey();
 ```
 
-For .NET 10+ hybrid post-quantum workflows, use `HeroCryptBuilder.XWing()` (X25519 + ML-KEM-768 KEM) and `HeroCryptBuilder.HybridPqc()` (X-Wing + AEAD).
+For hybrid post-quantum workflows across all 6 TFMs, use `Crypto.XWing()` / `HeroCryptBuilder.XWing()` (X25519 + ML-KEM-768 KEM) and `Crypto.HybridPqc()` / `HeroCryptBuilder.HybridPqc()` (X-Wing + AEAD).
 
 ## Stateless Operations Pattern
 
-For JOSE/JWT and low-allocation signing hot paths, use `CryptoKeyGenerator`, `CryptoSignatures`, and (.NET 10+) `MLDsaOperations` with `ReadOnlySpan<byte>`:
+For JOSE/JWT and zero-allocation hot paths across all 6 TFMs, use the unified `Crypto.*` root facade (or `HeroCrypt.Operations.*` directly: `CryptoAead`, `CryptoHashing`, `CryptoKeyGenerator`, `CryptoSignatures`, `MLDsaOperations`, and reusable `EcdsaKeyHandle`/`RsaKeyHandle`/`MLDsaKeyHandle`) with `ReadOnlySpan<byte>`:
 
 ```csharp
 var (pkcs8, spki) = CryptoKeyGenerator.GenerateRsaKeyPair(2048);
@@ -181,5 +181,5 @@ This consistent naming makes it easy to:
 
 - [Getting Started](getting-started.md#working-with-text-formats-hex-base64-base64url) - Encoding examples
 - [Troubleshooting](troubleshooting.md#text-encoding-issues) - Common encoding errors
-- [Performance Guide](performance-guide.md#text-encoding-performance) - Encoding performance tips
+- [Performance Guide](performance-guide.md) - Performance and allocation guidance
 - [Best Practices](best-practices.md) - Security best practices
