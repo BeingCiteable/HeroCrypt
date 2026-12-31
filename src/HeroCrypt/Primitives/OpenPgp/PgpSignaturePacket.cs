@@ -282,9 +282,9 @@ public readonly struct PgpSignaturePacket
         ushort hashedLength = BinaryPrimitives.ReadUInt16BigEndian(source.Slice(offset));
         offset += 2;
 
-        if (source.Length < offset + hashedLength + 2 + 2)
+        if ((long)offset + hashedLength + 4 > source.Length)
         {
-            error = $"Source too short for hashed subpackets. Need at least {offset + hashedLength + 4} bytes.";
+            error = $"Source too short for hashed subpackets. Need at least {(long)offset + hashedLength + 4} bytes.";
             return false;
         }
 
@@ -305,9 +305,9 @@ public readonly struct PgpSignaturePacket
         ushort unhashedLength = BinaryPrimitives.ReadUInt16BigEndian(source.Slice(offset));
         offset += 2;
 
-        if (source.Length < offset + unhashedLength + 2)
+        if ((long)offset + unhashedLength + 2 > source.Length)
         {
-            error = $"Source too short for unhashed subpackets. Need at least {offset + unhashedLength + 2} bytes.";
+            error = $"Source too short for unhashed subpackets. Need at least {(long)offset + unhashedLength + 2} bytes.";
             return false;
         }
 
@@ -325,7 +325,7 @@ public readonly struct PgpSignaturePacket
         offset += unhashedLength;
 
         // Read hash prefix
-        if (source.Length < offset + 2)
+        if ((long)offset + 2 > source.Length)
         {
             error = "Source too short for hash prefix.";
             return false;
@@ -374,9 +374,9 @@ public readonly struct PgpSignaturePacket
         uint hashedLength = BinaryPrimitives.ReadUInt32BigEndian(source.Slice(offset));
         offset += 4;
 
-        if (hashedLength > int.MaxValue || source.Length < offset + (int)hashedLength + 4 + 2)
+        if (offset + hashedLength + 6 > source.Length)
         {
-            error = $"Source too short for hashed subpackets or length too large.";
+            error = "Source too short for hashed subpackets or length too large.";
             return false;
         }
 
@@ -397,9 +397,9 @@ public readonly struct PgpSignaturePacket
         uint unhashedLength = BinaryPrimitives.ReadUInt32BigEndian(source.Slice(offset));
         offset += 4;
 
-        if (unhashedLength > int.MaxValue || source.Length < offset + (int)unhashedLength + 2)
+        if (offset + unhashedLength + 2 > source.Length)
         {
-            error = $"Source too short for unhashed subpackets or length too large.";
+            error = "Source too short for unhashed subpackets or length too large.";
             return false;
         }
 
@@ -417,7 +417,7 @@ public readonly struct PgpSignaturePacket
         offset += (int)unhashedLength;
 
         // Read hash prefix
-        if (source.Length < offset + 2)
+        if ((long)offset + 2 > source.Length)
         {
             error = "Source too short for hash prefix.";
             return false;
@@ -428,7 +428,7 @@ public readonly struct PgpSignaturePacket
 
         // In v6, read the salt length and salt before signature data
         // Per RFC 9580 Section 5.2.3
-        if (source.Length < offset + 1)
+        if ((long)offset + 1 > source.Length)
         {
             error = "Source too short for salt length.";
             return false;
@@ -442,7 +442,7 @@ public readonly struct PgpSignaturePacket
             return false;
         }
 
-        if (source.Length < offset + saltLength)
+        if ((long)offset + saltLength > source.Length)
         {
             error = $"Source too short for salt. Need {saltLength} bytes.";
             return false;

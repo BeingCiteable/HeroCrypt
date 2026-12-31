@@ -52,6 +52,8 @@ public readonly struct PgpAeadEncryptedDataPacket : IEquatable<PgpAeadEncryptedD
     /// </summary>
     public const int HeaderSize = 4;
 
+    private const byte MaxChunkSize = 16;
+
     /// <summary>
     /// Gets the version number (always 1).
     /// </summary>
@@ -90,7 +92,8 @@ public readonly struct PgpAeadEncryptedDataPacket : IEquatable<PgpAeadEncryptedD
     /// <param name="aeadAlgorithm">The AEAD algorithm.</param>
     /// <param name="chunkSize">The chunk size exponent (0-16).</param>
     /// <param name="encryptedData">The encrypted data.</param>
-    /// <exception cref="ArgumentException">If the AEAD algorithm is None.</exception>
+    /// <exception cref="ArgumentException">If the AEAD algorithm is None or the cipher is a legacy 64-bit cipher.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">If the chunk size is greater than 16.</exception>
     public PgpAeadEncryptedDataPacket(
         SymmetricCipherAlgorithm cipherAlgorithm,
         AeadAlgorithm aeadAlgorithm,
@@ -107,6 +110,11 @@ public readonly struct PgpAeadEncryptedDataPacket : IEquatable<PgpAeadEncryptedD
             throw new ArgumentException(
                 $"Legacy 64-bit cipher {cipherAlgorithm} is not valid for AEAD Encrypted Data packets.",
                 nameof(cipherAlgorithm));
+        }
+
+        if (chunkSize > MaxChunkSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(chunkSize), "Chunk size must be between 0 and 16.");
         }
 
         Version = CurrentVersion;
@@ -193,6 +201,12 @@ public readonly struct PgpAeadEncryptedDataPacket : IEquatable<PgpAeadEncryptedD
         if (aeadAlgorithm == AeadAlgorithm.None)
         {
             error = "Invalid AEAD algorithm (None) in AEAD Encrypted Data packet.";
+            return false;
+        }
+
+        if (chunkSize > MaxChunkSize)
+        {
+            error = "Unsupported AEAD chunk size. Expected 0 through 16.";
             return false;
         }
 
