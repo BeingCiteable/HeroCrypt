@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using HeroCrypt.Operations;
 using HeroCrypt.Primitives.Argon2;
@@ -40,6 +41,9 @@ internal sealed class S2KCore
     /// Default hash algorithm for S2K operations.
     /// </summary>
     public static readonly HashAlgorithmName DEFAULT_HASH = HashAlgorithmName.SHA256;
+
+    private const int TargetTileBytes = 16 * 1024;
+    private static readonly byte[] ZeroPrefixBuffer = new byte[64];
 
     /// <summary>
     /// Simple S2K (Type 0): Direct hash of passphrase.
@@ -347,44 +351,117 @@ internal sealed class S2KCore
     /// <summary>
     /// Derives key using iterated hashing.
     /// </summary>
-    private byte[] DeriveIteratedKey(byte[] combined, long count, int keySize, HashAlgorithmName hashAlgorithm)
+    internal byte[] DeriveIteratedKey(byte[] combined, long count, int keySize, HashAlgorithmName hashAlgorithm)
     {
+        if (combined.Length == 0)
+        {
+            throw new ArgumentException("Combined salt and password cannot be empty.", nameof(combined));
+        }
+
         var hashSize = GetHashSize(hashAlgorithm);
         var result = new byte[keySize];
         var offset = 0;
         var prefixCount = 0;
 
-        while (offset < keySize)
+        byte[]? tile = null;
+        var tileLength = 0;
+        if (count > combined.Length && combined.Length < TargetTileBytes)
         {
+            var repeats = TargetTileBytes / combined.Length;
+            tileLength = (int)Math.Min(count, (long)repeats * combined.Length);
+            tile = ArrayPool<byte>.Shared.Rent(tileLength);
+        }
+
+        try
+        {
+            if (tile is not null)
+            {
+                FillTile(combined, tile.AsSpan(0, tileLength));
+            }
+
             using var incrementalHash = IncrementalHash.CreateHash(hashAlgorithm);
 
-            // Add prefix zeros
-            if (prefixCount > 0)
+            while (offset < keySize)
             {
-                var zeros = new byte[prefixCount];
-                incrementalHash.AppendData(zeros);
-            }
+                // Add prefix zeros
+                if (prefixCount > 0)
+                {
+                    var remainingZeros = prefixCount;
+                    while (remainingZeros > 0)
+                    {
+                        var zeroChunk = Math.Min(remainingZeros, ZeroPrefixBuffer.Length);
+                        incrementalHash.AppendData(ZeroPrefixBuffer, 0, zeroChunk);
+                        remainingZeros -= zeroChunk;
+                    }
+                }
 
-            // Iteratively hash combined data
-            var remaining = count;
-            while (remaining > 0)
+                // Iteratively hash combined data
+                if (count <= combined.Length)
+                {
+                    if (count > 0)
+                    {
+                        incrementalHash.AppendData(combined, 0, (int)count);
+                    }
+                }
+                else if (tile is not null)
+                {
+                    var remaining = count;
+                    while (remaining >= tileLength)
+                    {
+                        incrementalHash.AppendData(tile, 0, tileLength);
+                        remaining -= tileLength;
+                    }
+
+                    if (remaining > 0)
+                    {
+                        incrementalHash.AppendData(tile, 0, (int)remaining);
+                    }
+                }
+                else
+                {
+                    var remaining = count;
+                    while (remaining > 0)
+                    {
+                        var chunk = (int)Math.Min(remaining, combined.Length);
+                        incrementalHash.AppendData(combined, 0, chunk);
+                        remaining -= chunk;
+                    }
+                }
+
+                var hash = incrementalHash.GetHashAndReset();
+                var copyLen = Math.Min(hashSize, keySize - offset);
+                hash.AsSpan(0, copyLen).CopyTo(result.AsSpan(offset));
+
+                SecureMemoryOperations.SecureClear(hash);
+
+                offset += hashSize;
+                prefixCount++;
+            }
+        }
+        finally
+        {
+            if (tile is not null)
             {
-                var chunk = (int)Math.Min(remaining, combined.Length);
-                incrementalHash.AppendData(combined, 0, chunk);
-                remaining -= chunk;
+                SecureMemoryOperations.SecureClear(tile.AsSpan(0, tileLength));
+                ArrayPool<byte>.Shared.Return(tile);
             }
-
-            var hash = incrementalHash.GetHashAndReset();
-            var copyLen = Math.Min(hashSize, keySize - offset);
-            hash.AsSpan(0, copyLen).CopyTo(result.AsSpan(offset));
-
-            SecureMemoryOperations.SecureClear(hash);
-
-            offset += hashSize;
-            prefixCount++;
         }
 
         return result;
+    }
+
+    private static void FillTile(byte[] combined, Span<byte> destination)
+    {
+        var firstCopy = Math.Min(combined.Length, destination.Length);
+        combined.AsSpan(0, firstCopy).CopyTo(destination);
+
+        var filled = firstCopy;
+        while (filled < destination.Length)
+        {
+            var copyLen = Math.Min(filled, destination.Length - filled);
+            destination[..copyLen].CopyTo(destination[filled..]);
+            filled += copyLen;
+        }
     }
 
     private byte[] HashData(byte[] data, HashAlgorithmName hashAlgorithm)

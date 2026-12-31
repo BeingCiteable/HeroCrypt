@@ -117,8 +117,8 @@ public class KeyFormatAndAllocationTests(ITestOutputHelper output)
         Assert.True(CryptoSignatures.VerifyEd25519(pub, smallMessage, smallSig));
         Assert.True(CryptoSignatures.VerifyEd25519(pub, largeMessage, largeSig));
 
-        // Warm up JIT
-        for (var i = 0; i < 5; i++)
+        // Warm up Tier-1 JIT and ArrayPool buckets (including 16 KiB buckets) for both small and large paths
+        for (var i = 0; i < 64; i++)
         {
             _ = CryptoSignatures.SignEd25519(seed, smallMessage);
             _ = CryptoSignatures.SignEd25519(seed, largeMessage);
