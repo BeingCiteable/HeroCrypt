@@ -332,6 +332,20 @@ export function verifyLinuxElf(filePath: string): void {
   process.stdout.write("Verified native ELF: Linux x64\n");
 }
 
+export function assertExpectedFailure(
+  status: number | null,
+  signal: NodeJS.Signals | null,
+  output: string,
+  expected: string,
+): void {
+  const failed = (status !== null && status !== 0) || signal !== null;
+  const detail = `exit=${status}${signal ? ` signal=${signal}` : ""}`;
+  process.stdout.write(`Negative control: ${expected}; ${detail}\n`);
+  if (!failed || !output.includes(expected)) {
+    throw new Error(`Expected failure ${expected}; ${detail}: ${output}`);
+  }
+}
+
 export function expectFailure(
   command: readonly string[],
   expected: string,
@@ -346,10 +360,7 @@ export function expectFailure(
     throw result.error;
   }
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-  process.stdout.write(`Negative control: ${expected}; exit=${result.status}\n`);
-  if (result.status === 0 || result.status === null || !output.includes(expected)) {
-    throw new Error(`Expected failure ${expected}; exit=${result.status}: ${output}`);
-  }
+  assertExpectedFailure(result.status, result.signal, output, expected);
 }
 
 export function verifyControls(
