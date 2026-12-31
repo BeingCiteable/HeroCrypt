@@ -27,6 +27,7 @@ namespace HeroCrypt.Primitives.OpenPgp;
 public sealed class PgpMessageDecryptor : IDisposable
 {
     private const string AuthenticationFailure = "Message integrity could not be verified.";
+    private const int MaxSkeskPackets = 64;
     private readonly List<PgpSecretKeyPacket> secretKeys = [];
     private readonly List<byte[]> messagePassphrases = [];
     private readonly List<PgpPublicKeyPacket> verificationPublicKeys = [];
@@ -294,6 +295,12 @@ public sealed class PgpMessageDecryptor : IDisposable
             }
             else if (tag == PgpPacketTag.SymmetricKeyEncryptedSessionKey)
             {
+                if (skeskPackets.Count >= MaxSkeskPackets)
+                {
+                    error = $"Message contains too many SKESK packets (maximum {MaxSkeskPackets}).";
+                    return false;
+                }
+
                 if (seipdPacket != null || !PgpSymmetricKeyEncryptedSessionKeyPacket.TryRead(body.Span, out var skesk, out _))
                 {
                     error = "Malformed or misplaced SKESK packet.";

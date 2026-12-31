@@ -283,6 +283,7 @@ public readonly struct PgpSecretKeyPacket
     private static bool TryReadV4(ReadOnlySpan<byte> source, bool isSubkey, out PgpSecretKeyPacket packet, out string error)
     {
         packet = default;
+        error = string.Empty;
 
         // First, read the public key portion
         // V4 public: version(1) + creation(4) + algorithm(1) = 6 minimum
@@ -305,6 +306,12 @@ public readonly struct PgpSecretKeyPacket
         int publicKeyMaterialStart = offset;
         if (!TrySkipPublicKeyMaterial(source.Slice(offset), algorithm, out int publicKeyMaterialLength, out error))
         {
+            return false;
+        }
+
+        if (publicKeyMaterialLength < 0 || (long)offset + publicKeyMaterialLength > source.Length)
+        {
+            error = "Source too short for public key material.";
             return false;
         }
 
@@ -370,8 +377,18 @@ public readonly struct PgpSecretKeyPacket
         offset += s2kLength;
 
         // Read IV (size depends on cipher algorithm)
-        int ivSize = GetCipherBlockSize(cipherAlgorithm);
-        if (source.Length < offset + ivSize)
+        int ivSize;
+        try
+        {
+            ivSize = GetCipherBlockSize(cipherAlgorithm);
+        }
+        catch (ArgumentException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+
+        if ((long)offset + ivSize > source.Length)
         {
             error = "Source too short for IV.";
             return false;
@@ -408,7 +425,15 @@ public readonly struct PgpSecretKeyPacket
         uint publicKeyLength = BinaryPrimitives.ReadUInt32BigEndian(source.Slice(offset));
         offset += 4;
 
-        if (publicKeyLength > int.MaxValue || source.Length < offset + (int)publicKeyLength + 1)
+        // Reasonable maximum key length to prevent denial-of-service (64KB matches PgpPublicKeyPacket.TryReadV6)
+        const int MaxKeyLength = 65536;
+        if (publicKeyLength > MaxKeyLength)
+        {
+            error = $"Key material length {publicKeyLength} exceeds maximum allowed size of {MaxKeyLength} bytes.";
+            return false;
+        }
+
+        if (offset + publicKeyLength + 1 > source.Length)
         {
             error = "Source too short for public key material and scalar octet count.";
             return false;
@@ -437,12 +462,13 @@ public readonly struct PgpSecretKeyPacket
         }
 
         // V6 encrypted: The next `scalarOctetCount` bytes contain S2K-related data
-        int s2kDataEnd = offset + scalarOctetCount;
-        if (source.Length < s2kDataEnd)
+        if ((long)offset + scalarOctetCount > source.Length)
         {
             error = "Source too short for S2K data.";
             return false;
         }
+
+        int s2kDataEnd = offset + scalarOctetCount;
 
         // Read S2K usage byte (first byte of S2K data)
         var s2kUsage = (PgpS2KUsage)source[offset++];
@@ -496,7 +522,7 @@ public readonly struct PgpSecretKeyPacket
             return false;
         }
 
-        if (offset + ivSize != s2kDataEnd)
+        if ((long)offset + ivSize != s2kDataEnd)
         {
             error = "Invalid S2K field length or truncated IV/nonce.";
             return false;
@@ -588,20 +614,44 @@ public readonly struct PgpSecretKeyPacket
                     offset = 1 + oidLen;
                     Mpi.Read(source.Slice(offset), out consumed);
                     offset += consumed;
+                    if ((long)offset + 4 > source.Length)
+                    {
+                        error = "Source too short for ECDH KDF parameters.";
+                        return false;
+                    }
+
                     offset += 4; // KDF params
                     length = offset;
                     return true;
 
                 case PgpPublicKeyAlgorithm.Ed25519:
                 case PgpPublicKeyAlgorithm.X25519:
+                    if (source.Length < 32)
+                    {
+                        error = $"Source too short for {algorithm} public key material.";
+                        return false;
+                    }
+
                     length = 32;
                     return true;
 
                 case PgpPublicKeyAlgorithm.Ed448:
+                    if (source.Length < 57)
+                    {
+                        error = "Source too short for Ed448 public key material.";
+                        return false;
+                    }
+
                     length = 57;
                     return true;
 
                 case PgpPublicKeyAlgorithm.X448:
+                    if (source.Length < 56)
+                    {
+                        error = "Source too short for X448 public key material.";
+                        return false;
+                    }
+
                     length = 56;
                     return true;
 

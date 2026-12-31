@@ -33,6 +33,8 @@ public sealed class PgpPacketReader : IDisposable
     /// </summary>
     public const int DefaultMaxPacketSize = 256 * 1024 * 1024;
 
+    private const int ReadChunkSize = 64 * 1024;
+
     private readonly Stream stream;
     private readonly bool leaveOpen;
     private readonly byte[] headerBuffer;
@@ -367,9 +369,52 @@ public sealed class PgpPacketReader : IDisposable
 
     private byte[] ReadExactly(int count)
     {
-        byte[] buffer = new byte[count];
-        ReadExactlyInto(buffer);
-        return buffer;
+        if (count == 0)
+        {
+            return [];
+        }
+
+        if (stream.CanSeek)
+        {
+            long remainingStreamBytes = stream.Length - stream.Position;
+            if (count > remainingStreamBytes)
+            {
+                throw new InvalidDataException("Unexpected end of stream while reading data.");
+            }
+
+            if (count <= ReadChunkSize)
+            {
+                byte[] buffer = new byte[count];
+                ReadExactlyInto(buffer);
+                return buffer;
+            }
+        }
+
+        using var ms = new MemoryStream();
+        int chunkSize = Math.Min(count, ReadChunkSize);
+        byte[] chunkBuffer = ArrayPool<byte>.Shared.Rent(chunkSize);
+        try
+        {
+            int remaining = count;
+            while (remaining > 0)
+            {
+                int toRead = Math.Min(remaining, chunkSize);
+                int read = stream.Read(chunkBuffer, 0, toRead);
+                if (read == 0)
+                {
+                    throw new InvalidDataException("Unexpected end of stream while reading data.");
+                }
+
+                ms.Write(chunkBuffer, 0, read);
+                remaining -= read;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunkBuffer, clearArray: true);
+        }
+
+        return ms.ToArray();
     }
 
     private void ReadExactlyInto(byte[] buffer)

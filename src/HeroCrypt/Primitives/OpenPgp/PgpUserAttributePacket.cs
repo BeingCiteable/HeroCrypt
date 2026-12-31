@@ -141,7 +141,7 @@ public readonly struct PgpUserAttributePacket : IEquatable<PgpUserAttributePacke
 
             offset += lengthBytes;
 
-            if (offset >= span.Length || subpacketLength < 1)
+            if (subpacketLength <= 0 || subpacketLength > span.Length - offset)
             {
                 return false;
             }
