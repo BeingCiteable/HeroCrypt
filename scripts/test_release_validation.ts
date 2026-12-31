@@ -35,6 +35,7 @@ import {
   type WorkflowRun,
 } from "./release_ci.ts";
 import {
+  assertExpectedFailure,
   expectFailure,
   verifyLinuxElf,
   verifySdk,
@@ -930,6 +931,23 @@ describe("RcConsumerEvidenceTests", () => {
     expectFailure(
       [process.execPath, "-e", "throw new Error('Runtime identity mismatch')"],
       "Runtime identity mismatch",
+    );
+  });
+
+  it("accepts signal-aborted negative controls and rejects zero/null-signal/wrong-message exits", () => {
+    assertExpectedFailure(1, null, "Loaded assembly version/source commit mismatch", "Loaded assembly version/source commit mismatch");
+    assertExpectedFailure(null, "SIGABRT", "Loaded assembly version/source commit mismatch", "Loaded assembly version/source commit mismatch");
+    assert.throws(
+      () => assertExpectedFailure(0, null, "Loaded assembly version/source commit mismatch", "Loaded assembly version/source commit mismatch"),
+      /Expected failure/,
+    );
+    assert.throws(
+      () => assertExpectedFailure(null, null, "Loaded assembly version/source commit mismatch", "Loaded assembly version/source commit mismatch"),
+      /Expected failure/,
+    );
+    assert.throws(
+      () => assertExpectedFailure(null, "SIGABRT", "unrelated crash", "Loaded assembly version/source commit mismatch"),
+      /Expected failure/,
     );
   });
 });
