@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
@@ -50,23 +51,140 @@ public readonly struct AesCcmEncryptionResult
 /// </remarks>
 internal sealed class AesCcmCore
 {
-    private readonly SecurityPolicyOptions policy;
-    private static readonly int[] SupportedKeySizes = AesConstants.StandardKeySizes;
-    private const int MIN_NONCE_SIZE = 7;
-    private const int MAX_NONCE_SIZE = 13;
-    private const int DEFAULT_NONCE_SIZE = 13;
-    private const int MIN_TAG_SIZE = 4;
-    private const int MAX_TAG_SIZE = 16;
-    private const int DEFAULT_TAG_SIZE = 16;
-    private const int BLOCK_SIZE = AesConstants.BlockSize;
+    internal const int MinNonceSize = 7;
+    internal const int MaxNonceSize = 13;
+    internal const int DefaultNonceSize = 13;
+    internal const int MinTagSize = 4;
+    internal const int MaxTagSize = 16;
+    internal const int DefaultTagSize = 16;
+    internal const int BlockSize = AesConstants.BlockSize;
+
+    // Exact 24-byte thread-local buffer for AES-192 keys (ArrayPool rounds 24 up to 32); always zeroized in finally.
+    [ThreadStatic]
+    private static byte[]? threadAes192KeyBuffer;
+
+    private SecurityPolicyOptions? Policy { get; }
+
+    private SecurityPolicyOptions EffectivePolicy => SecurityPolicy.GetEffective(Policy);
 
     /// <summary>
     /// Initializes a AesCcmCore with the effective security policy.
     /// </summary>
-    /// <param name="policy">Optional policy; uses the current policy when omitted.</param>
+    /// <param name="policy">Optional policy; resolves the current policy at operation time when omitted.</param>
     public AesCcmCore(SecurityPolicyOptions? policy = null)
     {
-        this.policy = policy ?? SecurityPolicy.CurrentPolicy;
+        Policy = policy;
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-CCM (RFC 3610 / NIST SP 800-38C) into caller-provided buffers.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the authentication tag (must be at least <paramref name="tagSize"/> bytes).</param>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Nonce (7-13 bytes).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <param name="tagSize">Authentication tag size (4, 6, 8, 10, 12, 14, or 16 bytes). Default: 16.</param>
+    /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if destination buffers are too small.</returns>
+    public bool TryEncrypt(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        int tagSize = DefaultTagSize)
+    {
+        return TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData, tagSize, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-CCM (RFC 3610 / NIST SP 800-38C) into a caller-provided buffer.
+    /// On authentication failure, <paramref name="plaintext"/> is securely cleared and <see langword="false"/> is returned.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">Input ciphertext (excluding tag).</param>
+    /// <param name="tag">Authentication tag (4, 6, 8, 10, 12, 14, or 16 bytes).</param>
+    /// <param name="key">AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">Nonce used during encryption (7-13 bytes).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns><see langword="true"/> if authentication and decryption succeeded; <see langword="false"/> if destination is too small or authentication failed.</returns>
+    public bool TryDecrypt(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Stateless AES-CCM encryption into caller-provided buffers.
+    /// </summary>
+    internal static bool TryEncryptStatic(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        int tagSize = DefaultTagSize,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-CCM");
+        ValidateParameters(key, nonce, tagSize, plaintext.Length);
+        effectivePolicy.ValidateKeySize("AES-CCM", key.Length * 8);
+
+        if (ciphertext.Length < plaintext.Length || tag.Length < tagSize)
+        {
+            return false;
+        }
+
+        EncryptUnvalidated(
+            ciphertext[..plaintext.Length],
+            tag[..tagSize],
+            plaintext,
+            key,
+            nonce,
+            associatedData,
+            tagSize);
+        return true;
+    }
+
+    /// <summary>
+    /// Stateless AES-CCM decryption into a caller-provided buffer.
+    /// </summary>
+    internal static bool TryDecryptStatic(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-CCM");
+        ValidateKeyNonceAndLength(key, nonce, ciphertext.Length);
+        effectivePolicy.ValidateKeySize("AES-CCM", key.Length * 8);
+
+        if (plaintext.Length < ciphertext.Length)
+        {
+            return false;
+        }
+
+        var plaintextOut = plaintext[..ciphertext.Length];
+        if (tag.Length < MinTagSize || tag.Length > MaxTagSize || (tag.Length & 1) != 0)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
+
+        return DecryptUnvalidated(plaintextOut, ciphertext, tag, key, nonce, associatedData);
     }
 
     /// <summary>
@@ -84,12 +202,15 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> key,
         ReadOnlySpan<byte> nonce = default,
         ReadOnlySpan<byte> associatedData = default,
-        int tagSize = DEFAULT_TAG_SIZE,
+        int tagSize = DefaultTagSize,
         bool deterministicMode = false)
     {
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-CCM");
+
         // The public encryption facade enforces this policy too, but the core must
         // never mint a fixed nonce when called by another internal integration.
-        if (deterministicMode && !policy.AllowDeterministicNonSiv)
+        if (deterministicMode && !effectivePolicy.IsDeterministicNonSivAllowed)
         {
             throw new InvalidOperationException(
                 "AES-CCM deterministic mode is not permitted by the current security policy.");
@@ -102,12 +223,12 @@ internal sealed class AesCcmCore
             if (deterministicMode)
             {
                 // Deterministic mode: use zero nonce (WARNING: dangerous for production)
-                nonceArray = new byte[DEFAULT_NONCE_SIZE];
+                nonceArray = new byte[DefaultNonceSize];
             }
             else
             {
                 // Secure default: auto-generate random nonce
-                nonceArray = new byte[DEFAULT_NONCE_SIZE];
+                nonceArray = new byte[DefaultNonceSize];
                 SecureRandomNumberGenerator.Fill(nonceArray);
             }
         }
@@ -117,37 +238,21 @@ internal sealed class AesCcmCore
         }
 
         ValidateParameters(key, nonceArray, tagSize, plaintext.Length);
+        effectivePolicy.ValidateKeySize("AES-CCM", key.Length * 8);
 
         // Allocate ciphertext buffer
         var ciphertext = new byte[plaintext.Length + tagSize];
 
-        // Create key array and stateful single-block scratch buffer once and clear them in finally block
-        var keyArray = key.ToArray();
-        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
-
         try
         {
-            using var aes = SingleBlockCipher.CreateSingleBlockAes();
-            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
-
-            // Split output: ciphertext | tag
-            var ciphertextOnly = ciphertext.AsSpan(0, plaintext.Length);
-            var tag = ciphertext.AsSpan(plaintext.Length, tagSize);
-
-            // Compute authentication tag using CBC-MAC
-            Span<byte> fullTag = stackalloc byte[BLOCK_SIZE];
-            try
-            {
-                ComputeTag(fullTag, plaintext, associatedData, nonceArray, encryptor, tagSize, blockScratch);
-
-                // Encrypt plaintext using CTR mode and encrypt tag
-                EncryptCtr(ciphertextOnly, tag, plaintext, fullTag[..tagSize], nonceArray, encryptor, blockScratch);
-            }
-            finally
-            {
-                // Best-effort cleanup, including provider/transform failure paths.
-                SecureMemoryOperations.SecureClear(fullTag);
-            }
+            EncryptUnvalidated(
+                ciphertext.AsSpan(0, plaintext.Length),
+                ciphertext.AsSpan(plaintext.Length, tagSize),
+                plaintext,
+                key,
+                nonceArray,
+                associatedData,
+                tagSize);
 
             return new AesCcmEncryptionResult
             {
@@ -163,11 +268,6 @@ internal sealed class AesCcmCore
             // Managed/JIT/native copies are outside this best-effort guarantee.
             SecureMemoryOperations.SecureClear(ciphertext);
             throw;
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(blockScratch);
-            SecureMemoryOperations.SecureClear(keyArray);
         }
     }
 
@@ -186,8 +286,11 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> key,
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData = default,
-        int tagSize = DEFAULT_TAG_SIZE)
+        int tagSize = DefaultTagSize)
     {
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-CCM");
+
         if (ciphertext.Length < tagSize)
         {
             throw new ArgumentException($"Ciphertext must be at least {tagSize} bytes, but was {ciphertext.Length} bytes", nameof(ciphertext));
@@ -195,36 +298,96 @@ internal sealed class AesCcmCore
 
         var plaintextLength = ciphertext.Length - tagSize;
         ValidateParameters(key, nonce, tagSize, plaintextLength);
+        effectivePolicy.ValidateKeySize("AES-CCM", key.Length * 8);
 
         // Allocate plaintext buffer
         var plaintext = new byte[plaintextLength];
 
-        // Create key array and stateful single-block scratch buffer once and clear them in finally block
-        var keyArray = key.ToArray();
-        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
-        var plaintextReturned = false;
+        if (!DecryptUnvalidated(
+            plaintext,
+            ciphertext[..plaintextLength],
+            ciphertext.Slice(plaintextLength, tagSize),
+            key,
+            nonce,
+            associatedData))
+        {
+            throw new CryptographicException("AES-CCM decryption failed: authentication tag mismatch.");
+        }
+
+        return plaintext;
+    }
+
+    private static void EncryptUnvalidated(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData,
+        int tagSize)
+    {
+        var keyBuffer = RentExactKeyBuffer(key, out var rentedFromPool);
+        var blockScratch = ArrayPool<byte>.Shared.Rent(SingleBlockCipher.AesScratchSize);
 
         try
         {
             using var aes = SingleBlockCipher.CreateSingleBlockAes();
-            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
+            using var encryptor = aes.CreateEncryptor(keyBuffer, SingleBlockCipher.ZeroIv16);
+            Array.Clear(blockScratch, 0, SingleBlockCipher.AesScratchSize);
 
-            // Split input: ciphertext | tag
-            var ciphertextOnly = ciphertext[..plaintextLength];
-            var receivedTag = ciphertext.Slice(plaintextLength, tagSize);
+            // Compute authentication tag using CBC-MAC
+            Span<byte> fullTag = stackalloc byte[BlockSize];
+            try
+            {
+                ComputeTag(fullTag, plaintext, associatedData, nonce, encryptor, tagSize, blockScratch);
+
+                // Encrypt plaintext using CTR mode and encrypt tag
+                EncryptCtr(ciphertext, tag, plaintext, fullTag[..tagSize], nonce, encryptor, blockScratch);
+            }
+            finally
+            {
+                // Best-effort cleanup, including provider/transform failure paths.
+                SecureMemoryOperations.SecureClear(fullTag);
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, SingleBlockCipher.AesScratchSize));
+            ArrayPool<byte>.Shared.Return(blockScratch);
+            ReturnExactKeyBuffer(keyBuffer, rentedFromPool);
+        }
+    }
+
+    private static bool DecryptUnvalidated(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> receivedTag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        var tagSize = receivedTag.Length;
+        var keyBuffer = RentExactKeyBuffer(key, out var rentedFromPool);
+        var blockScratch = ArrayPool<byte>.Shared.Rent(SingleBlockCipher.AesScratchSize);
+        var succeeded = false;
+
+        try
+        {
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyBuffer, SingleBlockCipher.ZeroIv16);
+            Array.Clear(blockScratch, 0, SingleBlockCipher.AesScratchSize);
 
             // Clear both temporary tags even if a crypto provider throws while
             // processing attacker-controlled ciphertext or authentication data.
             Span<byte> decryptedTag = stackalloc byte[tagSize];
-            Span<byte> expectedTag = stackalloc byte[BLOCK_SIZE];
-            var tagMatch = false;
+            Span<byte> expectedTag = stackalloc byte[BlockSize];
             try
             {
-                DecryptCtr(plaintext, decryptedTag, ciphertextOnly, receivedTag, nonce, encryptor, blockScratch);
+                DecryptCtr(plaintext, decryptedTag, ciphertext, receivedTag, nonce, encryptor, blockScratch);
                 ComputeTag(expectedTag, plaintext, associatedData, nonce, encryptor, tagSize, blockScratch);
 
                 // Verify the entire authentication tag in constant time.
-                tagMatch = SecureMemoryOperations.ConstantTimeEquals(
+                succeeded = SecureMemoryOperations.ConstantTimeEquals(
                     decryptedTag, expectedTag[..tagSize]);
             }
             finally
@@ -233,21 +396,20 @@ internal sealed class AesCcmCore
                 SecureMemoryOperations.SecureClear(decryptedTag);
             }
 
-            if (!tagMatch)
-                throw new CryptographicException("AES-CCM decryption failed: authentication tag mismatch.");
-
-            plaintextReturned = true;
-            return plaintext;
+            return succeeded;
         }
         finally
         {
             // Best-effort scrub of the managed plaintext buffer after an
-            // authentication/provider exception; JIT, GC or native copies
-            // cannot be guaranteed to be cleared.
-            if (!plaintextReturned)
+            // authentication failure or provider exception; JIT, GC or native
+            // copies cannot be guaranteed to be cleared.
+            if (!succeeded)
+            {
                 SecureMemoryOperations.SecureClear(plaintext);
-            SecureMemoryOperations.SecureClear(blockScratch);
-            SecureMemoryOperations.SecureClear(keyArray);
+            }
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, SingleBlockCipher.AesScratchSize));
+            ArrayPool<byte>.Shared.Return(blockScratch);
+            ReturnExactKeyBuffer(keyBuffer, rentedFromPool);
         }
     }
 
@@ -255,7 +417,7 @@ internal sealed class AesCcmCore
     /// Computes the CBC-MAC authentication tag
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ComputeTag(
+    private static void ComputeTag(
         Span<byte> tag,
         ReadOnlySpan<byte> plaintext,
         ReadOnlySpan<byte> associatedData,
@@ -268,7 +430,7 @@ internal sealed class AesCcmCore
         var M = tagSize; // M parameter (tag size)
 
         // B_0 = flags | nonce | plaintext_length
-        Span<byte> block = stackalloc byte[BLOCK_SIZE];
+        Span<byte> block = stackalloc byte[BlockSize];
         block.Clear();
 
         // Flags byte: Reserved(1) | Adata(1) | M'(3) | L'(3)
@@ -281,13 +443,13 @@ internal sealed class AesCcmCore
         nonce.CopyTo(block.Slice(1, nonce.Length));
 
         // Plaintext length (big-endian, L bytes)
-        WriteLength(block.Slice(BLOCK_SIZE - L, L), plaintext.Length);
+        WriteLength(block.Slice(BlockSize - L, L), plaintext.Length);
 
         // Initialize CBC-MAC with B_0
-        Span<byte> mac = stackalloc byte[BLOCK_SIZE];
+        Span<byte> mac = stackalloc byte[BlockSize];
         // Contains a potentially sensitive prefix of associated data. Keep it
         // in the cleanup scope even when the AES provider throws.
-        Span<byte> aadBlock = stackalloc byte[BLOCK_SIZE];
+        Span<byte> aadBlock = stackalloc byte[BlockSize];
         try
         {
             SingleBlockCipher.EncryptSingleBlock16(aes, block, mac, blockScratch);
@@ -322,7 +484,7 @@ internal sealed class AesCcmCore
 
                 // Copy AAD data and process blocks
                 var aadRemaining = associatedData;
-                var firstBlockSpace = BLOCK_SIZE - aadOffset;
+                var firstBlockSpace = BlockSize - aadOffset;
 
                 if (aadRemaining.Length <= firstBlockSpace)
                 {
@@ -343,7 +505,7 @@ internal sealed class AesCcmCore
                     while (aadRemaining.Length > 0)
                     {
                         aadBlock.Clear();
-                        var copyLen = Math.Min(BLOCK_SIZE, aadRemaining.Length);
+                        var copyLen = Math.Min(BlockSize, aadRemaining.Length);
                         aadRemaining[..copyLen].CopyTo(aadBlock);
                         XorBlock(mac, aadBlock);
                         SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
@@ -357,7 +519,7 @@ internal sealed class AesCcmCore
             while (remaining.Length > 0)
             {
                 block.Clear();
-                var copyLen = Math.Min(BLOCK_SIZE, remaining.Length);
+                var copyLen = Math.Min(BlockSize, remaining.Length);
                 remaining[..copyLen].CopyTo(block);
                 XorBlock(mac, block);
                 SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
@@ -381,7 +543,7 @@ internal sealed class AesCcmCore
     /// Encrypts plaintext and tag using CTR mode
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EncryptCtr(
+    private static void EncryptCtr(
         Span<byte> ciphertext,
         Span<byte> encryptedTag,
         ReadOnlySpan<byte> plaintext,
@@ -393,15 +555,14 @@ internal sealed class AesCcmCore
         var L = 15 - nonce.Length;
 
         // A_i = flags | nonce | counter
-        Span<byte> counter = stackalloc byte[BLOCK_SIZE];
-        Span<byte> keystream = stackalloc byte[BLOCK_SIZE];
+        Span<byte> counter = stackalloc byte[BlockSize];
+        Span<byte> keystream = stackalloc byte[BlockSize];
 
         // Flags for CTR mode: L' = L - 1
         var flags = (byte)(L - 1);
 
         try
         {
-
             // Encrypt tag with A_0 (counter = 0)
             counter.Clear();
             counter[0] = flags;
@@ -425,13 +586,13 @@ internal sealed class AesCcmCore
                 counter.Clear();
                 counter[0] = flags;
                 nonce.CopyTo(counter.Slice(1, nonce.Length));
-                WriteLength(counter.Slice(BLOCK_SIZE - L, L), ctrValue);
+                WriteLength(counter.Slice(BlockSize - L, L), ctrValue);
 
                 // Generate keystream
                 SingleBlockCipher.EncryptSingleBlock16(aes, counter, keystream, blockScratch);
 
                 // XOR with plaintext
-                var blockSize = Math.Min(BLOCK_SIZE, remaining.Length);
+                var blockSize = Math.Min(BlockSize, remaining.Length);
                 for (var i = 0; i < blockSize; i++)
                 {
                     ciphertext[outputOffset + i] = (byte)(remaining[i] ^ keystream[i]);
@@ -453,7 +614,7 @@ internal sealed class AesCcmCore
     /// Decrypts ciphertext and tag using CTR mode
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void DecryptCtr(
+    private static void DecryptCtr(
         Span<byte> plaintext,
         Span<byte> decryptedTag,
         ReadOnlySpan<byte> ciphertext,
@@ -465,15 +626,14 @@ internal sealed class AesCcmCore
         var L = 15 - nonce.Length;
 
         // A_i = flags | nonce | counter
-        Span<byte> counter = stackalloc byte[BLOCK_SIZE];
-        Span<byte> keystream = stackalloc byte[BLOCK_SIZE];
+        Span<byte> counter = stackalloc byte[BlockSize];
+        Span<byte> keystream = stackalloc byte[BlockSize];
 
         // Flags for CTR mode: L' = L - 1
         var flags = (byte)(L - 1);
 
         try
         {
-
             // Decrypt tag with A_0 (counter = 0)
             counter.Clear();
             counter[0] = flags;
@@ -496,13 +656,13 @@ internal sealed class AesCcmCore
                 counter.Clear();
                 counter[0] = flags;
                 nonce.CopyTo(counter.Slice(1, nonce.Length));
-                WriteLength(counter.Slice(BLOCK_SIZE - L, L), ctrValue);
+                WriteLength(counter.Slice(BlockSize - L, L), ctrValue);
 
                 // Generate keystream
                 SingleBlockCipher.EncryptSingleBlock16(aes, counter, keystream, blockScratch);
 
                 // XOR with ciphertext
-                var blockSize = Math.Min(BLOCK_SIZE, remaining.Length);
+                var blockSize = Math.Min(BlockSize, remaining.Length);
                 for (var i = 0; i < blockSize; i++)
                 {
                     plaintext[outputOffset + i] = (byte)(remaining[i] ^ keystream[i]);
@@ -524,7 +684,7 @@ internal sealed class AesCcmCore
     /// Writes a length value in big-endian format
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WriteLength(Span<byte> buffer, long value)
+    private static void WriteLength(Span<byte> buffer, long value)
     {
         for (var i = buffer.Length - 1; i >= 0; i--)
         {
@@ -537,38 +697,78 @@ internal sealed class AesCcmCore
     /// XORs a block into the MAC
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void XorBlock(Span<byte> mac, ReadOnlySpan<byte> block)
+    private static void XorBlock(Span<byte> mac, ReadOnlySpan<byte> block)
     {
-        for (var i = 0; i < BLOCK_SIZE; i++)
+        for (var i = 0; i < BlockSize; i++)
         {
             mac[i] ^= block[i];
         }
     }
 
-    /// <summary>
-    /// Validates AES-CCM parameters
-    /// </summary>
-    private void ValidateParameters(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, int tagSize, int plaintextLength)
+    private static byte[] RentExactKeyBuffer(ReadOnlySpan<byte> key, out bool rentedFromPool)
     {
-        if (!SupportedKeySizes.Contains(key.Length))
+        if (key.Length == AesConstants.Aes192KeySize)
+        {
+            rentedFromPool = false;
+            var buf = threadAes192KeyBuffer ??= new byte[AesConstants.Aes192KeySize];
+            key.CopyTo(buf);
+            return buf;
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(key.Length);
+        if (rented.Length == key.Length)
+        {
+            rentedFromPool = true;
+            key.CopyTo(rented);
+            return rented;
+        }
+
+        ArrayPool<byte>.Shared.Return(rented);
+        rentedFromPool = false;
+        return key.ToArray();
+    }
+
+    private static void ReturnExactKeyBuffer(byte[] keyBuffer, bool rentedFromPool)
+    {
+        SecureMemoryOperations.SecureClear(keyBuffer);
+        if (rentedFromPool)
+        {
+            ArrayPool<byte>.Shared.Return(keyBuffer);
+        }
+    }
+
+    /// <summary>
+    /// Validates AES-CCM key, nonce, tag size, and payload length parameters.
+    /// </summary>
+    private static void ValidateParameters(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, int tagSize, int plaintextLength)
+    {
+        ValidateKeyNonceAndLength(key, nonce, plaintextLength);
+
+        if (tagSize < MinTagSize || tagSize > MaxTagSize || tagSize % 2 != 0)
+        {
+            throw new ArgumentException($"Tag size must be an even number between {MinTagSize} and {MaxTagSize} bytes, but was {tagSize} bytes", nameof(tagSize));
+        }
+    }
+
+    /// <summary>
+    /// Validates AES-CCM key, nonce, and payload length parameters.
+    /// </summary>
+    private static void ValidateKeyNonceAndLength(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, int payloadLength)
+    {
+        if (!AesConstants.IsValidKeySize(key.Length))
         {
             throw new ArgumentException($"Key must be 16, 24, or 32 bytes (AES-128/192/256), but was {key.Length} bytes", nameof(key));
         }
 
-        if (nonce.Length is < MIN_NONCE_SIZE or > MAX_NONCE_SIZE)
+        if (nonce.Length is < MinNonceSize or > MaxNonceSize)
         {
-            throw new ArgumentException($"Nonce must be {MIN_NONCE_SIZE}-{MAX_NONCE_SIZE} bytes, but was {nonce.Length} bytes", nameof(nonce));
-        }
-
-        if (tagSize < MIN_TAG_SIZE || tagSize > MAX_TAG_SIZE || tagSize % 2 != 0)
-        {
-            throw new ArgumentException($"Tag size must be an even number between {MIN_TAG_SIZE} and {MAX_TAG_SIZE} bytes, but was {tagSize} bytes", nameof(tagSize));
+            throw new ArgumentException($"Nonce must be {MinNonceSize}-{MaxNonceSize} bytes, but was {nonce.Length} bytes", nameof(nonce));
         }
 
         var maxPlaintextLength = GetMaxPlaintextLength(nonce.Length);
-        if (plaintextLength > maxPlaintextLength)
+        if (payloadLength > maxPlaintextLength)
         {
-            throw new ArgumentException($"Plaintext length {plaintextLength} exceeds maximum {maxPlaintextLength} bytes for nonce size {nonce.Length}", nameof(plaintextLength));
+            throw new ArgumentException($"Plaintext length {payloadLength} exceeds maximum {maxPlaintextLength} bytes for nonce size {nonce.Length}", nameof(payloadLength));
         }
     }
 
@@ -577,7 +777,7 @@ internal sealed class AesCcmCore
     /// </summary>
     /// <param name="nonceSize">Nonce size in bytes (7-13).</param>
     /// <returns>Maximum plaintext length in bytes.</returns>
-    private long GetMaxPlaintextLength(int nonceSize)
+    private static long GetMaxPlaintextLength(int nonceSize)
     {
         var L = 15 - nonceSize;
         // A seven-byte nonce gives L=8. Shifting a signed long by 64
