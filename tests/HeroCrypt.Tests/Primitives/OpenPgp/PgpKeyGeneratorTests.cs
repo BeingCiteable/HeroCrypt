@@ -2294,5 +2294,39 @@ public class PgpKeyGeneratorTests
             Assert.Equal(n, p * q);
             Assert.Equal(System.Numerics.BigInteger.One, (p * u) % q);
         }
+
+        [Fact]
+        public void GenerateRsa_WithSubkeys_NormalizesSecretPrimesToPLessThanQ()
+        {
+            // RFC 4880 / RFC 9580 Section 5.5.3 and libgcrypt require p < q with u = p^-1 mod q.
+            // Generating 8 RSA-2048 keyrings with both subkeys (24 RSA keys total) yields a
+            // 1 - 2^-24 (~99.999994%) chance of encountering raw RSA.Create() output with p > q.
+            const int iterations = 8;
+
+            for (int i = 0; i < iterations; i++)
+            {
+                var result = PgpKeyGenerator.Create()
+                    .WithUserId(USER_ID)
+                    .WithVersion(i % 2 == 0 ? (byte)4 : (byte)6)
+                    .WithKeySize(2048)
+                    .WithEncryptionSubkey()
+                    .WithSigningSubkey()
+                    .GenerateRsa();
+
+                var keys = new List<PgpSecretKeyPacket> { result.SecretKeyRing.MasterKey };
+                keys.AddRange(result.SecretKeyRing.Subkeys);
+                Assert.Equal(3, keys.Count);
+
+                foreach (var secretKey in keys)
+                {
+                    var (n, _) = secretKey.PublicKey.ReadRsaKey();
+                    var (_, p, q, u) = secretKey.ReadRsaSecretKey();
+
+                    Assert.True(p < q, $"Expected RSA prime p < q per RFC 4880/9580 §5.5.3 (iteration {i}, isSubkey={secretKey.IsSubkey}).");
+                    Assert.Equal(n, p * q);
+                    Assert.Equal(System.Numerics.BigInteger.One, (p * u) % q);
+                }
+            }
+        }
     }
 }

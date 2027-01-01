@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- **OpenPGP RSA Secret Prime Order (`p < q`):** Normalize generated RSA secret primes in `PgpKeyGenerator` (`GenerateRsa`, `AddRsaEncryptionSubkey`, `AddRsaSigningSubkey`) so `p < q` before computing `u = p^-1 mod q` per RFC 4880/9580 §5.5.3, fixing `GPG_ERR_BAD_SECKEY` rejections caught by live GnuPG 2.5.x interop.
 - **OpenPGP Multi-Key Ring Collection Parsing ([#291](https://github.com/KoalaFacts/HeroCrypt/pull/291)):** Fix `PgpPublicKeyRingCollection.TryRead(Stream, ...)` and `PgpSecretKeyRingCollection.TryRead(Stream, ...)` to share one `PgpPacketReader(stream, leaveOpen: true)` and forward the peeked `PublicKey`/`SecretKey` master key packet across iterations instead of dropping ring 2+ when concatenating multiple key rings (also enabling non-seekable streams with `CanSeek == false`). Add regression tests in `PgpKeyRingCollectionMultiKeyTests`.
 
 ### Testing
