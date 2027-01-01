@@ -17,7 +17,9 @@ public class AeadBenchmarks
 
     private readonly byte[] key32 = new byte[32];
     private readonly byte[] key16 = new byte[16];
+    private readonly byte[] key64 = new byte[64];
     private readonly byte[] nonce12 = new byte[12];
+    private readonly byte[] nonce13 = new byte[13];
     private readonly byte[] nonce16 = new byte[16];
     private readonly byte[] nonce24 = new byte[24];
     private readonly byte[] aad = new byte[16];
@@ -35,6 +37,12 @@ public class AeadBenchmarks
     private byte[] aesGcmSivTag = [];
     private byte[] aesEaxCiphertext = [];
     private byte[] aesEaxTag = [];
+    private byte[] aesOcbCiphertext = [];
+    private byte[] aesOcbTag = [];
+    private byte[] aesCcmCiphertext = [];
+    private byte[] aesCcmTag = [];
+    private byte[] aesSivCiphertext = [];
+    private byte[] aesSivTag = [];
     private byte[] ascon128aCiphertext = [];
     private byte[] ascon128aTag = [];
 
@@ -47,7 +55,9 @@ public class AeadBenchmarks
         var rng = new Random(42);
         rng.NextBytes(key32);
         rng.NextBytes(key16);
+        rng.NextBytes(key64);
         rng.NextBytes(nonce12);
+        rng.NextBytes(nonce13);
         rng.NextBytes(nonce16);
         rng.NextBytes(nonce24);
         rng.NextBytes(aad);
@@ -75,6 +85,18 @@ public class AeadBenchmarks
         aesEaxCiphertext = new byte[PayloadSize];
         aesEaxTag = new byte[TagSize];
         _ = Crypto.TryEncryptAesEax(aesEaxCiphertext, aesEaxTag, plaintext, key32, nonce16, aad);
+
+        aesOcbCiphertext = new byte[PayloadSize];
+        aesOcbTag = new byte[TagSize];
+        _ = Crypto.TryEncryptAesOcb(aesOcbCiphertext, aesOcbTag, plaintext, key32, nonce12, aad);
+
+        aesCcmCiphertext = new byte[PayloadSize];
+        aesCcmTag = new byte[TagSize];
+        _ = Crypto.TryEncryptAesCcm(aesCcmCiphertext, aesCcmTag, plaintext, key32, nonce13, aad);
+
+        aesSivCiphertext = new byte[PayloadSize];
+        aesSivTag = new byte[TagSize];
+        _ = Crypto.TryEncryptAesSiv(aesSivCiphertext, aesSivTag, plaintext, key64, nonce16, aad);
 
         ascon128aCiphertext = new byte[PayloadSize];
         ascon128aTag = new byte[TagSize];
@@ -120,6 +142,30 @@ public class AeadBenchmarks
     [Benchmark]
     public bool AesEaxDecrypt() =>
         Crypto.TryDecryptAesEax(output, aesEaxCiphertext, aesEaxTag, key32, nonce16, aad);
+
+    [Benchmark]
+    public bool AesOcbEncrypt() =>
+        Crypto.TryEncryptAesOcb(output, tag, plaintext, key32, nonce12, aad);
+
+    [Benchmark]
+    public bool AesOcbDecrypt() =>
+        Crypto.TryDecryptAesOcb(output, aesOcbCiphertext, aesOcbTag, key32, nonce12, aad);
+
+    [Benchmark]
+    public bool AesCcmEncrypt() =>
+        Crypto.TryEncryptAesCcm(output, tag, plaintext, key32, nonce13, aad);
+
+    [Benchmark]
+    public bool AesCcmDecrypt() =>
+        Crypto.TryDecryptAesCcm(output, aesCcmCiphertext, aesCcmTag, key32, nonce13, aad);
+
+    [Benchmark]
+    public bool AesSivEncrypt() =>
+        Crypto.TryEncryptAesSiv(output, tag, plaintext, key64, nonce16, aad);
+
+    [Benchmark]
+    public bool AesSivDecrypt() =>
+        Crypto.TryDecryptAesSiv(output, aesSivCiphertext, aesSivTag, key64, nonce16, aad);
 
     [Benchmark]
     public bool Ascon128aEncrypt() =>
