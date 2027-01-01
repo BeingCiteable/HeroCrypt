@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2027-01-01
+
+### Security
+
+- **Zero `CipherMode.ECB` Across `src/` ([#285](https://github.com/KoalaFacts/HeroCrypt/pull/285)):** Add unified stateful zero-IV single-block CBC helper `SingleBlockCipher` (`CreateSingleBlockAes`, `CreateSingleBlockTripleDes`, `EncryptSingleBlock16`, `DecryptSingleBlock16`, `EncryptSingleBlock8`, `ZeroIv16`, `ZeroIv8`, caller-owned scratch cleared in `finally`) and eliminate all 11 remaining `CipherMode.ECB` usages across `AesCcmCore`, `AesCfbCore`, `AesCmacCore`, `AesOcbCore`, `AesSivCore`, and `PgpSecretKeyPacket`. Add `NoEcbSourcePolicyTests` enforcing zero `CipherMode.ECB` under `src/HeroCrypt/**/*.cs` plus NIST FIPS 197 AES-128, multi-block AES-128/192/256, and TripleDES single-block round-trip tests.
+
+### Fixed
+
+- **Lock-Free Reference-Counted `Dispose()` for Key Handles ([#287](https://github.com/KoalaFacts/HeroCrypt/pull/287)):** Add internal zero-allocation (`0 B/op`) `HandleRefCount` struct and wire deferred reference-counted disposal plus atomic `Interlocked.Exchange` one-shot resource cleanup into `EcdsaKeyHandle`, `RsaKeyHandle`, `MLDsaKeyHandle`, and `MLDsaBinaryKeyPair` (including `Pkcs8PrivateKey`/`PrivateSeed` getters), preventing concurrent `Sign`/`TrySign`/`Verify` vs. `Dispose()` races. Add unit and multi-threaded stress tests in `KeyHandleConcurrencyTests`.
+
+### Changed
+
+- **Nightly Multi-Seed Chaos Security Workflow & `HEROCRYPT_CHAOS_SCALE` ([#286](https://github.com/KoalaFacts/HeroCrypt/pull/286)):** Add `.github/workflows/chaos-security.yml` (nightly `0 3 * * *` and `workflow_dispatch` with validated `seed`/`scale`, `contents: read`, `ubuntu-26.04`, SHA-pinned actions, locked restore, `net11.0` Release build with `TreatWarningsAsErrors=true`, and local reproduction summary), add `HEROCRYPT_CHAOS_SCALE` (`1..50`, default `1`) with `seed`/`scale` diagnostics across all four chaos test suites, document the workflow in `.github/workflows/README.md`, and add a workflow contract test in `scripts/test_release_validation.ts`. Also tighten the OpenPGP RFC 9580 §5.2.3.1 unhashed non-critical subpacket mutation assertion uncovered at `scale=3`.
+- **Dependency & Issue Hygiene ([#254](https://github.com/KoalaFacts/HeroCrypt/pull/254)):** Bump `Polyfill` from `12.1.0` to `12.2.0` (keeping `System.Formats.Asn1` and `net8.0`/`net9.0` `Microsoft.Extensions.DependencyInjection` pinned on `10.0.16` per `Directory.Packages.props`). Close resolved issues [#191](https://github.com/KoalaFacts/HeroCrypt/issues/191) (AES-CCM, fixed in [#194](https://github.com/KoalaFacts/HeroCrypt/pull/194)) and [#196](https://github.com/KoalaFacts/HeroCrypt/issues/196) (AES-OCB, fixed in [#197](https://github.com/KoalaFacts/HeroCrypt/pull/197)).
+
 ## [1.5.0] - 2026-12-30
 
 ### Added
