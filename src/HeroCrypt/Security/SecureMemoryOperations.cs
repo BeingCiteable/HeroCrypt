@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 #if NET10_0_OR_GREATER
@@ -118,6 +119,9 @@ public static class SecureMemoryOperations
             return;
         }
 
+#if NET5_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(sensitiveData));
+#else
         // Use volatile writes to prevent JIT optimization from removing the clearing
         for (var i = 0; i < sensitiveData.Length; i++)
         {
@@ -126,6 +130,7 @@ public static class SecureMemoryOperations
 
         // Memory barrier to ensure writes are not reordered
         Thread.MemoryBarrier();
+#endif
     }
 
     /// <summary>
@@ -139,6 +144,9 @@ public static class SecureMemoryOperations
             return;
         }
 
+#if NET5_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(sensitiveData));
+#else
         // Use volatile writes to prevent JIT optimization from removing the clearing
         for (var i = 0; i < sensitiveData.Length; i++)
         {
@@ -147,6 +155,7 @@ public static class SecureMemoryOperations
 
         // Memory barrier to ensure writes are not reordered
         Thread.MemoryBarrier();
+#endif
     }
 
     /// <summary>
@@ -160,6 +169,9 @@ public static class SecureMemoryOperations
             return;
         }
 
+#if NET5_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(sensitiveData));
+#else
         // Use volatile writes to prevent JIT optimization from removing the clearing
         for (var i = 0; i < sensitiveData.Length; i++)
         {
@@ -168,6 +180,7 @@ public static class SecureMemoryOperations
 
         // Memory barrier to ensure writes are not reordered
         Thread.MemoryBarrier();
+#endif
     }
 
     /// <summary>

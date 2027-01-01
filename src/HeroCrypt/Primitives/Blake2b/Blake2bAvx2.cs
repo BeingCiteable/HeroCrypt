@@ -24,25 +24,8 @@ internal static class Blake2bAvx2
     /// <param name="hashSize">Hash size in bytes</param>
     public static void HashStream(ReadOnlySpan<byte> input, Span<byte> output, int hashSize = 64)
     {
-        var blake2bCore = new Blake2bCore(SecurityPolicy.CurrentPolicy);
-
-        if (!IsSupported)
-        {
-            // Fall back to scalar implementation
-            var result = blake2bCore.ComputeHash(input.ToArray(), hashSize);
-            result.CopyTo(output);
-            return;
-        }
-
-        // AVX2-optimized streaming implementation would:
-        // 1. Process blocks in chunks optimized for cache lines
-        // 2. Use prefetch instructions for better memory access
-        // 3. Minimize memory allocations
-        // 4. Use parallel compression when possible
-
-        // For now, delegate to scalar implementation
-        var fallbackResult = blake2bCore.ComputeHash(input.ToArray(), hashSize);
-        fallbackResult.CopyTo(output);
+        // Delegate to register-unrolled zero-allocation scalar implementation
+        Blake2bCore.TryComputeHashStatic(input, output, out _, hashSize, policy: SecurityPolicy.CurrentPolicy);
     }
 
     /// <summary>

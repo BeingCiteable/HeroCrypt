@@ -1,4 +1,7 @@
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
 
@@ -154,6 +157,261 @@ internal sealed class Poly1305Core
     }
 }
 
+#if NET8_0_OR_GREATER
+/// <summary>
+/// Stack-only streaming Poly1305 authenticator using constant-time 64-bit radix-2^44
+/// (<c>poly1305-donna-64</c>) arithmetic with <see cref="UInt128"/> and zero heap allocations.
+/// </summary>
+internal unsafe ref struct Poly1305Accumulator
+{
+    private const ulong Mask44 = 0x0FFFFFFFFFFFUL;
+    private const ulong Mask42 = 0x03FFFFFFFFFFUL;
+    private const ulong FullBlockHighBit = 1UL << 40;
+
+    private ulong r0;
+    private ulong r1;
+    private ulong r2;
+    private ulong s1;
+    private ulong s2;
+
+    private ulong h0;
+    private ulong h1;
+    private ulong h2;
+
+    private ulong pad0;
+    private ulong pad1;
+
+    private fixed byte buffer[Poly1305Core.BLOCK_SIZE];
+    private int bufferCount;
+
+    /// <summary>
+    /// Initializes a new streaming Poly1305 accumulator from a 32-byte one-time key.
+    /// </summary>
+    /// <param name="key">The 32-byte Poly1305 one-time key (r || s).</param>
+    public Poly1305Accumulator(scoped ReadOnlySpan<byte> key)
+    {
+        if (key.Length != Poly1305Core.KEY_SIZE)
+        {
+            throw new ArgumentException($"Key must be {Poly1305Core.KEY_SIZE} bytes", nameof(key));
+        }
+
+        ulong t0 = ReadUInt64LE(key, 0) & 0x0FFFFFFC_0FFFFFFFUL;
+        ulong t1 = ReadUInt64LE(key, 8) & 0x0FFFFFFC_0FFFFFFCUL;
+
+        r0 = t0 & Mask44;
+        r1 = ((t0 >> 44) | (t1 << 20)) & Mask44;
+        r2 = (t1 >> 24) & Mask42;
+
+        s1 = r1 * 20;
+        s2 = r2 * 20;
+
+        pad0 = ReadUInt64LE(key, 16);
+        pad1 = ReadUInt64LE(key, 24);
+
+        h0 = 0;
+        h1 = 0;
+        h2 = 0;
+        bufferCount = 0;
+    }
+
+    /// <summary>
+    /// Feeds arbitrary bytes into the Poly1305 accumulator.
+    /// </summary>
+    /// <param name="data">The bytes to authenticate.</param>
+    public void Update(scoped ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty)
+        {
+            return;
+        }
+
+        ulong lh0 = h0, lh1 = h1, lh2 = h2;
+        ulong lr0 = r0, lr1 = r1, lr2 = r2, ls1 = s1, ls2 = s2;
+
+        if (bufferCount > 0)
+        {
+            int toCopy = Math.Min(Poly1305Core.BLOCK_SIZE - bufferCount, data.Length);
+            fixed (byte* bufPtr = buffer)
+            {
+                var bufSpan = new Span<byte>(bufPtr, Poly1305Core.BLOCK_SIZE);
+                data[..toCopy].CopyTo(bufSpan.Slice(bufferCount, toCopy));
+                bufferCount += toCopy;
+                data = data[toCopy..];
+
+                if (bufferCount == Poly1305Core.BLOCK_SIZE)
+                {
+                    ProcessBlock(bufSpan, FullBlockHighBit, ref lh0, ref lh1, ref lh2, lr0, lr1, lr2, ls1, ls2);
+                    bufferCount = 0;
+                }
+            }
+        }
+
+        while (data.Length >= Poly1305Core.BLOCK_SIZE)
+        {
+            ProcessBlock(data, FullBlockHighBit, ref lh0, ref lh1, ref lh2, lr0, lr1, lr2, ls1, ls2);
+            data = data[Poly1305Core.BLOCK_SIZE..];
+        }
+
+        h0 = lh0;
+        h1 = lh1;
+        h2 = lh2;
+
+        if (!data.IsEmpty)
+        {
+            fixed (byte* bufPtr = buffer)
+            {
+                var bufSpan = new Span<byte>(bufPtr, Poly1305Core.BLOCK_SIZE);
+                data.CopyTo(bufSpan);
+                bufferCount = data.Length;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Zero-pads the current partial block to a 16-byte boundary and absorbs it as a full block (RFC 8439 <c>pad16</c>).
+    /// Does nothing if the stream is already aligned to a 16-byte boundary.
+    /// </summary>
+    public void Pad16()
+    {
+        if (bufferCount == 0)
+        {
+            return;
+        }
+
+        fixed (byte* bufPtr = buffer)
+        {
+            var bufSpan = new Span<byte>(bufPtr, Poly1305Core.BLOCK_SIZE);
+            bufSpan[bufferCount..].Clear();
+            ulong lh0 = h0, lh1 = h1, lh2 = h2;
+            ProcessBlock(bufSpan, FullBlockHighBit, ref lh0, ref lh1, ref lh2, r0, r1, r2, s1, s2);
+            h0 = lh0;
+            h1 = lh1;
+            h2 = lh2;
+            bufferCount = 0;
+        }
+    }
+
+    /// <summary>
+    /// Finalizes any remaining unpadded partial block and writes the 16-byte authentication tag.
+    /// </summary>
+    /// <param name="tag">Destination span of exactly 16 bytes.</param>
+    public void Finish(scoped Span<byte> tag)
+    {
+        if (tag.Length != Poly1305Core.TAG_SIZE)
+        {
+            throw new ArgumentException($"Tag must be {Poly1305Core.TAG_SIZE} bytes", nameof(tag));
+        }
+
+        ulong lh0 = h0, lh1 = h1, lh2 = h2;
+
+        if (bufferCount > 0)
+        {
+            fixed (byte* bufPtr = buffer)
+            {
+                var bufSpan = new Span<byte>(bufPtr, Poly1305Core.BLOCK_SIZE);
+                bufSpan[bufferCount..].Clear();
+                bufSpan[bufferCount] = 1;
+                ProcessBlock(bufSpan, hibit: 0, ref lh0, ref lh1, ref lh2, r0, r1, r2, s1, s2);
+                bufferCount = 0;
+            }
+        }
+
+        // Fully carry h
+        ulong c;
+        c = lh1 >> 44; lh1 &= Mask44;
+        lh2 += c; c = lh2 >> 42; lh2 &= Mask42;
+        lh0 += c * 5; c = lh0 >> 44; lh0 &= Mask44;
+        lh1 += c; c = lh1 >> 44; lh1 &= Mask44;
+        lh2 += c;
+
+        // Compute g = h + 5 - 2^130 = h - p
+        ulong g0 = lh0 + 5; c = g0 >> 44; g0 &= Mask44;
+        ulong g1 = lh1 + c; c = g1 >> 44; g1 &= Mask44;
+        ulong g2 = lh2 + c - (1UL << 42);
+
+        // Constant-time select: h if h < p (g2 sign bit set), g if h >= p (g2 sign bit clear).
+        ulong mask = (g2 >> 63) - 1UL;
+        lh0 ^= mask & (lh0 ^ g0);
+        lh1 ^= mask & (lh1 ^ g1);
+        lh2 ^= mask & (lh2 ^ g2);
+
+        // Pack 3 limbs (44, 44, 42 bits) into 2x64-bit words mod 2^128 and add pad
+        ulong f0 = lh0 | (lh1 << 44);
+        ulong f1 = (lh1 >> 20) | (lh2 << 24);
+
+        UInt128 sum = new UInt128(f1, f0) + new UInt128(pad1, pad0);
+        BinaryHelpers.WriteUInt64LittleEndian(tag, 0, (ulong)sum);
+        BinaryHelpers.WriteUInt64LittleEndian(tag, 8, (ulong)(sum >> 64));
+
+        h0 = 0;
+        h1 = 0;
+        h2 = 0;
+    }
+
+    /// <summary>
+    /// Securely clears all key-derived and accumulator state from stack memory.
+    /// </summary>
+    public void Clear()
+    {
+        Volatile.Write(ref r0, 0);
+        Volatile.Write(ref r1, 0);
+        Volatile.Write(ref r2, 0);
+        Volatile.Write(ref s1, 0);
+        Volatile.Write(ref s2, 0);
+        Volatile.Write(ref h0, 0);
+        Volatile.Write(ref h1, 0);
+        Volatile.Write(ref h2, 0);
+        Volatile.Write(ref pad0, 0);
+        Volatile.Write(ref pad1, 0);
+        Volatile.Write(ref bufferCount, 0);
+
+        fixed (byte* bufPtr = buffer)
+        {
+            SecureMemoryOperations.SecureClear(new Span<byte>(bufPtr, Poly1305Core.BLOCK_SIZE));
+        }
+
+        Thread.MemoryBarrier();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadUInt64LE(scoped ReadOnlySpan<byte> source, int offset)
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            return Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref MemoryMarshal.GetReference(source), offset));
+        }
+
+        return BinaryHelpers.ReadUInt64LittleEndian(source, offset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ProcessBlock(
+        scoped ReadOnlySpan<byte> block,
+        ulong hibit,
+        ref ulong h0, ref ulong h1, ref ulong h2,
+        ulong r0, ulong r1, ulong r2,
+        ulong s1, ulong s2)
+    {
+        ulong t0 = ReadUInt64LE(block, 0);
+        ulong t1 = ReadUInt64LE(block, 8);
+
+        h0 += t0 & Mask44;
+        h1 += ((t0 >> 44) | (t1 << 20)) & Mask44;
+        h2 += (t1 >> 24) | hibit;
+
+        UInt128 d0 = ((UInt128)h0 * r0) + ((UInt128)h1 * s2) + ((UInt128)h2 * s1);
+        UInt128 d1 = ((UInt128)h0 * r1) + ((UInt128)h1 * r0) + ((UInt128)h2 * s2);
+        UInt128 d2 = ((UInt128)h0 * r2) + ((UInt128)h1 * r1) + ((UInt128)h2 * r0);
+
+        ulong c;
+        c = (ulong)(d0 >> 44); h0 = (ulong)d0 & Mask44;
+        d1 += c; c = (ulong)(d1 >> 44); h1 = (ulong)d1 & Mask44;
+        d2 += c; c = (ulong)(d2 >> 42); h2 = (ulong)d2 & Mask42;
+        h0 += c * 5; c = h0 >> 44; h0 &= Mask44;
+        h1 += c;
+    }
+}
+#else
 /// <summary>
 /// Stack-only streaming Poly1305 authenticator using constant-time radix-2^26 (poly1305-donna-32) arithmetic.
 /// Supports incremental updates and RFC 8439 16-byte AEAD padding with zero heap allocations.
@@ -436,3 +694,4 @@ internal unsafe ref struct Poly1305Accumulator
         h4 = localH4;
     }
 }
+#endif
