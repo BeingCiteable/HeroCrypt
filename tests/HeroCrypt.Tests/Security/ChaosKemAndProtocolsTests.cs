@@ -24,6 +24,8 @@ namespace HeroCrypt.Tests.Security;
 public sealed class ChaosKemAndProtocolsTests
 {
     private const int DefaultSeed = 0x5EED_1502;
+    private const int DefaultScale = 1;
+    private const int MaxScale = 50;
     private const byte FailureSentinel = 0xA5;
 
     // Known RFC 7748 / Wycheproof X25519 low-order and non-canonical (>= p) public keys that MUST yield all-zero SS
@@ -124,6 +126,19 @@ public sealed class ChaosKemAndProtocolsTests
             : DefaultSeed;
     }
 
+    private static int GetScale()
+    {
+        var raw = Environment.GetEnvironmentVariable("HEROCRYPT_CHAOS_SCALE");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return DefaultScale;
+        }
+
+        return int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var scale)
+            ? Math.Clamp(scale, DefaultScale, MaxScale)
+            : DefaultScale;
+    }
+
     private static byte[] RandomBytes(Random rng, int length)
     {
         if (length == 0)
@@ -156,7 +171,7 @@ public sealed class ChaosKemAndProtocolsTests
         return acc == 0;
     }
 
-    private static void AssertNoCrashException(Exception ex, int seed, string context)
+    private static void AssertNoCrashException(Exception ex, int seed, int scale, string context)
     {
         var forbidden = ex is NullReferenceException
             or IndexOutOfRangeException
@@ -168,15 +183,15 @@ public sealed class ChaosKemAndProtocolsTests
 
         Assert.False(
             forbidden,
-            $"[{context}] CRASH EXCEPTION (seed=0x{seed:X8}): {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+            $"[{context}] CRASH EXCEPTION (seed=0x{seed:X8}, scale={scale}): {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
 
         var allowed = ex is ArgumentException or CryptographicException or FormatException or InvalidOperationException;
         Assert.True(
             allowed,
-            $"[{context}] UNEXPECTED EXCEPTION (seed=0x{seed:X8}): {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+            $"[{context}] UNEXPECTED EXCEPTION (seed=0x{seed:X8}, scale={scale}): {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
     }
 
-    private static void AssertThrowsCleanly(Action action, int seed, string context)
+    private static void AssertThrowsCleanly(Action action, int seed, int scale, string context)
     {
         try
         {
@@ -184,11 +199,11 @@ public sealed class ChaosKemAndProtocolsTests
         }
         catch (Exception ex)
         {
-            AssertNoCrashException(ex, seed, context);
+            AssertNoCrashException(ex, seed, scale, context);
             return;
         }
 
-        Assert.Fail($"[{context}] Expected exception but operation succeeded (seed=0x{seed:X8}).");
+        Assert.Fail($"[{context}] Expected exception but operation succeeded (seed=0x{seed:X8}, scale={scale}).");
     }
 
     [Trait("Category", TestCategories.SECURITY)]
@@ -198,6 +213,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void KemDh_Curve25519_LowOrderNonCanonicalAndRandomKeys_RejectZeroAndNeverCrash()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x3001);
             var core = new Curve25519Core();
 
@@ -213,7 +229,7 @@ public sealed class ChaosKemAndProtocolsTests
                 var dest = new byte[32];
                 Array.Fill(dest, FailureSentinel);
                 Assert.Throws<CryptographicException>(() => Curve25519Core.TryComputeSharedSecret(sk, badPk, dest));
-                Assert.True(IsAllZero(dest), $"[X25519] Destination not zeroized on low-order key #{idx} (seed=0x{seed:X8}).");
+                Assert.True(IsAllZero(dest), $"[X25519] Destination not zeroized on low-order key #{idx} (seed=0x{seed:X8}, scale={scale}).");
             }
 
             // Non-canonical p + 9 reduces cleanly mod (2^255 - 19) to base point 9 (RFC 7748) and matches pk
@@ -236,18 +252,18 @@ public sealed class ChaosKemAndProtocolsTests
             }
 
             // Random public key fuzzing: never crashes, every accepted shared secret is strictly non-zero
-            for (var i = 0; i < 80; i++)
+            for (var i = 0; i < 80 * scale; i++)
             {
                 var randPk = RandomBytes(rng, 32);
                 try
                 {
                     var ss = core.ComputeSharedSecret(sk, randPk);
                     Assert.Equal(32, ss.Length);
-                    Assert.False(IsAllZero(ss), $"[X25519] Returned all-zero shared secret on random pk iter={i} (seed=0x{seed:X8}).");
+                    Assert.False(IsAllZero(ss), $"[X25519] Returned all-zero shared secret on random pk iter={i} (seed=0x{seed:X8}, scale={scale}).");
                 }
                 catch (Exception ex)
                 {
-                    AssertNoCrashException(ex, seed, $"X25519/rand-{i}");
+                    AssertNoCrashException(ex, seed, scale, $"X25519/rand-{i}");
                 }
             }
         }
@@ -256,6 +272,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void KemDh_Curve448_LowOrderNonCanonicalAndRandomKeys_RejectZeroAndNeverCrash()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x3002);
             var core = new Curve448Core();
 
@@ -293,12 +310,12 @@ public sealed class ChaosKemAndProtocolsTests
                 var dest = new byte[56];
                 Array.Fill(dest, FailureSentinel);
                 Assert.Throws<CryptographicException>(() => Curve448Core.TryComputeSharedSecret(sk, badPk, dest));
-                Assert.True(IsAllZero(dest), $"[X448] Destination not zeroized on low-order key #{idx} (seed=0x{seed:X8}).");
+                Assert.True(IsAllZero(dest), $"[X448] Destination not zeroized on low-order key #{idx} (seed=0x{seed:X8}, scale={scale}).");
             }
 
             // All-0xFF reduces to 2^224 (non-low-order) — must not crash and must return non-zero secret
             var ffSs = core.ComputeSharedSecret(sk, allFf);
-            Assert.False(IsAllZero(ffSs), $"[X448] All-FF yielded zero secret (seed=0x{seed:X8}).");
+            Assert.False(IsAllZero(ffSs), $"[X448] All-FF yielded zero secret (seed=0x{seed:X8}, scale={scale}).");
 
             // Wrong lengths
             foreach (var badLen in new[] { 0, 1, 32, 55, 57, 64 })
@@ -309,18 +326,18 @@ public sealed class ChaosKemAndProtocolsTests
             }
 
             // Random public key fuzzing
-            for (var i = 0; i < 12; i++)
+            for (var i = 0; i < 12 * scale; i++)
             {
                 var randPk = RandomBytes(rng, 56);
                 try
                 {
                     var ss = core.ComputeSharedSecret(sk, randPk);
                     Assert.Equal(56, ss.Length);
-                    Assert.False(IsAllZero(ss), $"[X448] Returned all-zero shared secret on random pk iter={i} (seed=0x{seed:X8}).");
+                    Assert.False(IsAllZero(ss), $"[X448] Returned all-zero shared secret on random pk iter={i} (seed=0x{seed:X8}, scale={scale}).");
                 }
                 catch (Exception ex)
                 {
-                    AssertNoCrashException(ex, seed, $"X448/rand-{i}");
+                    AssertNoCrashException(ex, seed, scale, $"X448/rand-{i}");
                 }
             }
         }
@@ -329,6 +346,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void KemDh_NistCurveMath_P256AndP384_RejectInvalidPointsAndScalars()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x3003);
 
             var specs = new[]
@@ -391,14 +409,14 @@ public sealed class ChaosKemAndProtocolsTests
                 }
 
                 // 4. Bit-flipped valid peer public keys & random off-curve points
-                for (var i = 0; i < 40; i++)
+                for (var i = 0; i < 40 * scale; i++)
                 {
                     var flipped = (byte[])pkB.Clone();
                     var idx = 1 + rng.Next(2 * coordLen);
                     flipped[idx] ^= (byte)(1 << rng.Next(8));
                     Assert.False(
                         NistCurveMath.TryComputeSharedSecret(skA, flipped, sharedOut, bits),
-                        $"[NistCurveMath P-{bits}] Accepted bit-flipped off-curve point iter={i} (seed=0x{seed:X8}).");
+                        $"[NistCurveMath P-{bits}] Accepted bit-flipped off-curve point iter={i} (seed=0x{seed:X8}, scale={scale}).");
 
                     var randPoint = RandomBytes(rng, pubLen);
                     randPoint[0] = 0x04;
@@ -441,6 +459,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void Kem_MLKem512_768_1024_ChaosCiphertexts_ImplicitRejectionAndNoCrash()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x3004);
             var core = new MLKemCore();
 
@@ -460,27 +479,27 @@ public sealed class ChaosKemAndProtocolsTests
 
                 // Bit-flipped ciphertexts MUST trigger FIPS 203 implicit rejection:
                 // non-zero pseudorandom 32-byte key, different from real shared secret, and deterministic!
-                for (var i = 0; i < 10; i++)
+                for (var i = 0; i < 10 * scale; i++)
                 {
                     var badCt = FlipSingleBit(rng, encap.Ciphertext);
                     var rej1 = kp.Decapsulate(badCt);
                     var rej2 = kp.Decapsulate(badCt);
 
                     Assert.Equal(32, rej1.Length);
-                    Assert.False(IsAllZero(rej1), $"[{level}] Implicit rejection returned all-zero key (seed=0x{seed:X8}, iter={i}).");
+                    Assert.False(IsAllZero(rej1), $"[{level}] Implicit rejection returned all-zero key (seed=0x{seed:X8}, scale={scale}, iter={i}).");
                     Assert.NotEqual(realSs, rej1);
                     Assert.Equal(rej1, rej2);
                 }
 
                 // Random garbage ciphertexts of exact length
-                for (var i = 0; i < 6; i++)
+                for (var i = 0; i < 6 * scale; i++)
                 {
                     var garbageCt = RandomBytes(rng, encap.Ciphertext.Length);
                     var rej1 = kp.Decapsulate(garbageCt);
                     var rej2 = kp.Decapsulate(garbageCt);
 
                     Assert.Equal(32, rej1.Length);
-                    Assert.False(IsAllZero(rej1), $"[{level}] Random ct implicit rejection returned all-zero (seed=0x{seed:X8}, iter={i}).");
+                    Assert.False(IsAllZero(rej1), $"[{level}] Random ct implicit rejection returned all-zero (seed=0x{seed:X8}, scale={scale}, iter={i}).");
                     Assert.NotEqual(realSs, rej1);
                     Assert.Equal(rej1, rej2);
                 }
@@ -501,14 +520,14 @@ public sealed class ChaosKemAndProtocolsTests
                 foreach (var badLen in new[] { 0, 1, encap.Ciphertext.Length - 1, encap.Ciphertext.Length + 1 })
                 {
                     var badLenCt = RandomBytes(rng, badLen);
-                    AssertThrowsCleanly(() => kp.Decapsulate(badLenCt), seed, $"{level}/ct-len-{badLen}");
+                    AssertThrowsCleanly(() => kp.Decapsulate(badLenCt), seed, scale, $"{level}/ct-len-{badLen}");
                 }
 
                 // Out-of-range encapsulation key (all 0xFF -> coefficients >= q = 3329) & wrong lengths
                 var nonCanonicalEk = new byte[kp.EncapsulationKeySizeInBytes];
                 Array.Fill(nonCanonicalEk, (byte)0xFF);
-                AssertThrowsCleanly(() => core.Encapsulate(level, nonCanonicalEk), seed, $"{level}/non-canonical-ek");
-                AssertThrowsCleanly(() => core.Encapsulate(level, RandomBytes(rng, kp.EncapsulationKeySizeInBytes - 1)), seed, $"{level}/truncated-ek");
+                AssertThrowsCleanly(() => core.Encapsulate(level, nonCanonicalEk), seed, scale, $"{level}/non-canonical-ek");
+                AssertThrowsCleanly(() => core.Encapsulate(level, RandomBytes(rng, kp.EncapsulationKeySizeInBytes - 1)), seed, scale, $"{level}/truncated-ek");
             }
         }
 
@@ -516,6 +535,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void Kem_XWing_ChaosCiphertexts_ImplicitRejectionAndLowOrderRejection()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x3005);
             var core = new XWingCore();
 
@@ -530,7 +550,7 @@ public sealed class ChaosKemAndProtocolsTests
                 Assert.Equal(encap.SharedSecret, realSs);
 
                 // 1. Bit-flipped ML-KEM portion (ct[0..1088]) -> deterministic implicit rejection != realSs, non-zero
-                for (var i = 0; i < 8; i++)
+                for (var i = 0; i < 8 * scale; i++)
                 {
                     var badCt = (byte[])encap.Ciphertext.Clone();
                     var idx = rng.Next(XWingCore.MlKemCiphertextSize);
@@ -539,13 +559,13 @@ public sealed class ChaosKemAndProtocolsTests
                     var rej1 = kp.Decapsulate(badCt);
                     var rej2 = kp.Decapsulate(badCt);
                     Assert.Equal(32, rej1.Length);
-                    Assert.False(IsAllZero(rej1), $"[XWing/{mode}] Implicit rejection returned all-zero key (seed=0x{seed:X8}, iter={i}).");
+                    Assert.False(IsAllZero(rej1), $"[XWing/{mode}] Implicit rejection returned all-zero key (seed=0x{seed:X8}, scale={scale}, iter={i}).");
                     Assert.NotEqual(realSs, rej1);
                     Assert.Equal(rej1, rej2);
                 }
 
                 // 2. Bit-flipped X25519 portion (ct[1088..1120]) & random 1120-byte ciphertexts
-                for (var i = 0; i < 5; i++)
+                for (var i = 0; i < 5 * scale; i++)
                 {
                     var badCtX = (byte[])encap.Ciphertext.Clone();
                     var idx = XWingCore.MlKemCiphertextSize + rng.Next(XWingCore.X25519KeySize);
@@ -560,7 +580,7 @@ public sealed class ChaosKemAndProtocolsTests
                     }
                     catch (Exception ex)
                     {
-                        AssertNoCrashException(ex, seed, $"XWing/{mode}/ctX-flip-{i}");
+                        AssertNoCrashException(ex, seed, scale, $"XWing/{mode}/ctX-flip-{i}");
                     }
 
                     var randomCt = RandomBytes(rng, XWingCore.CiphertextSize);
@@ -573,7 +593,7 @@ public sealed class ChaosKemAndProtocolsTests
                     }
                     catch (Exception ex)
                     {
-                        AssertNoCrashException(ex, seed, $"XWing/{mode}/random-ct-{i}");
+                        AssertNoCrashException(ex, seed, scale, $"XWing/{mode}/random-ct-{i}");
                     }
                 }
 
@@ -600,6 +620,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void Hybrid_Hpke_ChaosMutations_RejectCleanlyAndPreserveSequenceState()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x3006);
             var core = new HpkeCore();
 
@@ -615,7 +636,7 @@ public sealed class ChaosKemAndProtocolsTests
                 using var recipient = core.GenerateKeyPair(suite.Kem);
                 using var otherRecipient = core.GenerateKeyPair(suite.Kem);
 
-                for (var iter = 0; iter < 2; iter++)
+                for (var iter = 0; iter < 2 * scale; iter++)
                 {
                     var pt = RandomBytes(rng, iter == 0 ? 0 : rng.Next(1, 140));
                     var info = RandomBytes(rng, iter % 2 == 0 ? 0 : 19);
@@ -627,29 +648,29 @@ public sealed class ChaosKemAndProtocolsTests
 
                     // Bit-flip ciphertext/tag
                     var badCt = FlipSingleBit(rng, sealedMsg.Ciphertext);
-                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, recipient.PrivateKey, badCt, info, aad), seed, $"HPKE/{suite.Kem}/ct-flip");
+                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, recipient.PrivateKey, badCt, info, aad), seed, scale, $"HPKE/{suite.Kem}/ct-flip");
 
                     // Bit-flip encapsulated key
                     var badEnc = FlipSingleBit(rng, sealedMsg.EncapsulatedKey);
-                    AssertThrowsCleanly(() => core.OpenBase(suite, badEnc, recipient.PrivateKey, sealedMsg.Ciphertext, info, aad), seed, $"HPKE/{suite.Kem}/enc-flip");
+                    AssertThrowsCleanly(() => core.OpenBase(suite, badEnc, recipient.PrivateKey, sealedMsg.Ciphertext, info, aad), seed, scale, $"HPKE/{suite.Kem}/enc-flip");
 
                     // Mutate AAD
                     var badAad = aad.Length == 0 ? [0x01] : FlipSingleBit(rng, aad);
-                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, recipient.PrivateKey, sealedMsg.Ciphertext, info, badAad), seed, $"HPKE/{suite.Kem}/aad-flip");
+                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, recipient.PrivateKey, sealedMsg.Ciphertext, info, badAad), seed, scale, $"HPKE/{suite.Kem}/aad-flip");
 
                     // Mutate info
                     var badInfo = info.Length == 0 ? [0x01] : FlipSingleBit(rng, info);
-                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, recipient.PrivateKey, sealedMsg.Ciphertext, badInfo, aad), seed, $"HPKE/{suite.Kem}/info-flip");
+                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, recipient.PrivateKey, sealedMsg.Ciphertext, badInfo, aad), seed, scale, $"HPKE/{suite.Kem}/info-flip");
 
                     // Wrong recipient private key
-                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, otherRecipient.PrivateKey, sealedMsg.Ciphertext, info, aad), seed, $"HPKE/{suite.Kem}/wrong-sk");
+                    AssertThrowsCleanly(() => core.OpenBase(suite, sealedMsg.EncapsulatedKey, otherRecipient.PrivateKey, sealedMsg.Ciphertext, info, aad), seed, scale, $"HPKE/{suite.Kem}/wrong-sk");
                 }
 
                 // Low-order / all-zero / truncated encapsulated key & truncated ciphertext
                 var sample = core.SealBase(suite, recipient.PublicKey, RandomBytes(rng, 32), [], []);
-                AssertThrowsCleanly(() => core.OpenBase(suite, new byte[suite.EncapsulatedKeySize], recipient.PrivateKey, sample.Ciphertext), seed, $"HPKE/{suite.Kem}/zero-enc");
-                AssertThrowsCleanly(() => core.OpenBase(suite, sample.EncapsulatedKey.AsSpan(0, sample.EncapsulatedKey.Length - 1), recipient.PrivateKey, sample.Ciphertext), seed, $"HPKE/{suite.Kem}/trunc-enc");
-                AssertThrowsCleanly(() => core.OpenBase(suite, sample.EncapsulatedKey, recipient.PrivateKey, sample.Ciphertext.AsSpan(0, 15)), seed, $"HPKE/{suite.Kem}/trunc-ct");
+                AssertThrowsCleanly(() => core.OpenBase(suite, new byte[suite.EncapsulatedKeySize], recipient.PrivateKey, sample.Ciphertext), seed, scale, $"HPKE/{suite.Kem}/zero-enc");
+                AssertThrowsCleanly(() => core.OpenBase(suite, sample.EncapsulatedKey.AsSpan(0, sample.EncapsulatedKey.Length - 1), recipient.PrivateKey, sample.Ciphertext), seed, scale, $"HPKE/{suite.Kem}/trunc-enc");
+                AssertThrowsCleanly(() => core.OpenBase(suite, sample.EncapsulatedKey, recipient.PrivateKey, sample.Ciphertext.AsSpan(0, 15)), seed, scale, $"HPKE/{suite.Kem}/trunc-ct");
 
                 // Stateful context invariant: failed Open MUST NOT increment SequenceNumber
                 using var senderCtx = core.SetupBaseSender(suite, recipient.PublicKey, "state-check"u8);
@@ -661,8 +682,8 @@ public sealed class ChaosKemAndProtocolsTests
                 Assert.Equal(1UL, recipientCtx.SequenceNumber);
 
                 // Tampered msg-1 and replayed msg-0 must fail without advancing seq
-                AssertThrowsCleanly(() => recipientCtx.Open(FlipSingleBit(rng, ct1), "aad-1"u8), seed, $"HPKE/{suite.Kem}/ctx-tampered");
-                AssertThrowsCleanly(() => recipientCtx.Open(ct0, "aad-0"u8), seed, $"HPKE/{suite.Kem}/ctx-replay");
+                AssertThrowsCleanly(() => recipientCtx.Open(FlipSingleBit(rng, ct1), "aad-1"u8), seed, scale, $"HPKE/{suite.Kem}/ctx-tampered");
+                AssertThrowsCleanly(() => recipientCtx.Open(ct0, "aad-0"u8), seed, scale, $"HPKE/{suite.Kem}/ctx-replay");
                 Assert.Equal(1UL, recipientCtx.SequenceNumber);
 
                 // Genuine msg-1 still opens cleanly
@@ -675,6 +696,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void Hybrid_Ecies_P256AndP384_ChaosMutations_RejectCleanlyWithoutLeak()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x3007);
             var core = new EciesCore();
 
@@ -691,7 +713,7 @@ public sealed class ChaosKemAndProtocolsTests
 
             foreach (var (curve, primary, other, crossCurve) in pairs)
             {
-                var iterations = curve == EciesCurve.P256 ? 2 : 1;
+                var iterations = (curve == EciesCurve.P256 ? 2 : 1) * scale;
                 for (var iter = 0; iter < iterations; iter++)
                 {
                     var pt = RandomBytes(rng, iter == 0 ? 32 : 0);
@@ -703,34 +725,34 @@ public sealed class ChaosKemAndProtocolsTests
                     Assert.Equal(pt, dec);
 
                     // Bit-flip ciphertext/tag
-                    AssertThrowsCleanly(() => core.Decrypt(FlipSingleBit(rng, enc.Ciphertext), enc.EphemeralPublicKey, enc.Nonce, primary.PrivateKey, curve, aad, sharedInfo), seed, $"ECIES/{curve}/ct-flip");
+                    AssertThrowsCleanly(() => core.Decrypt(FlipSingleBit(rng, enc.Ciphertext), enc.EphemeralPublicKey, enc.Nonce, primary.PrivateKey, curve, aad, sharedInfo), seed, scale, $"ECIES/{curve}/ct-flip");
 
                     // Bit-flip ephemeral public key
-                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, FlipSingleBit(rng, enc.EphemeralPublicKey), enc.Nonce, primary.PrivateKey, curve, aad, sharedInfo), seed, $"ECIES/{curve}/epk-flip");
+                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, FlipSingleBit(rng, enc.EphemeralPublicKey), enc.Nonce, primary.PrivateKey, curve, aad, sharedInfo), seed, scale, $"ECIES/{curve}/epk-flip");
 
                     // Bit-flip nonce
-                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, FlipSingleBit(rng, enc.Nonce), primary.PrivateKey, curve, aad, sharedInfo), seed, $"ECIES/{curve}/nonce-flip");
+                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, FlipSingleBit(rng, enc.Nonce), primary.PrivateKey, curve, aad, sharedInfo), seed, scale, $"ECIES/{curve}/nonce-flip");
 
                     // Mutate AAD
                     var badAad = aad.Length == 0 ? [0x01] : FlipSingleBit(rng, aad);
-                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, enc.Nonce, primary.PrivateKey, curve, badAad, sharedInfo), seed, $"ECIES/{curve}/aad-flip");
+                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, enc.Nonce, primary.PrivateKey, curve, badAad, sharedInfo), seed, scale, $"ECIES/{curve}/aad-flip");
 
                     // Mutate sharedInfo
                     var badInfo = sharedInfo.Length == 0 ? [0x01] : FlipSingleBit(rng, sharedInfo);
-                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, enc.Nonce, primary.PrivateKey, curve, aad, badInfo), seed, $"ECIES/{curve}/info-flip");
+                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, enc.Nonce, primary.PrivateKey, curve, aad, badInfo), seed, scale, $"ECIES/{curve}/info-flip");
 
                     // Wrong recipient private key
-                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, enc.Nonce, other.PrivateKey, curve, aad, sharedInfo), seed, $"ECIES/{curve}/wrong-sk");
+                    AssertThrowsCleanly(() => core.Decrypt(enc.Ciphertext, enc.EphemeralPublicKey, enc.Nonce, other.PrivateKey, curve, aad, sharedInfo), seed, scale, $"ECIES/{curve}/wrong-sk");
                 }
 
                 // All-zero / off-curve / truncated ephemeral public key, truncated ciphertext, cross-curve key mismatch
                 var sample = core.Encrypt(RandomBytes(rng, 24), primary.PublicKey, curve);
                 var zeroEpk = new byte[sample.EphemeralPublicKey.Length];
                 zeroEpk[0] = 0x04;
-                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext, zeroEpk, sample.Nonce, primary.PrivateKey, curve), seed, $"ECIES/{curve}/zero-epk");
-                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext, sample.EphemeralPublicKey.AsSpan(0, 33), sample.Nonce, primary.PrivateKey, curve), seed, $"ECIES/{curve}/compressed-len-epk");
-                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext.AsSpan(0, 15), sample.EphemeralPublicKey, sample.Nonce, primary.PrivateKey, curve), seed, $"ECIES/{curve}/trunc-ct");
-                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext, crossCurve.PublicKey, sample.Nonce, primary.PrivateKey, curve), seed, $"ECIES/{curve}/cross-curve-epk");
+                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext, zeroEpk, sample.Nonce, primary.PrivateKey, curve), seed, scale, $"ECIES/{curve}/zero-epk");
+                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext, sample.EphemeralPublicKey.AsSpan(0, 33), sample.Nonce, primary.PrivateKey, curve), seed, scale, $"ECIES/{curve}/compressed-len-epk");
+                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext.AsSpan(0, 15), sample.EphemeralPublicKey, sample.Nonce, primary.PrivateKey, curve), seed, scale, $"ECIES/{curve}/trunc-ct");
+                AssertThrowsCleanly(() => core.Decrypt(sample.Ciphertext, crossCurve.PublicKey, sample.Nonce, primary.PrivateKey, curve), seed, scale, $"ECIES/{curve}/cross-curve-epk");
             }
         }
     }
@@ -742,6 +764,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void Protocol_FrostEd25519_StateMachineChaos_RejectsAllAdversarialInputs()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x4001);
 
             using var pkg = FrostEd25519.GenerateKeys(maxParticipants: 4, threshold: 3);
@@ -773,19 +796,19 @@ public sealed class ChaosKemAndProtocolsTests
                 FrostSigningCommitment[] validCommitments = [c1, c2, c3];
 
                 // Below-threshold signers in SignShare (2 < threshold 3) -> MUST throw without consuming nonces
-                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [c1, c2], msg), seed, "FROST/below-threshold-SignShare");
-                Assert.False(n1.IsConsumed, $"[FROST] Nonce consumed on failed pre-check (seed=0x{seed:X8}).");
+                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [c1, c2], msg), seed, scale, "FROST/below-threshold-SignShare");
+                Assert.False(n1.IsConsumed, $"[FROST] Nonce consumed on failed pre-check (seed=0x{seed:X8}, scale={scale}).");
 
                 // Duplicate participant IDs in commitments -> MUST throw
-                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [c1, c1, c2], msg), seed, "FROST/duplicate-id-SignShare");
+                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [c1, c1, c2], msg), seed, scale, "FROST/duplicate-id-SignShare");
 
                 // Out-of-range participant ID (ID=99 > MaxParticipants=4) in commitments -> MUST throw
                 var outOfRangeCommitment = new FrostSigningCommitment(99, c3.HidingCommitment, c3.BindingCommitment);
-                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [c1, c2, outOfRangeCommitment], msg), seed, "FROST/out-of-range-id-SignShare");
+                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [c1, c2, outOfRangeCommitment], msg), seed, scale, "FROST/out-of-range-id-SignShare");
 
                 // Tampered own commitment in SignShare -> MUST throw
                 var tamperedC1 = new FrostSigningCommitment(c1.Identifier, FlipSingleBit(rng, c1.HidingCommitment), c1.BindingCommitment);
-                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [tamperedC1, c2, c3], msg), seed, "FROST/tampered-own-commitment");
+                AssertThrowsCleanly(() => FrostEd25519.SignShare(pkg.KeyShares[0], n1, [tamperedC1, c2, c3], msg), seed, scale, "FROST/tampered-own-commitment");
 
                 // Valid SignShare for all 3 participants
                 var s1 = FrostEd25519.SignShare(pkg.KeyShares[0], n1, validCommitments, msg);
@@ -800,26 +823,26 @@ public sealed class ChaosKemAndProtocolsTests
                 Assert.True(FrostEd25519.Verify(msg, validSig, pkg.GroupPublicKey));
 
                 // Below-threshold Aggregate (2 < minSigners 3)
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate([c1, c2], [s1, s2], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/below-threshold-Aggregate");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate([c1, c2], [s1, s2], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/below-threshold-Aggregate");
 
                 // Duplicate participant IDs in Aggregate (commitments, signatureShares, verificationShares)
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate([c1, c1, c2], [s1, s2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/dup-commitments-Aggregate");
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s1, s2], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/dup-sigshares-Aggregate");
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s2, s3], pkg.GroupPublicKey, [pkg.VerificationShares[0], pkg.VerificationShares[0], pkg.VerificationShares[1], pkg.VerificationShares[2]], msg, minSigners: 3), seed, "FROST/dup-vershares-Aggregate");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate([c1, c1, c2], [s1, s2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/dup-commitments-Aggregate");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s1, s2], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/dup-sigshares-Aggregate");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s2, s3], pkg.GroupPublicKey, [pkg.VerificationShares[0], pkg.VerificationShares[0], pkg.VerificationShares[1], pkg.VerificationShares[2]], msg, minSigners: 3), seed, scale, "FROST/dup-vershares-Aggregate");
 
                 // Wrong group public key in VerifySignatureShare and Aggregate
                 Assert.False(FrostEd25519.VerifySignatureShare(pkg.VerificationShares[0], c1, s1, validCommitments, wrongGroupPk, msg));
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s2, s3], wrongGroupPk, pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/wrong-group-pk");
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s2, s3], new byte[32], pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/zero-group-pk");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s2, s3], wrongGroupPk, pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/wrong-group-pk");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, s2, s3], new byte[32], pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/zero-group-pk");
 
                 // Tampered partial signature & tampered commitment (hiding and binding)
                 var badS2 = new FrostSignatureShare(s2.Identifier, FlipSingleBit(rng, s2.Share));
                 Assert.False(FrostEd25519.VerifySignatureShare(pkg.VerificationShares[1], c2, badS2, validCommitments, pkg.GroupPublicKey, msg));
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, badS2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/tampered-share");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [s1, badS2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/tampered-share");
 
                 var badHidingC2 = new FrostSigningCommitment(c2.Identifier, FlipSingleBit(rng, c2.HidingCommitment), c2.BindingCommitment);
                 Assert.False(FrostEd25519.VerifySignatureShare(pkg.VerificationShares[1], badHidingC2, s2, [c1, badHidingC2, c3], pkg.GroupPublicKey, msg));
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate([c1, badHidingC2, c3], [s1, s2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/tampered-hiding-commitment");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate([c1, badHidingC2, c3], [s1, s2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/tampered-hiding-commitment");
 
                 var badBindingC2 = new FrostSigningCommitment(c2.Identifier, c2.HidingCommitment, FlipSingleBit(rng, c2.BindingCommitment));
                 Assert.False(FrostEd25519.VerifySignatureShare(pkg.VerificationShares[1], badBindingC2, s2, [c1, badBindingC2, c3], pkg.GroupPublicKey, msg));
@@ -827,7 +850,7 @@ public sealed class ChaosKemAndProtocolsTests
                 // Non-canonical signature share >= L and all-zero signature share
                 var nonCanonicalShare = new FrostSignatureShare(s1.Identifier, Ed25519OrderLe);
                 Assert.False(FrostEd25519.VerifySignatureShare(pkg.VerificationShares[0], c1, nonCanonicalShare, validCommitments, pkg.GroupPublicKey, msg));
-                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [nonCanonicalShare, s2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, "FROST/non-canonical-share");
+                AssertThrowsCleanly(() => FrostEd25519.Aggregate(validCommitments, [nonCanonicalShare, s2, s3], pkg.GroupPublicKey, pkg.VerificationShares, msg, minSigners: 3), seed, scale, "FROST/non-canonical-share");
 
                 var zeroShare = new FrostSignatureShare(s1.Identifier, new byte[32]);
                 Assert.False(FrostEd25519.VerifySignatureShare(pkg.VerificationShares[0], c1, zeroShare, validCommitments, pkg.GroupPublicKey, msg));
@@ -842,6 +865,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void Protocol_ShamirSecretSharing_StateMachineChaos_RejectsMalformedAndCorruptedShares()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x4002);
             var shamir = new ShamirSecretSharing();
 
@@ -855,7 +879,7 @@ public sealed class ChaosKemAndProtocolsTests
             Assert.Throws<ArgumentException>(() => new ShamirSecretSharing.Share(0, [1, 2, 3]));
             Assert.Throws<ArgumentNullException>(() => new ShamirSecretSharing.Share(1, null!));
 
-            for (var iter = 0; iter < 35; iter++)
+            for (var iter = 0; iter < 35 * scale; iter++)
             {
                 var threshold = rng.Next(2, 6);
                 var shareCount = rng.Next(threshold, 10);
@@ -913,6 +937,7 @@ public sealed class ChaosKemAndProtocolsTests
         public void Protocol_DoubleRatchet_StateMachineChaos_RejectsReplayFloodDoSAndTampering()
         {
             var seed = GetSeed();
+            var scale = GetScale();
             var rng = new Random(seed ^ 0x4003);
             var curve = new Curve25519Core();
 
@@ -1003,17 +1028,17 @@ public sealed class ChaosKemAndProtocolsTests
             }
 
             sw.Stop();
-            Assert.True(sw.ElapsedMilliseconds < 1000, $"[DoubleRatchet] Header DoS rejection took too long: {sw.ElapsedMilliseconds}ms (seed=0x{seed:X8}).");
+            Assert.True(sw.ElapsedMilliseconds < 1000, $"[DoubleRatchet] Header DoS rejection took too long: {sw.ElapsedMilliseconds}ms (seed=0x{seed:X8}, scale={scale}).");
 
             // 5. Chaos mutations of ciphertext, tag, nonce, header fields, version, ratchet public key, and AAD
-            for (var i = 0; i < 20; i++)
+            for (var i = 0; i < 20 * scale; i++)
             {
                 var mutated = FlipSingleBit(rng, probeBytes);
                 AssertThrowsCleanly(() =>
                 {
                     var parsed = DoubleRatchetMessage.FromBytes(mutated);
                     _ = bob.Decrypt(parsed);
-                }, seed, $"DoubleRatchet/wire-flip-{i}");
+                }, seed, scale, $"DoubleRatchet/wire-flip-{i}");
             }
 
             // Wrong AAD on genuine message
@@ -1034,7 +1059,7 @@ public sealed class ChaosKemAndProtocolsTests
             {
                 var parsed = DoubleRatchetMessage.FromBytes(zeroRatchetPk);
                 _ = bob.Decrypt(parsed);
-            }, seed, "DoubleRatchet/zero-ratchet-pk");
+            }, seed, scale, "DoubleRatchet/zero-ratchet-pk");
 
             Assert.Throws<ArgumentException>(() => DoubleRatchetMessage.FromBytes(probeBytes[..68]));
             Assert.Throws<ArgumentException>(() => DoubleRatchetMessage.FromBytes([]));

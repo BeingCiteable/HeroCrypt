@@ -26,7 +26,12 @@ failed restore or audit is a failed gate, not a reason to disable verification.
 ## Security and documentation
 
 `scan-security.yml` runs dependency audits and Microsoft Security DevOps, alongside
-GitHub-managed code scanning. `documentation-check.yml` checks public API XML
+GitHub-managed code scanning. `chaos-security.yml` runs the four deterministic chaos
+security test suites nightly at 03:00 UTC with a fresh random 32-bit hex seed
+(`HEROCRYPT_CHAOS_SEED`) and `HEROCRYPT_CHAOS_SCALE=10` (defaulting to `1` in normal CI),
+and supports manual `workflow_dispatch` replay with optional `seed` and `scale` (`1..50`)
+inputs; exact reproduction parameters are written to `$GITHUB_STEP_SUMMARY`.
+`documentation-check.yml` checks public API XML
 documentation and validates `///` XML comment syntax using
 `node scripts/check_xml_docs.ts --validate-xml` (zero-dependency `xml_util.ts`,
 replacing the unpinned `xmlstarlet` package install). These automated checks do not constitute

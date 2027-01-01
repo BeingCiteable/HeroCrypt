@@ -22,10 +22,13 @@ public sealed class ChaosCompressionAndStreamTests
 {
     private static readonly byte[] SamplePayload = "HeroCrypt OpenPGP, compression, and streaming AEAD chaos test payload!"u8.ToArray();
 
+    private static int ResolveScale() => ChaosFormatParsersTests.ResolveScale();
+
     [Fact]
     public void OpenPgp_PacketReaderAndHeader_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ChaosFormatParsersTests.ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x2001);
 
         // Build a valid multi-packet OpenPGP stream
@@ -71,17 +74,17 @@ public sealed class ChaosCompressionAndStreamTests
             var ex = Record.Exception(() => DrainPackets(data, maxPacketSize: 64 * 1024));
             if (ex is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"PgpPacketReader adversarial[{i}]");
+                ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"PgpPacketReader adversarial[{i}]");
             }
 
             var hdrEx = Record.Exception(() => PgpPacketHeader.TryRead(data, out _, out _));
             if (hdrEx is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(hdrEx, seed, $"PgpPacketHeader adversarial[{i}]");
+                ChaosFormatParsersTests.AssertAllowedException(hdrEx, seed, scale, $"PgpPacketHeader adversarial[{i}]");
             }
         }
 
-        // 2. Boundary buffers & 250 random mutations
+        // 2. Boundary buffers & 250 * scale random mutations
         var boundaries = ChaosFormatParsersTests.CreateBoundaryBuffers(rng);
         for (var i = 0; i < boundaries.Length; i++)
         {
@@ -89,17 +92,17 @@ public sealed class ChaosCompressionAndStreamTests
             var ex = Record.Exception(() => DrainPackets(buf, maxPacketSize: 64 * 1024));
             if (ex is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"PgpPacketReader boundary[{i}]");
+                ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"PgpPacketReader boundary[{i}]");
             }
         }
 
-        for (var i = 0; i < 250; i++)
+        for (var i = 0; i < 250 * scale; i++)
         {
             var mutated = ChaosFormatParsersTests.MutateBytes(rng, validStream, i);
             var ex = Record.Exception(() => DrainPackets(mutated, maxPacketSize: 64 * 1024));
             if (ex is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"PgpPacketReader mutated iter={i}");
+                ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"PgpPacketReader mutated iter={i}");
             }
         }
     }
@@ -108,6 +111,7 @@ public sealed class ChaosCompressionAndStreamTests
     public void OpenPgp_Armor_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ChaosFormatParsersTests.ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x2002);
 
         var validArmored = ArmorBuilder.Create()
@@ -150,7 +154,7 @@ public sealed class ChaosCompressionAndStreamTests
                 var trailingEx = Record.Exception(() => ArmorBuilder.Create().Decode(text));
                 if (trailingEx is not null)
                 {
-                    ChaosFormatParsersTests.AssertAllowedException(trailingEx, seed, $"Armor trailing[{i}]");
+                    ChaosFormatParsersTests.AssertAllowedException(trailingEx, seed, scale, $"Armor trailing[{i}]");
                 }
 
                 continue;
@@ -159,6 +163,7 @@ public sealed class ChaosCompressionAndStreamTests
             ChaosFormatParsersTests.AssertRejectsWithAllowedException(
                 () => ArmorBuilder.Create().Decode(text),
                 seed,
+                scale,
                 $"Armor craftedMalformed[{i}]");
         }
 
@@ -171,15 +176,16 @@ public sealed class ChaosCompressionAndStreamTests
             chars[crcIdx + offset] = chars[crcIdx + offset] == 'A' ? 'B' : 'A';
             var badCrc = new string(chars);
 
-            Assert.False(ArmorBuilder.Create().VerifyChecksum(badCrc), $"[seed=0x{seed:X8}] Armor accepted corrupted CRC24 at offset {offset}");
+            Assert.False(ArmorBuilder.Create().VerifyChecksum(badCrc), $"[seed=0x{seed:X8}, scale={scale}] Armor accepted corrupted CRC24 at offset {offset}");
             ChaosFormatParsersTests.AssertRejectsWithAllowedException(
                 () => ArmorBuilder.Create().Decode(badCrc),
                 seed,
+                scale,
                 $"Armor corrupted CRC24 offset={offset}");
         }
 
-        // 3. 200 random string mutations of armored text
-        for (var i = 0; i < 200; i++)
+        // 3. 200 * scale random string mutations of armored text
+        for (var i = 0; i < 200 * scale; i++)
         {
             var mutated = MutateText(rng, validArmored, i);
             var ex = Record.Exception(() =>
@@ -189,7 +195,7 @@ public sealed class ChaosCompressionAndStreamTests
             });
             if (ex is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"Armor mutated iter={i}");
+                ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"Armor mutated iter={i}");
             }
         }
     }
@@ -198,6 +204,7 @@ public sealed class ChaosCompressionAndStreamTests
     public void OpenPgp_Packets_Mpi_S2K_Keys_Signatures_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ChaosFormatParsersTests.ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x2003);
 
         // Generate fast Ed25519 + X25519 OpenPGP key pair and signed message
@@ -213,6 +220,7 @@ public sealed class ChaosCompressionAndStreamTests
         using var signer = PgpSignatureSigner.Create().WithSecretKeyRing(keyGen.SecretKeyRing);
         var signedMsg = signer.Sign(SamplePayload);
         var sigBytes = signedMsg.Signature.ToArray();
+        Assert.True(PgpSignaturePacket.TryRead(sigBytes, out var originalSigPacket, out _));
 
         using (var verifier = PgpSignatureVerifier.Create().WithPublicKeyRing(keyGen.PublicKeyRing))
         {
@@ -237,13 +245,13 @@ public sealed class ChaosCompressionAndStreamTests
         {
             var mpi = craftedMpis[i];
             var ex1 = Record.Exception(() => Mpi.TryRead(mpi, out _, out _));
-            if (ex1 is not null) ChaosFormatParsersTests.AssertAllowedException(ex1, seed, $"Mpi.TryRead crafted[{i}]");
+            if (ex1 is not null) ChaosFormatParsersTests.AssertAllowedException(ex1, seed, scale, $"Mpi.TryRead crafted[{i}]");
 
             var ex2 = Record.Exception(() => Mpi.Read(mpi, out _));
-            if (ex2 is not null) ChaosFormatParsersTests.AssertAllowedException(ex2, seed, $"Mpi.Read crafted[{i}]");
+            if (ex2 is not null) ChaosFormatParsersTests.AssertAllowedException(ex2, seed, scale, $"Mpi.Read crafted[{i}]");
 
             var ex3 = Record.Exception(() => Mpi.ReadBytes(mpi, out _));
-            if (ex3 is not null) ChaosFormatParsersTests.AssertAllowedException(ex3, seed, $"Mpi.ReadBytes crafted[{i}]");
+            if (ex3 is not null) ChaosFormatParsersTests.AssertAllowedException(ex3, seed, scale, $"Mpi.ReadBytes crafted[{i}]");
         }
 
         // 2. Targeted bogus S2K specifiers (all unknown types, invalid Argon2 t/p/m, truncated)
@@ -270,46 +278,56 @@ public sealed class ChaosCompressionAndStreamTests
         {
             var buf = craftedS2k[i];
             var ex1 = Record.Exception(() => PgpS2KSpecifier.TryRead(buf, out _, out _, out _));
-            if (ex1 is not null) ChaosFormatParsersTests.AssertAllowedException(ex1, seed, $"PgpS2KSpecifier crafted[{i}]");
+            if (ex1 is not null) ChaosFormatParsersTests.AssertAllowedException(ex1, seed, scale, $"PgpS2KSpecifier crafted[{i}]");
 
             var ex2 = Record.Exception(() => S2KParameters.Parse(buf, out _));
-            if (ex2 is not null) ChaosFormatParsersTests.AssertAllowedException(ex2, seed, $"S2KParameters crafted[{i}]");
+            if (ex2 is not null) ChaosFormatParsersTests.AssertAllowedException(ex2, seed, scale, $"S2KParameters crafted[{i}]");
         }
 
-        // 3. 200 chaos mutations across key packets, key rings, signature packets, and signature verification
+        // 3. 200 * scale chaos mutations across key packets, key rings, signature packets, and signature verification
         using var verifyBuilder = PgpSignatureVerifier.Create().WithPublicKeyRing(keyGen.PublicKeyRing);
-        for (var i = 0; i < 200; i++)
+        for (var i = 0; i < 200 * scale; i++)
         {
             var mutPubKey = ChaosFormatParsersTests.MutateBytes(rng, pubKeyBytes, i);
             var ex1 = Record.Exception(() => PgpPublicKeyPacket.TryRead(mutPubKey, false, out _, out _));
-            if (ex1 is not null) ChaosFormatParsersTests.AssertAllowedException(ex1, seed, $"PgpPublicKeyPacket iter={i}");
+            if (ex1 is not null) ChaosFormatParsersTests.AssertAllowedException(ex1, seed, scale, $"PgpPublicKeyPacket iter={i}");
 
             var mutSecKey = ChaosFormatParsersTests.MutateBytes(rng, secKeyBytes, i);
             var ex2 = Record.Exception(() => PgpSecretKeyPacket.TryRead(mutSecKey, false, out _, out _));
-            if (ex2 is not null) ChaosFormatParsersTests.AssertAllowedException(ex2, seed, $"PgpSecretKeyPacket iter={i}");
+            if (ex2 is not null) ChaosFormatParsersTests.AssertAllowedException(ex2, seed, scale, $"PgpSecretKeyPacket iter={i}");
 
             var mutPubRing = ChaosFormatParsersTests.MutateBytes(rng, pubRingBytes, i);
             var ex3 = Record.Exception(() => PgpPublicKeyRing.TryRead(mutPubRing, out _, out _));
-            if (ex3 is not null) ChaosFormatParsersTests.AssertAllowedException(ex3, seed, $"PgpPublicKeyRing iter={i}");
+            if (ex3 is not null) ChaosFormatParsersTests.AssertAllowedException(ex3, seed, scale, $"PgpPublicKeyRing iter={i}");
 
             var mutSecRing = ChaosFormatParsersTests.MutateBytes(rng, secRingBytes, i);
             var ex4 = Record.Exception(() => PgpSecretKeyRing.TryRead(mutSecRing, out _, out _));
-            if (ex4 is not null) ChaosFormatParsersTests.AssertAllowedException(ex4, seed, $"PgpSecretKeyRing iter={i}");
+            if (ex4 is not null) ChaosFormatParsersTests.AssertAllowedException(ex4, seed, scale, $"PgpSecretKeyRing iter={i}");
 
             var mutSig = ChaosFormatParsersTests.MutateBytes(rng, sigBytes, i);
             if (!mutSig.AsSpan().SequenceEqual(sigBytes))
             {
+                var parsed = false;
+                PgpSignaturePacket parsedSig = default;
+                PgpSignatureResult verifyResult = default;
                 var ex5 = Record.Exception(() =>
                 {
-                    if (PgpSignaturePacket.TryRead(mutSig, out var parsedSig, out _))
+                    parsed = PgpSignaturePacket.TryRead(mutSig, out parsedSig, out _);
+                    if (parsed)
                     {
-                        var verifyResult = verifyBuilder.Verify(SamplePayload, parsedSig);
-                        Assert.False(
-                            verifyResult.IsValid,
-                            $"[seed=0x{seed:X8}] Corrupted OpenPGP signature iter={i} unexpectedly verified as valid!");
+                        verifyResult = verifyBuilder.Verify(SamplePayload, parsedSig);
                     }
                 });
-                if (ex5 is not null) ChaosFormatParsersTests.AssertAllowedException(ex5, seed, $"PgpSignaturePacket iter={i}");
+                if (ex5 is not null)
+                {
+                    ChaosFormatParsersTests.AssertAllowedException(ex5, seed, scale, $"PgpSignaturePacket iter={i}");
+                }
+                else if (parsed && verifyResult.IsValid)
+                {
+                    Assert.True(
+                        OnlyNonCriticalUnhashedSubpacketsChanged(originalSigPacket, parsedSig),
+                        $"[seed=0x{seed:X8}, scale={scale}] Corrupted OpenPGP signature iter={i} unexpectedly verified as valid!");
+                }
             }
         }
     }
@@ -318,6 +336,7 @@ public sealed class ChaosCompressionAndStreamTests
     public void OpenPgp_S2K_DoSProtection_RejectsExcessiveArgon2AndBogusCountsWithinBoundedTime()
     {
         var seed = ChaosFormatParsersTests.ResolveSeed();
+        var scale = ResolveScale();
         var passphrase = "chaos-passphrase"u8.ToArray();
         var salt16 = new byte[16];
         var iv12 = new byte[12];
@@ -338,6 +357,7 @@ public sealed class ChaosCompressionAndStreamTests
             ChaosFormatParsersTests.AssertRejectsWithAllowedException(
                 () => skesk.DecryptSessionKey(passphrase),
                 seed,
+                scale,
                 $"SKESK v6 Argon2 DoS memExp={memExp}");
         }
 
@@ -355,13 +375,14 @@ public sealed class ChaosCompressionAndStreamTests
             ChaosFormatParsersTests.AssertRejectsWithAllowedException(
                 () => skesk.DecryptSessionKey(passphrase),
                 seed,
+                scale,
                 $"SKESK v6 Argon2 DoS passes={passes} memExp=19");
         }
 
         sw.Stop();
         Assert.True(
             sw.ElapsedMilliseconds < 1000,
-            $"[seed=0x{seed:X8}] Argon2 S2K DoS rejections took {sw.ElapsedMilliseconds}ms (expected < 1000ms).");
+            $"[seed=0x{seed:X8}, scale={scale}] Argon2 S2K DoS rejections took {sw.ElapsedMilliseconds}ms (expected < 1000ms).");
 
         // 3. Crafted IteratedAndSalted S2K with bogus/maximum encodedCount (0xFF = 65,011,712 bytes) in a SKESK packet:
         //    Verify S2KParameters.Parse accepts valid encoding and check resource behavior when deriving under default policy.
@@ -380,6 +401,7 @@ public sealed class ChaosCompressionAndStreamTests
         ChaosFormatParsersTests.AssertRejectsWithAllowedException(
             () => medParams.DeriveKey(passphrase, 32, tightPolicy),
             seed,
+            scale,
             "S2KParameters tight Argon2 policy");
     }
 
@@ -387,6 +409,7 @@ public sealed class ChaosCompressionAndStreamTests
     public void OpenPgp_SeipdV1AndV2_SkeskV6_SignAndEncrypt_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ChaosFormatParsersTests.ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x2004);
         const string passphrase = "chaos-test-passphrase-2026";
 
@@ -424,16 +447,16 @@ public sealed class ChaosCompressionAndStreamTests
             var ex = Record.Exception(() => ok = passDec.TryDecrypt(buf, out _, out _));
             if (ex is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"PgpMessageDecryptor boundary[{i}]");
+                ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"PgpMessageDecryptor boundary[{i}]");
             }
             else
             {
-                Assert.False(ok, $"[seed=0x{seed:X8}] PgpMessageDecryptor unexpectedly decrypted boundary[{i}]!");
+                Assert.False(ok, $"[seed=0x{seed:X8}, scale={scale}] PgpMessageDecryptor unexpectedly decrypted boundary[{i}]!");
             }
         }
 
-        // 2. 120 chaos mutations across all 6 message formats (20 mutations each)
-        for (var i = 0; i < 120; i++)
+        // 2. 120 * scale chaos mutations across all 6 message formats
+        for (var i = 0; i < 120 * scale; i++)
         {
             var (label, validBytes, usePassphrase) = validMessages[i % validMessages.Count];
             var mutated = ChaosFormatParsersTests.MutateBytes(rng, validBytes, i);
@@ -448,7 +471,7 @@ public sealed class ChaosCompressionAndStreamTests
             var ex = Record.Exception(() => ok = dec.TryDecrypt(mutated, out decrypted, out _));
             if (ex is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"OpenPGP {label} iter={i}");
+                ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"OpenPGP {label} iter={i}");
                 continue;
             }
 
@@ -459,7 +482,7 @@ public sealed class ChaosCompressionAndStreamTests
                                                 mutated.AsSpan(0, validBytes.Length).SequenceEqual(validBytes);
                 Assert.True(
                     isExactPrefixWithTrailing && decrypted.Data.Span.SequenceEqual(SamplePayload),
-                    $"[seed=0x{seed:X8}] Security invariant violated: mutated {label} iter={i} (len {mutated.Length} vs {validBytes.Length}) decrypted!");
+                    $"[seed=0x{seed:X8}, scale={scale}] Security invariant violated: mutated {label} iter={i} (len {mutated.Length} vs {validBytes.Length}) decrypted!");
             }
         }
 
@@ -482,11 +505,11 @@ public sealed class ChaosCompressionAndStreamTests
                 var ex = Record.Exception(() => ok = dec.TryDecrypt(flipped, out _, out _));
                 if (ex is not null)
                 {
-                    ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"OpenPGP bit-flip {label} pos={pos}");
+                    ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"OpenPGP bit-flip {label} pos={pos}");
                 }
                 else
                 {
-                    Assert.False(ok, $"[seed=0x{seed:X8}] Bit-flipped {label} at pos={pos} bypassed integrity verification!");
+                    Assert.False(ok, $"[seed=0x{seed:X8}, scale={scale}] Bit-flipped {label} at pos={pos} bypassed integrity verification!");
                 }
             }
         }
@@ -496,6 +519,7 @@ public sealed class ChaosCompressionAndStreamTests
     public void Compression_Zip_Zlib_Bzip2_ChaosAndBombProtection_RejectWithoutOom()
     {
         var seed = ChaosFormatParsersTests.ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x2005);
 
         CompressionAlgorithm[] algorithms = [CompressionAlgorithm.Zip, CompressionAlgorithm.Zlib, CompressionAlgorithm.Bzip2];
@@ -540,7 +564,7 @@ public sealed class ChaosCompressionAndStreamTests
         sw.Stop();
         Assert.True(
             sw.ElapsedMilliseconds < 2000,
-            $"[seed=0x{seed:X8}] Decompression bomb checks took {sw.ElapsedMilliseconds}ms (expected < 2000ms).");
+            $"[seed=0x{seed:X8}, scale={scale}] Decompression bomb checks took {sw.ElapsedMilliseconds}ms (expected < 2000ms).");
 
         // 2. Targeted BZip2 adversarial streams (invalid header, bad block size, bad magic, bad origPtr, truncated)
         byte[][] craftedBzip2 =
@@ -559,11 +583,12 @@ public sealed class ChaosCompressionAndStreamTests
             ChaosFormatParsersTests.AssertRejectsWithAllowedException(
                 () => Bzip2Compression.Decompress(craftedBzip2[i], maxDecompressedSize: 16 * 1024),
                 seed,
+                scale,
                 $"Bzip2 crafted[{i}]");
         }
 
-        // 3. 300 chaos mutations across Zip, Zlib, and BZip2 (100 each) with bounded 64 KiB output
-        for (var i = 0; i < 300; i++)
+        // 3. 300 * scale chaos mutations across Zip, Zlib, and BZip2 with bounded 64 KiB output
+        for (var i = 0; i < 300 * scale; i++)
         {
             var alg = algorithms[i % algorithms.Length];
             var baseStream = validCompressed[alg];
@@ -572,11 +597,11 @@ public sealed class ChaosCompressionAndStreamTests
             var ex = Record.Exception(() =>
             {
                 var output = CompressionCore.Decompress(mutated, alg, maxDecompressedSize: 64 * 1024);
-                Assert.True(output.Length <= 64 * 1024, $"[seed=0x{seed:X8}] Decompress exceeded bound for {alg} iter={i}");
+                Assert.True(output.Length <= 64 * 1024, $"[seed=0x{seed:X8}, scale={scale}] Decompress exceeded bound for {alg} iter={i}");
             });
             if (ex is not null)
             {
-                ChaosFormatParsersTests.AssertAllowedException(ex, seed, $"Compression {alg} iter={i}");
+                ChaosFormatParsersTests.AssertAllowedException(ex, seed, scale, $"Compression {alg} iter={i}");
             }
         }
     }
@@ -585,6 +610,7 @@ public sealed class ChaosCompressionAndStreamTests
     public async Task StreamingAead_ChaosAndChunkTampering_RejectWithoutUnhandledCrashAsync()
     {
         var seed = ChaosFormatParsersTests.ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x2006);
 
         var key = new byte[StreamingAead.KeySize];
@@ -625,41 +651,41 @@ public sealed class ChaosCompressionAndStreamTests
 
             // 1. Chunk reordering (swap chunk 0 & chunk 1, swap chunk 2 & chunk 3, reverse)
             byte[] swapped01 = [.. header, .. chunk1, .. chunk0, .. chunk2, .. chunk3, .. chunkFinal];
-            AssertStreamingRejects(swapped01, key, aad, seed, $"{alg} chunk-reorder 0<->1");
+            AssertStreamingRejects(swapped01, key, aad, seed, scale, $"{alg} chunk-reorder 0<->1");
 
             byte[] swapped23 = [.. header, .. chunk0, .. chunk1, .. chunk3, .. chunk2, .. chunkFinal];
-            AssertStreamingRejects(swapped23, key, aad, seed, $"{alg} chunk-reorder 2<->3");
+            AssertStreamingRejects(swapped23, key, aad, seed, scale, $"{alg} chunk-reorder 2<->3");
 
             // 2. Chunk duplication (duplicate chunk 0, duplicate final chunk)
             byte[] dupFirst = [.. header, .. chunk0, .. chunk0, .. chunk1, .. chunk2, .. chunk3, .. chunkFinal];
-            AssertStreamingRejects(dupFirst, key, aad, seed, $"{alg} chunk-dup first");
+            AssertStreamingRejects(dupFirst, key, aad, seed, scale, $"{alg} chunk-dup first");
 
             byte[] dupFinal = [.. header, .. chunk0, .. chunk1, .. chunk2, .. chunk3, .. chunkFinal, .. chunkFinal];
-            AssertStreamingRejects(dupFinal, key, aad, seed, $"{alg} chunk-dup final");
+            AssertStreamingRejects(dupFinal, key, aad, seed, scale, $"{alg} chunk-dup final");
 
             // 3. Chunk dropping & truncated final chunk (tests isFinal AAD binding!)
             byte[] dropFinal = [.. header, .. chunk0, .. chunk1, .. chunk2, .. chunk3];
-            AssertStreamingRejects(dropFinal, key, aad, seed, $"{alg} drop-final-chunk");
+            AssertStreamingRejects(dropFinal, key, aad, seed, scale, $"{alg} drop-final-chunk");
 
             byte[] dropMiddle = [.. header, .. chunk0, .. chunk2, .. chunk3, .. chunkFinal];
-            AssertStreamingRejects(dropMiddle, key, aad, seed, $"{alg} drop-middle-chunk");
+            AssertStreamingRejects(dropMiddle, key, aad, seed, scale, $"{alg} drop-middle-chunk");
 
             foreach (var trim in new[] { 1, 8, 16, 20, finalChunkWireSize - 1 })
             {
                 var truncated = ct[..^trim];
-                AssertStreamingRejects(truncated, key, aad, seed, $"{alg} truncate-final-{trim}");
+                AssertStreamingRejects(truncated, key, aad, seed, scale, $"{alg} truncate-final-{trim}");
             }
 
             // 4. Trailing bytes appended after final chunk
             byte[] trailing = [.. ct, 0x00];
-            AssertStreamingRejects(trailing, key, aad, seed, $"{alg} trailing-1-byte");
+            AssertStreamingRejects(trailing, key, aad, seed, scale, $"{alg} trailing-1-byte");
 
             // 5. Mutated header fields (magic, version, algId, chunkSize, baseNonce)
             for (var hPos = 0; hPos < headerSize; hPos++)
             {
                 var mutHeader = (byte[])ct.Clone();
                 mutHeader[hPos] ^= 0x01;
-                AssertStreamingRejects(mutHeader, key, aad, seed, $"{alg} header-flip pos={hPos}");
+                AssertStreamingRejects(mutHeader, key, aad, seed, scale, $"{alg} header-flip pos={hPos}");
             }
 
             // 6. Async path check on reordered and truncated stream
@@ -670,10 +696,10 @@ public sealed class ChaosCompressionAndStreamTests
                 await Crypto.DecryptStreamAsync(src, dst, key, aad, TestContext.Current.CancellationToken);
             });
             Assert.NotNull(asyncEx);
-            ChaosFormatParsersTests.AssertAllowedException(asyncEx, seed, $"{alg} DecryptStreamAsync reordered");
+            ChaosFormatParsersTests.AssertAllowedException(asyncEx, seed, scale, $"{alg} DecryptStreamAsync reordered");
 
-            // 7. 70 random chaos mutations per algorithm (210 total)
-            for (var i = 0; i < 70; i++)
+            // 7. 70 * scale random chaos mutations per algorithm
+            for (var i = 0; i < 70 * scale; i++)
             {
                 var mutated = ChaosFormatParsersTests.MutateBytes(rng, ct, i);
                 if (mutated.AsSpan().SequenceEqual(ct))
@@ -681,7 +707,7 @@ public sealed class ChaosCompressionAndStreamTests
                     continue;
                 }
 
-                AssertStreamingRejects(mutated, key, aad, seed, $"{alg} random-mutation iter={i}");
+                AssertStreamingRejects(mutated, key, aad, seed, scale, $"{alg} random-mutation iter={i}");
             }
         }
 
@@ -707,13 +733,13 @@ public sealed class ChaosCompressionAndStreamTests
             hostileHeader[4] = StreamingAead.FormatVersion;
             hostileHeader[5] = (byte)StreamingAeadAlgorithm.ChaCha20Poly1305;
             BinaryPrimitives.WriteInt32LittleEndian(hostileHeader.AsSpan(6, 4), badChunkSize);
-            AssertStreamingRejects(hostileHeader, key, aad, seed, $"StreamingAead hostileChunkSize={badChunkSize}");
+            AssertStreamingRejects(hostileHeader, key, aad, seed, scale, $"StreamingAead hostileChunkSize={badChunkSize}");
         }
 
         dosSw.Stop();
         Assert.True(
             dosSw.ElapsedMilliseconds < 500,
-            $"[seed=0x{seed:X8}] StreamingAead hostile chunk-size rejection took {dosSw.ElapsedMilliseconds}ms (expected < 500ms).");
+            $"[seed=0x{seed:X8}, scale={scale}] StreamingAead hostile chunk-size rejection took {dosSw.ElapsedMilliseconds}ms (expected < 500ms).");
     }
 
     private static void DrainPackets(byte[] data, int maxPacketSize)
@@ -800,12 +826,44 @@ public sealed class ChaosCompressionAndStreamTests
         return dst.ToArray();
     }
 
-    private static void AssertStreamingRejects(byte[] ciphertext, byte[] key, byte[] aad, int seed, string context)
+    private static void AssertStreamingRejects(byte[] ciphertext, byte[] key, byte[] aad, int seed, int scale, string context)
     {
         ChaosFormatParsersTests.AssertRejectsWithAllowedException(
             () => DecryptStreamingAead(ciphertext, key, aad),
             seed,
+            scale,
             context);
+    }
+
+    private static bool OnlyNonCriticalUnhashedSubpacketsChanged(
+        PgpSignaturePacket original,
+        PgpSignaturePacket mutated)
+    {
+        if (original.Version != mutated.Version ||
+            original.SignatureType != mutated.SignatureType ||
+            original.PublicKeyAlgorithm != mutated.PublicKeyAlgorithm ||
+            original.HashAlgorithm != mutated.HashAlgorithm ||
+            original.HashPrefix != mutated.HashPrefix ||
+            !original.Salt.Span.SequenceEqual(mutated.Salt.Span) ||
+            !original.SignatureData.Span.SequenceEqual(mutated.SignatureData.Span) ||
+            original.HashedSubpackets.Count != mutated.HashedSubpackets.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < original.HashedSubpackets.Count; i++)
+        {
+            var a = original.HashedSubpackets[i];
+            var b = mutated.HashedSubpackets[i];
+            if (a.Type != b.Type || a.IsCritical != b.IsCritical || !a.Data.Span.SequenceEqual(b.Data.Span))
+            {
+                return false;
+            }
+        }
+
+        // Per RFC 9580 §5.2.3.1, unhashed subpackets are outside the signature hash;
+        // mutating a non-critical unhashed subpacket type byte to an unknown non-critical type may be ignored.
+        return mutated.UnhashedSubpackets.All(sp => !sp.IsCritical);
     }
 
     private static string MutateText(Random rng, string valid, int iteration)
