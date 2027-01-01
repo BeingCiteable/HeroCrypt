@@ -31,18 +31,126 @@ public readonly struct AesSivEncryptionResult
 /// </summary>
 internal sealed class AesSivCore
 {
-    private const int BLOCK_SIZE = AesConstants.BlockSize;
-    private const int SIV_SIZE = 16;
-    private const int DEFAULT_NONCE_SIZE = 16;
-    private static readonly int[] SupportedKeySizes = AesConstants.SivKeySizes;
+    internal const int BlockSize = AesConstants.BlockSize;
+    internal const int SivSize = 16;
+    internal const int DefaultNonceSize = 16;
+
+    // Exact 24-byte thread-local buffer for AES-192 subkeys (ArrayPool rounds 24 up to 32); always zeroized in finally.
+    [ThreadStatic]
+    private static byte[]? threadAes192KeyBuffer;
+
+    private SecurityPolicyOptions? Policy { get; }
+
+    private SecurityPolicyOptions EffectivePolicy => SecurityPolicy.GetEffective(Policy);
 
     /// <summary>
     /// Initializes a AesSivCore with the effective security policy.
     /// </summary>
-    /// <param name="policy">Optional policy; uses the current policy when omitted.</param>
+    /// <param name="policy">Optional policy; resolves the current policy at operation time when omitted.</param>
     public AesSivCore(SecurityPolicyOptions? policy = null)
     {
-        _ = policy;
+        Policy = policy;
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-SIV (RFC 5297) into caller-provided buffers.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext excluding SIV (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte Synthetic IV (SIV), acting as the authentication tag and CTR IV.</param>
+    /// <param name="plaintext">Input plaintext.</param>
+    /// <param name="key">Doubled AES-SIV key (32, 48, or 64 bytes for AES-SIV-128/192/256).</param>
+    /// <param name="nonce">Optional nonce of any length (authenticated in S2V after <paramref name="associatedData"/>; omit or pass empty for deterministic RFC 5297 mode).</param>
+    /// <param name="associatedData">Optional single additional authenticated data (AAD) component.</param>
+    /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if destination buffers are too small.</returns>
+    public bool TryEncrypt(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-SIV (RFC 5297) into a caller-provided buffer.
+    /// On authentication failure, <paramref name="plaintext"/> is securely cleared and <see langword="false"/> is returned.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">Input ciphertext (excluding the 16-byte SIV).</param>
+    /// <param name="tag">The 16-byte Synthetic IV (SIV) produced during encryption.</param>
+    /// <param name="key">Doubled AES-SIV key (32, 48, or 64 bytes for AES-SIV-128/192/256).</param>
+    /// <param name="nonce">Optional nonce used during encryption (empty for deterministic RFC 5297 mode).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD) used during encryption.</param>
+    /// <returns><see langword="true"/> if authentication and decryption succeeded; <see langword="false"/> if destination is too small or authentication failed.</returns>
+    public bool TryDecrypt(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData, EffectivePolicy);
+    }
+
+    /// <summary>
+    /// Stateless AES-SIV encryption into caller-provided buffers.
+    /// </summary>
+    internal static bool TryEncryptStatic(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-SIV");
+        ValidateKeySize(key);
+        effectivePolicy.ValidateKeySize("AES-SIV", key.Length * 4);
+
+        if (ciphertext.Length < plaintext.Length || tag.Length < SivSize)
+        {
+            return false;
+        }
+
+        EncryptUnvalidated(ciphertext[..plaintext.Length], tag[..SivSize], plaintext, key, nonce, associatedData);
+        return true;
+    }
+
+    /// <summary>
+    /// Stateless AES-SIV decryption into a caller-provided buffer.
+    /// </summary>
+    internal static bool TryDecryptStatic(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default,
+        SecurityPolicyOptions? policy = null)
+    {
+        var effectivePolicy = SecurityPolicy.GetEffective(policy);
+        effectivePolicy.ValidateSymmetric("AES-SIV");
+        ValidateKeySize(key);
+        effectivePolicy.ValidateKeySize("AES-SIV", key.Length * 4);
+
+        if (plaintext.Length < ciphertext.Length)
+        {
+            return false;
+        }
+
+        var plaintextOut = plaintext[..ciphertext.Length];
+        if (tag.Length != SivSize)
+        {
+            SecureMemoryOperations.SecureClear(plaintextOut);
+            return false;
+        }
+
+        return DecryptUnvalidated(plaintextOut, ciphertext, tag, key, nonce, associatedData);
     }
 
     /// <summary>
@@ -61,6 +169,11 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> associatedData = default,
         bool deterministicMode = false)
     {
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-SIV");
+        ValidateKeySize(key);
+        effectivePolicy.ValidateKeySize("AES-SIV", key.Length * 4);
+
         // Generate random nonce if not provided and not in deterministic mode
         byte[] nonceArray;
         if (nonce.IsEmpty)
@@ -73,7 +186,7 @@ internal sealed class AesSivCore
             else
             {
                 // Secure default: auto-generate random nonce
-                nonceArray = new byte[DEFAULT_NONCE_SIZE];
+                nonceArray = new byte[DefaultNonceSize];
                 SecureRandomNumberGenerator.Fill(nonceArray);
             }
         }
@@ -82,16 +195,20 @@ internal sealed class AesSivCore
             nonceArray = nonce.ToArray();
         }
 
-        ValidateKeySize(key);
-
-        var ciphertext = new byte[SIV_SIZE + plaintext.Length];
-        EncryptCore(ciphertext, plaintext, key, nonceArray, associatedData);
+        var ciphertext = new byte[SivSize + plaintext.Length];
+        EncryptUnvalidated(
+            ciphertext.AsSpan(SivSize, plaintext.Length),
+            ciphertext.AsSpan(0, SivSize),
+            plaintext,
+            key,
+            nonceArray,
+            associatedData);
 
         return new AesSivEncryptionResult
         {
             Ciphertext = ciphertext,
             Nonce = nonceArray,
-            SivSize = SIV_SIZE
+            SivSize = SivSize
         };
     }
 
@@ -110,19 +227,27 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> nonce = default,
         ReadOnlySpan<byte> associatedData = default)
     {
-        if (ciphertext.Length < SIV_SIZE)
+        var effectivePolicy = EffectivePolicy;
+        effectivePolicy.ValidateSymmetric("AES-SIV");
+
+        if (ciphertext.Length < SivSize)
         {
-            throw new ArgumentException($"Ciphertext must be at least {SIV_SIZE} bytes, but was {ciphertext.Length} bytes", nameof(ciphertext));
+            throw new ArgumentException($"Ciphertext must be at least {SivSize} bytes, but was {ciphertext.Length} bytes", nameof(ciphertext));
         }
 
         ValidateKeySize(key);
+        effectivePolicy.ValidateKeySize("AES-SIV", key.Length * 4);
 
-        var plaintextLength = ciphertext.Length - SIV_SIZE;
+        var plaintextLength = ciphertext.Length - SivSize;
         var plaintext = new byte[plaintextLength];
 
-        var result = DecryptCore(plaintext, ciphertext, key, nonce, associatedData);
-
-        if (result < 0)
+        if (!DecryptUnvalidated(
+            plaintext,
+            ciphertext[SivSize..],
+            ciphertext[..SivSize],
+            key,
+            nonce,
+            associatedData))
         {
             SecureMemoryOperations.SecureClear(plaintext);
             throw new CryptographicException("AES-SIV decryption failed: authentication tag mismatch.");
@@ -132,127 +257,133 @@ internal sealed class AesSivCore
     }
 
     /// <summary>
-    /// Core encryption implementation.
+    /// Core encryption implementation into detached ciphertext and SIV (tag) spans.
     /// </summary>
-    private int EncryptCore(
+    private static void EncryptUnvalidated(
         Span<byte> ciphertext,
+        Span<byte> tag,
         ReadOnlySpan<byte> plaintext,
         ReadOnlySpan<byte> key,
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData)
     {
-        ValidateParameters(key, ciphertext.Length, plaintext.Length);
-
-        if (ciphertext.Length < SIV_SIZE + plaintext.Length)
-        {
-            throw new ArgumentException($"Ciphertext buffer must be at least {SIV_SIZE + plaintext.Length} bytes, but was {ciphertext.Length} bytes", nameof(ciphertext));
-        }
-
         // Split key into K1 (MAC key) and K2 (CTR key)
         var keyLength = key.Length / 2;
         var k1 = key[..keyLength];
         var k2 = key.Slice(keyLength, keyLength);
 
-        // Compute SIV = S2V(K1, AD, plaintext, nonce)
-        Span<byte> siv = stackalloc byte[SIV_SIZE];
-        S2V(siv, k1, associatedData, plaintext, nonce);
-
-        // Store SIV at beginning of output
-        siv.CopyTo(ciphertext);
-
-        // Encrypt plaintext using CTR mode with SIV as IV
-        if (plaintext.Length > 0)
-        {
-            var ciphertextOnly = ciphertext.Slice(SIV_SIZE, plaintext.Length);
-            EncryptCtr(ciphertextOnly, plaintext, k2, siv);
-        }
-
-        // Clear sensitive data
-        SecureMemoryOperations.SecureClear(siv);
-
-        return SIV_SIZE + plaintext.Length;
-    }
-
-    /// <summary>
-    /// Core decryption implementation.
-    /// </summary>
-    private int DecryptCore(
-        Span<byte> plaintext,
-        ReadOnlySpan<byte> ciphertext,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> nonce,
-        ReadOnlySpan<byte> associatedData)
-    {
-        var plaintextLength = ciphertext.Length - SIV_SIZE;
-
-        if (plaintext.Length < plaintextLength)
-        {
-            throw new ArgumentException("Plaintext buffer too small", nameof(plaintext));
-        }
-
-        // Split key into K1 (MAC key) and K2 (CTR key)
-        var keyLength = key.Length / 2;
-        var k1 = key[..keyLength];
-        var k2 = key.Slice(keyLength, keyLength);
-
-        // Extract SIV from ciphertext
-        var receivedSiv = ciphertext[..SIV_SIZE];
-        var ciphertextOnly = ciphertext[SIV_SIZE..];
-
-        // Decrypt ciphertext using CTR mode
-        if (plaintextLength > 0)
-        {
-            DecryptCtr(plaintext[..plaintextLength], ciphertextOnly, k2, receivedSiv);
-        }
-
-        // Compute expected SIV = S2V(K1, AD, plaintext, nonce)
-        Span<byte> expectedSiv = stackalloc byte[SIV_SIZE];
-        S2V(expectedSiv, k1, associatedData, plaintext[..plaintextLength], nonce);
-
-        // Verify SIV in constant time
-        var sivMatch = SecureMemoryOperations.ConstantTimeEquals(receivedSiv, expectedSiv);
-
-        // Clear sensitive data
-        SecureMemoryOperations.SecureClear(expectedSiv);
-
-        if (!sivMatch)
-        {
-            // Clear plaintext on authentication failure
-            SecureMemoryOperations.SecureClear(plaintext[..plaintextLength]);
-            return -1;
-        }
-
-        return plaintextLength;
-    }
-
-    /// <summary>
-    /// S2V function (RFC 5297 Section 2.4)
-    /// Creates synthetic IV from multiple input strings using AES-CMAC
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void S2V(
-        Span<byte> output,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> associatedData,
-        ReadOnlySpan<byte> plaintext,
-        ReadOnlySpan<byte> nonce)
-    {
-        // Reuse a single AES encryptor, CMAC subkeys, and stateful scratch buffer across all S2V CMAC calls.
-        var keyArray = key.ToArray();
-        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
-
-        Span<byte> cmacK1 = stackalloc byte[BLOCK_SIZE];
-        Span<byte> cmacK2 = stackalloc byte[BLOCK_SIZE];
-        Span<byte> d = stackalloc byte[BLOCK_SIZE];
-        Span<byte> zero = stackalloc byte[BLOCK_SIZE];
-        Span<byte> cmac = stackalloc byte[BLOCK_SIZE];
-        Span<byte> t = stackalloc byte[BLOCK_SIZE];
-        zero.Clear();
+        var keyBuffer = RentExactSubkeyBuffer(keyLength, out var rentedFromPool);
+        var blockScratch = ArrayPool<byte>.Shared.Rent(SingleBlockCipher.AesScratchSize);
+        Span<byte> siv = stackalloc byte[SivSize];
 
         try
         {
             using var aes = SingleBlockCipher.CreateSingleBlockAes();
-            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
+
+            // Compute SIV = S2V(K1, AD, nonce, plaintext)
+            k1.CopyTo(keyBuffer);
+            S2V(siv, aes, keyBuffer, blockScratch, associatedData, plaintext, nonce);
+
+            // Store SIV into tag destination
+            siv.CopyTo(tag);
+
+            // Encrypt plaintext using CTR mode with SIV as IV
+            if (!plaintext.IsEmpty)
+            {
+                k2.CopyTo(keyBuffer);
+                ApplyCtr(ciphertext, plaintext, aes, keyBuffer, blockScratch, siv);
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(siv);
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, SingleBlockCipher.AesScratchSize));
+            ArrayPool<byte>.Shared.Return(blockScratch);
+            ReturnExactSubkeyBuffer(keyBuffer, rentedFromPool);
+        }
+    }
+
+    /// <summary>
+    /// Core decryption implementation from detached ciphertext and SIV (tag) spans.
+    /// </summary>
+    private static bool DecryptUnvalidated(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> receivedSiv,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        // Split key into K1 (MAC key) and K2 (CTR key)
+        var keyLength = key.Length / 2;
+        var k1 = key[..keyLength];
+        var k2 = key.Slice(keyLength, keyLength);
+
+        var keyBuffer = RentExactSubkeyBuffer(keyLength, out var rentedFromPool);
+        var blockScratch = ArrayPool<byte>.Shared.Rent(SingleBlockCipher.AesScratchSize);
+        Span<byte> expectedSiv = stackalloc byte[SivSize];
+        var succeeded = false;
+
+        try
+        {
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+
+            // Decrypt ciphertext using CTR mode
+            if (!ciphertext.IsEmpty)
+            {
+                k2.CopyTo(keyBuffer);
+                ApplyCtr(plaintext, ciphertext, aes, keyBuffer, blockScratch, receivedSiv);
+            }
+
+            // Compute expected SIV = S2V(K1, AD, nonce, plaintext)
+            k1.CopyTo(keyBuffer);
+            S2V(expectedSiv, aes, keyBuffer, blockScratch, associatedData, plaintext, nonce);
+
+            // Verify SIV in constant time
+            succeeded = SecureMemoryOperations.ConstantTimeEquals(receivedSiv, expectedSiv);
+            return succeeded;
+        }
+        finally
+        {
+            if (!succeeded)
+            {
+                // Clear plaintext on authentication failure or exceptional exit
+                SecureMemoryOperations.SecureClear(plaintext);
+            }
+
+            SecureMemoryOperations.SecureClear(expectedSiv);
+            SecureMemoryOperations.SecureClear(blockScratch.AsSpan(0, SingleBlockCipher.AesScratchSize));
+            ArrayPool<byte>.Shared.Return(blockScratch);
+            ReturnExactSubkeyBuffer(keyBuffer, rentedFromPool);
+        }
+    }
+
+    /// <summary>
+    /// S2V function (RFC 5297 Section 2.4).
+    /// Creates synthetic IV from multiple input strings using AES-CMAC without copying plaintext.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void S2V(
+        Span<byte> output,
+        Aes aes,
+        byte[] keyBuffer,
+        byte[] blockScratch,
+        ReadOnlySpan<byte> associatedData,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> nonce)
+    {
+        Span<byte> cmacK1 = stackalloc byte[BlockSize];
+        Span<byte> cmacK2 = stackalloc byte[BlockSize];
+        Span<byte> d = stackalloc byte[BlockSize];
+        Span<byte> zero = stackalloc byte[BlockSize];
+        Span<byte> cmac = stackalloc byte[BlockSize];
+        Span<byte> t = stackalloc byte[BlockSize];
+        zero.Clear();
+
+        try
+        {
+            using var encryptor = aes.CreateEncryptor(keyBuffer, SingleBlockCipher.ZeroIv16);
+            Array.Clear(blockScratch, 0, SingleBlockCipher.AesScratchSize);
 
             GenerateCmacSubkeys(cmacK1, cmacK2, encryptor, blockScratch);
 
@@ -276,30 +407,10 @@ internal sealed class AesSivCore
             }
 
             // Process plaintext (final input)
-            if (plaintext.Length >= BLOCK_SIZE)
+            if (plaintext.Length >= BlockSize)
             {
-                // T = plaintext[0..n-16] || (plaintext[n-16..n] XOR D)
-                var xorLen = plaintext.Length - BLOCK_SIZE;
-                var lastBlock = plaintext.Slice(xorLen, BLOCK_SIZE);
-
-                d.CopyTo(t);
-                XorBlock(t, lastBlock);
-
-                // Create combined input using ArrayPool to avoid heap allocation
-                var combinedLength = xorLen + BLOCK_SIZE;
-                var combined = ArrayPool<byte>.Shared.Rent(combinedLength);
-                try
-                {
-                    plaintext[..xorLen].CopyTo(combined);
-                    t.CopyTo(combined.AsSpan(xorLen, BLOCK_SIZE));
-
-                    ComputeCmac(output, combined.AsSpan(0, combinedLength), cmacK1, cmacK2, encryptor, blockScratch);
-                }
-                finally
-                {
-                    SecureMemoryOperations.SecureClear(combined.AsSpan(0, combinedLength));
-                    ArrayPool<byte>.Shared.Return(combined);
-                }
+                // Stream T = plaintext xorend D directly through CMAC without allocating or copying plaintext.
+                ComputeCmacXorEnd(output, plaintext, d, cmacK1, cmacK2, encryptor, blockScratch);
             }
             else
             {
@@ -309,7 +420,7 @@ internal sealed class AesSivCore
                 // Pad plaintext: plaintext || 10000000...
                 t.Clear();
                 plaintext.CopyTo(t);
-                if (plaintext.Length < BLOCK_SIZE)
+                if (plaintext.Length < BlockSize)
                 {
                     t[plaintext.Length] = 0x80;
                 }
@@ -326,8 +437,79 @@ internal sealed class AesSivCore
             SecureMemoryOperations.SecureClear(d);
             SecureMemoryOperations.SecureClear(t);
             SecureMemoryOperations.SecureClear(zero);
-            SecureMemoryOperations.SecureClear(keyArray);
-            SecureMemoryOperations.SecureClear(blockScratch);
+        }
+    }
+
+    /// <summary>
+    /// Computes AES-CMAC over <c>plaintext xorend d</c> (for <c>plaintext.Length &gt;= 16</c>) in a single streaming pass.
+    /// </summary>
+    private static void ComputeCmacXorEnd(
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> d,
+        ReadOnlySpan<byte> k1,
+        ReadOnlySpan<byte> k2,
+        ICryptoTransform encryptor,
+        byte[] blockScratch)
+    {
+        Span<byte> mac = stackalloc byte[BlockSize];
+        Span<byte> block = stackalloc byte[BlockSize];
+        mac.Clear();
+
+        try
+        {
+            var fullBlocks = plaintext.Length / BlockSize;
+            var remainder = plaintext.Length - (fullBlocks * BlockSize);
+
+            if (remainder == 0)
+            {
+                for (var i = 0; i < fullBlocks - 1; i++)
+                {
+                    XorBlock(mac, plaintext.Slice(i * BlockSize, BlockSize));
+                    SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, mac, blockScratch);
+                }
+
+                plaintext.Slice((fullBlocks - 1) * BlockSize, BlockSize).CopyTo(block);
+                XorBlock(block, d);
+                XorBlock(block, k1);
+                XorBlock(mac, block);
+                SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, tag, blockScratch);
+            }
+            else
+            {
+                for (var i = 0; i < fullBlocks - 1; i++)
+                {
+                    XorBlock(mac, plaintext.Slice(i * BlockSize, BlockSize));
+                    SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, mac, blockScratch);
+                }
+
+                // Penultimate block overlaps the first (BlockSize - remainder) bytes of d
+                var tailInPenultimate = BlockSize - remainder;
+                plaintext.Slice((fullBlocks - 1) * BlockSize, BlockSize).CopyTo(block);
+                for (var j = 0; j < tailInPenultimate; j++)
+                {
+                    block[remainder + j] ^= d[j];
+                }
+                XorBlock(mac, block);
+                SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, mac, blockScratch);
+
+                // Final partial block overlaps the remaining bytes of d and receives 0x80 padding + K2
+                block.Clear();
+                plaintext.Slice(fullBlocks * BlockSize, remainder).CopyTo(block);
+                for (var j = 0; j < remainder; j++)
+                {
+                    block[j] ^= d[tailInPenultimate + j];
+                }
+                block[remainder] = 0x80;
+                XorBlock(block, k2);
+                XorBlock(mac, block);
+                SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, tag, blockScratch);
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(mac);
+            SecureMemoryOperations.SecureClear(block);
         }
     }
 
@@ -335,13 +517,13 @@ internal sealed class AesSivCore
     /// Generates CMAC subkeys K1 and K2 (RFC 4493 Section 2.3) using a reusable encryptor and scratch buffer.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void GenerateCmacSubkeys(
+    private static void GenerateCmacSubkeys(
         Span<byte> k1,
         Span<byte> k2,
         ICryptoTransform encryptor,
         byte[] blockScratch)
     {
-        Span<byte> zeros = stackalloc byte[BLOCK_SIZE];
+        Span<byte> zeros = stackalloc byte[BlockSize];
         zeros.Clear();
         SingleBlockCipher.EncryptSingleBlock16(encryptor, zeros, k1, blockScratch);
 
@@ -354,7 +536,7 @@ internal sealed class AesSivCore
     /// Computes AES-CMAC (RFC 4493) using an already-initialized encryptor and subkeys.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ComputeCmac(
+    private static void ComputeCmac(
         Span<byte> tag,
         ReadOnlySpan<byte> data,
         ReadOnlySpan<byte> k1,
@@ -362,29 +544,28 @@ internal sealed class AesSivCore
         ICryptoTransform encryptor,
         byte[] blockScratch)
     {
-        var n = (data.Length + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        var n = (data.Length + BlockSize - 1) / BlockSize;
         if (n == 0)
         {
             n = 1;
         }
 
-        var lastBlockComplete = data.Length > 0 && data.Length % BLOCK_SIZE == 0;
+        var lastBlockComplete = data.Length > 0 && data.Length % BlockSize == 0;
 
-        Span<byte> mac = stackalloc byte[BLOCK_SIZE];
-        Span<byte> block = stackalloc byte[BLOCK_SIZE];
+        Span<byte> mac = stackalloc byte[BlockSize];
+        Span<byte> block = stackalloc byte[BlockSize];
         mac.Clear();
 
         try
         {
             for (var i = 0; i < n - 1; i++)
             {
-                data.Slice(i * BLOCK_SIZE, BLOCK_SIZE).CopyTo(block);
-                XorBlock(mac, block);
+                XorBlock(mac, data.Slice(i * BlockSize, BlockSize));
                 SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, mac, blockScratch);
             }
 
             block.Clear();
-            var lastBlockStart = (n - 1) * BLOCK_SIZE;
+            var lastBlockStart = (n - 1) * BlockSize;
             var lastBlockLength = data.Length - lastBlockStart;
             if (lastBlockLength > 0)
             {
@@ -397,7 +578,7 @@ internal sealed class AesSivCore
             }
             else
             {
-                if (lastBlockLength < BLOCK_SIZE)
+                if (lastBlockLength < BlockSize)
                 {
                     block[lastBlockLength] = 0x80;
                 }
@@ -415,32 +596,31 @@ internal sealed class AesSivCore
     }
 
     /// <summary>
-    /// Encrypts plaintext using AES-CTR mode
+    /// Encrypts or decrypts payload using AES-CTR mode with RFC 5297 SIV counter masking.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EncryptCtr(
-        Span<byte> ciphertext,
-        ReadOnlySpan<byte> plaintext,
-        ReadOnlySpan<byte> key,
+    private static void ApplyCtr(
+        Span<byte> destination,
+        ReadOnlySpan<byte> source,
+        Aes aes,
+        byte[] keyBuffer,
+        byte[] blockScratch,
         ReadOnlySpan<byte> iv)
     {
-        // Create key array and stateful single-block scratch buffer once and clear them in finally block
-        var keyArray = key.ToArray();
-        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
-        Span<byte> counter = stackalloc byte[BLOCK_SIZE];
-        Span<byte> keystream = stackalloc byte[BLOCK_SIZE];
+        Span<byte> counter = stackalloc byte[BlockSize];
+        Span<byte> keystream = stackalloc byte[BlockSize];
 
         try
         {
-            using var aes = SingleBlockCipher.CreateSingleBlockAes();
-            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
+            using var encryptor = aes.CreateEncryptor(keyBuffer, SingleBlockCipher.ZeroIv16);
+            Array.Clear(blockScratch, 0, SingleBlockCipher.AesScratchSize);
 
             // Clear bit 63 and bit 31 of IV for CTR mode (RFC 5297 Section 2.6)
             iv.CopyTo(counter);
             counter[8] &= 0x7F;  // Clear bit 63
             counter[12] &= 0x7F; // Clear bit 31
 
-            var remaining = plaintext;
+            var remaining = source;
             var outputOffset = 0;
 
             while (remaining.Length > 0)
@@ -448,11 +628,11 @@ internal sealed class AesSivCore
                 // Generate keystream block
                 SingleBlockCipher.EncryptSingleBlock16(encryptor, counter, keystream, blockScratch);
 
-                // XOR with plaintext
-                var blockSize = Math.Min(BLOCK_SIZE, remaining.Length);
+                // XOR with source
+                var blockSize = Math.Min(BlockSize, remaining.Length);
                 for (var i = 0; i < blockSize; i++)
                 {
-                    ciphertext[outputOffset + i] = (byte)(remaining[i] ^ keystream[i]);
+                    destination[outputOffset + i] = (byte)(remaining[i] ^ keystream[i]);
                 }
 
                 // Increment counter (big-endian)
@@ -464,57 +644,38 @@ internal sealed class AesSivCore
         }
         finally
         {
-            // Clear sensitive data
-            SecureMemoryOperations.SecureClear(keyArray);
-            SecureMemoryOperations.SecureClear(blockScratch);
             SecureMemoryOperations.SecureClear(counter);
             SecureMemoryOperations.SecureClear(keystream);
         }
     }
 
     /// <summary>
-    /// Decrypts ciphertext using AES-CTR mode (same as encryption)
+    /// Doubles a value in GF(2^128) (dbl operation from RFC 5297) in constant time.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void DecryptCtr(
-        Span<byte> plaintext,
-        ReadOnlySpan<byte> ciphertext,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> iv)
+    private static void Dbl(Span<byte> value)
     {
-        // CTR mode decryption is the same as encryption
-        EncryptCtr(plaintext, ciphertext, key, iv);
-    }
-
-    /// <summary>
-    /// Doubles a value in GF(2^128) (dbl operation from RFC 5297)
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Dbl(Span<byte> value)
-    {
+        var msb = (byte)(value[0] >> 7);
         byte overflow = 0;
 
-        for (var i = BLOCK_SIZE - 1; i >= 0; i--)
+        for (var i = BlockSize - 1; i >= 0; i--)
         {
             var newOverflow = (byte)((value[i] & 0x80) >> 7);
             value[i] = (byte)((value[i] << 1) | overflow);
             overflow = newOverflow;
         }
 
-        // If original MSB was 1, XOR with R_128
-        if (overflow != 0)
-        {
-            value[BLOCK_SIZE - 1] ^= 0x87;
-        }
+        // Constant-time XOR with R_128 (0x87) when original MSB was 1
+        value[BlockSize - 1] ^= (byte)(0x87 & (0 - msb));
     }
 
     /// <summary>
     /// XORs two blocks
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void XorBlock(Span<byte> a, ReadOnlySpan<byte> b)
+    private static void XorBlock(Span<byte> a, ReadOnlySpan<byte> b)
     {
-        for (var i = 0; i < BLOCK_SIZE; i++)
+        for (var i = 0; i < BlockSize; i++)
         {
             a[i] ^= b[i];
         }
@@ -524,9 +685,9 @@ internal sealed class AesSivCore
     /// Increments counter in big-endian format
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void IncrementCounter(Span<byte> counter)
+    private static void IncrementCounter(Span<byte> counter)
     {
-        for (var i = BLOCK_SIZE - 1; i >= 0; i--)
+        for (var i = BlockSize - 1; i >= 0; i--)
         {
             if (++counter[i] != 0)
             {
@@ -535,30 +696,41 @@ internal sealed class AesSivCore
         }
     }
 
-    /// <summary>
-    /// Validates AES-SIV parameters
-    /// </summary>
-    private void ValidateParameters(ReadOnlySpan<byte> key, int ciphertextLength, int plaintextLength)
+    private static byte[] RentExactSubkeyBuffer(int subkeyLength, out bool rentedFromPool)
     {
-        _ = ciphertextLength;
-
-        if (!SupportedKeySizes.Contains(key.Length))
+        if (subkeyLength == AesConstants.Aes192KeySize)
         {
-            throw new ArgumentException($"Key must be 32, 48, or 64 bytes (AES-SIV-128/192/256)", nameof(key));
+            rentedFromPool = false;
+            return threadAes192KeyBuffer ??= new byte[AesConstants.Aes192KeySize];
         }
 
-        if (plaintextLength < 0)
+        var rented = ArrayPool<byte>.Shared.Rent(subkeyLength);
+        if (rented.Length == subkeyLength)
         {
-            throw new ArgumentException("Invalid plaintext length", nameof(plaintextLength));
+            rentedFromPool = true;
+            return rented;
+        }
+
+        ArrayPool<byte>.Shared.Return(rented);
+        rentedFromPool = false;
+        return new byte[subkeyLength];
+    }
+
+    private static void ReturnExactSubkeyBuffer(byte[] keyBuffer, bool rentedFromPool)
+    {
+        SecureMemoryOperations.SecureClear(keyBuffer);
+        if (rentedFromPool)
+        {
+            ArrayPool<byte>.Shared.Return(keyBuffer);
         }
     }
 
     /// <summary>
     /// Validates AES-SIV key size.
     /// </summary>
-    private void ValidateKeySize(ReadOnlySpan<byte> key)
+    private static void ValidateKeySize(ReadOnlySpan<byte> key)
     {
-        if (SupportedKeySizes.Contains(key.Length))
+        if (AesConstants.IsValidSivKeySize(key.Length))
             return;
 
         throw new ArgumentException($"Key must be 32, 48, or 64 bytes (AES-SIV-128/192/256), but was {key.Length} bytes", nameof(key));

@@ -1,6 +1,9 @@
+using HeroCrypt.Primitives.AesCcm;
 using HeroCrypt.Primitives.AesEax;
 using HeroCrypt.Primitives.AesGcm;
 using HeroCrypt.Primitives.AesGcmSiv;
+using HeroCrypt.Primitives.AesOcb;
+using HeroCrypt.Primitives.AesSiv;
 using HeroCrypt.Primitives.Ascon;
 using HeroCrypt.Primitives.Blake2b;
 using HeroCrypt.Primitives.ChaCha20Poly1305;
@@ -63,6 +66,21 @@ public static class CryptoAead
     /// Default nonce size in bytes for AES-EAX (16 bytes).
     /// </summary>
     public const int AesEaxDefaultNonceSize = 16;
+
+    /// <summary>
+    /// Default nonce size in bytes for AES-OCB (12 bytes; valid range 1-15 bytes).
+    /// </summary>
+    public const int AesOcbDefaultNonceSize = 12;
+
+    /// <summary>
+    /// Default nonce size in bytes for AES-CCM (13 bytes; valid range 7-13 bytes).
+    /// </summary>
+    public const int AesCcmDefaultNonceSize = 13;
+
+    /// <summary>
+    /// Default nonce size in bytes for AES-SIV (16 bytes; any length including empty is permitted).
+    /// </summary>
+    public const int AesSivDefaultNonceSize = 16;
 
     /// <summary>
     /// Default BLAKE2b digest size in bytes (64 bytes).
@@ -415,6 +433,155 @@ public static class CryptoAead
         ReadOnlySpan<byte> associatedData = default)
     {
         return AesEaxCore.TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-OCB (RFC 7253) into caller-provided buffers.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte authentication tag.</param>
+    /// <param name="plaintext">The plaintext bytes to encrypt.</param>
+    /// <param name="key">The AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">The unique nonce (1-15 bytes, 12 bytes recommended).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if <paramref name="ciphertext"/> or <paramref name="tag"/> is too small.</returns>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-OCB or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 16, 24, or 32 bytes or <paramref name="nonce"/> is outside 1..15 bytes.</exception>
+    public static bool TryEncryptAesOcb(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return AesOcbCore.TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-OCB (RFC 7253) into a caller-provided buffer.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for decrypted plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">The ciphertext bytes (excluding the authentication tag).</param>
+    /// <param name="tag">The 16-byte authentication tag.</param>
+    /// <param name="key">The AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">The nonce used during encryption (1-15 bytes).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD) used during encryption.</param>
+    /// <returns>
+    /// <see langword="true"/> if authentication succeeded and plaintext was written; <see langword="false"/> if <paramref name="plaintext"/> is too small
+    /// or authentication failed (in which case <paramref name="plaintext"/> is cleared).
+    /// </returns>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-OCB or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 16, 24, or 32 bytes or <paramref name="nonce"/> is outside 1..15 bytes.</exception>
+    public static bool TryDecryptAesOcb(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return AesOcbCore.TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-CCM (RFC 3610 / NIST SP 800-38C) into caller-provided buffers.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the authentication tag (must be at least <paramref name="tagSize"/> bytes).</param>
+    /// <param name="plaintext">The plaintext bytes to encrypt.</param>
+    /// <param name="key">The AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">The unique nonce (7-13 bytes, 13 bytes recommended).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
+    /// <param name="tagSize">Authentication tag length in bytes (even values 4, 6, 8, 10, 12, 14, or 16; default 16).</param>
+    /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if <paramref name="ciphertext"/> or <paramref name="tag"/> is too small.</returns>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-CCM or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/>, <paramref name="nonce"/>, <paramref name="tagSize"/>, or <paramref name="plaintext"/> length is invalid.</exception>
+    public static bool TryEncryptAesCcm(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default,
+        int tagSize = TagSize)
+    {
+        return AesCcmCore.TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData, tagSize);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-CCM (RFC 3610 / NIST SP 800-38C) into a caller-provided buffer.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for decrypted plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">The ciphertext bytes (excluding the authentication tag).</param>
+    /// <param name="tag">The authentication tag (4, 6, 8, 10, 12, 14, or 16 bytes).</param>
+    /// <param name="key">The AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="nonce">The nonce used during encryption (7-13 bytes).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD) used during encryption.</param>
+    /// <returns>
+    /// <see langword="true"/> if authentication succeeded and plaintext was written; <see langword="false"/> if <paramref name="plaintext"/> is too small
+    /// or authentication failed (in which case <paramref name="plaintext"/> is cleared).
+    /// </returns>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-CCM or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/>, <paramref name="nonce"/>, or <paramref name="ciphertext"/> length is invalid.</exception>
+    public static bool TryDecryptAesCcm(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return AesCcmCore.TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Encrypts plaintext using AES-SIV (RFC 5297) into caller-provided buffers.
+    /// </summary>
+    /// <param name="ciphertext">Destination buffer for ciphertext excluding the SIV (must be at least <paramref name="plaintext"/>.Length bytes).</param>
+    /// <param name="tag">Destination buffer for the 16-byte Synthetic IV (SIV), acting as the authentication tag and CTR initialization vector.</param>
+    /// <param name="plaintext">The plaintext bytes to encrypt.</param>
+    /// <param name="key">The doubled AES-SIV key (32 bytes for AES-SIV-128, 48 bytes for AES-SIV-192, or 64 bytes for AES-SIV-256).</param>
+    /// <param name="nonce">Optional nonce of any length (authenticated in S2V after <paramref name="associatedData"/>; omit or pass empty for deterministic RFC 5297 mode).</param>
+    /// <param name="associatedData">Optional single additional authenticated data (AAD) component.</param>
+    /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if <paramref name="ciphertext"/> or <paramref name="tag"/> is too small.</returns>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-SIV or the effective key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 32, 48, or 64 bytes.</exception>
+    public static bool TryEncryptAesSiv(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return AesSivCore.TryEncryptStatic(ciphertext, tag, plaintext, key, nonce, associatedData);
+    }
+
+    /// <summary>
+    /// Decrypts and authenticates ciphertext using AES-SIV (RFC 5297) into a caller-provided buffer.
+    /// </summary>
+    /// <param name="plaintext">Destination buffer for decrypted plaintext (must be at least <paramref name="ciphertext"/>.Length bytes).</param>
+    /// <param name="ciphertext">The ciphertext bytes (excluding the 16-byte SIV).</param>
+    /// <param name="tag">The 16-byte Synthetic IV (SIV) acting as the authentication tag and CTR initialization vector.</param>
+    /// <param name="key">The doubled AES-SIV key (32 bytes for AES-SIV-128, 48 bytes for AES-SIV-192, or 64 bytes for AES-SIV-256).</param>
+    /// <param name="nonce">Optional nonce used during encryption (omit or pass empty for deterministic RFC 5297 mode).</param>
+    /// <param name="associatedData">Optional additional authenticated data (AAD) used during encryption.</param>
+    /// <returns>
+    /// <see langword="true"/> if authentication succeeded and plaintext was written; <see langword="false"/> if <paramref name="plaintext"/> is too small
+    /// or authentication failed (in which case <paramref name="plaintext"/> is cleared).
+    /// </returns>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-SIV or the effective key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 32, 48, or 64 bytes.</exception>
+    public static bool TryDecryptAesSiv(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce = default,
+        ReadOnlySpan<byte> associatedData = default)
+    {
+        return AesSivCore.TryDecryptStatic(plaintext, ciphertext, tag, key, nonce, associatedData);
     }
 
     /// <summary>
