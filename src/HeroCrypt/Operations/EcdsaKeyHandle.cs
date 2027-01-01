@@ -1,7 +1,8 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Ecdsa;
-using HeroCrypt.Primitives.Hybrid;
 
 namespace HeroCrypt.Operations;
 
@@ -20,12 +21,18 @@ namespace HeroCrypt.Operations;
 /// <c>ECDsa.TrySignHash</c> / <c>ECDsa.VerifyHash</c> directly, avoiding per-call DER import and
 /// <c>IncrementalHash</c> allocations.
 /// </para>
+/// <para>
+/// Thread-safe for concurrent <see cref="Sign(ReadOnlySpan{byte})"/>, <see cref="TrySign(ReadOnlySpan{byte}, Span{byte}, out int)"/>,
+/// and <see cref="Verify(ReadOnlySpan{byte}, ReadOnlySpan{byte})"/> calls. <see cref="Dispose"/> uses lock-free
+/// reference counting so disposal is idempotent and defers releasing the underlying key until all in-flight
+/// operations complete, while rejecting subsequent calls with <see cref="ObjectDisposedException"/>.
+/// </para>
 /// </remarks>
 public sealed class EcdsaKeyHandle : IDisposable
 {
     private ECDsa? key;
     private readonly HashAlgorithmName defaultHashAlgorithm;
-    private bool disposed;
+    private HandleRefCount refCount = HandleRefCount.Create();
 
     private EcdsaKeyHandle(ECDsa key, int curveSizeBits, bool hasPrivateKey)
     {
@@ -103,10 +110,24 @@ public sealed class EcdsaKeyHandle : IDisposable
     /// <exception cref="ArgumentException">Thrown if <paramref name="hashAlgorithm"/> is not SHA-256, SHA-384, or SHA-512.</exception>
     public byte[] Sign(ReadOnlySpan<byte> data, HashAlgorithmName hashAlgorithm)
     {
-        ThrowIfDisposed();
-        EnsurePrivateKey();
-        EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
-        return EcdsaCore.SignValidatedInstance(key!, data, hashAlgorithm, SignatureSizeInBytes);
+        if (!refCount.TryAddRef())
+        {
+            ThrowDisposed();
+        }
+
+        try
+        {
+            EnsurePrivateKey();
+            EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
+            return EcdsaCore.SignValidatedInstance(key!, data, hashAlgorithm, SignatureSizeInBytes);
+        }
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -141,10 +162,24 @@ public sealed class EcdsaKeyHandle : IDisposable
         Span<byte> destination,
         out int bytesWritten)
     {
-        ThrowIfDisposed();
-        EnsurePrivateKey();
-        EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
-        return EcdsaCore.TrySignValidatedInstance(key!, data, hashAlgorithm, SignatureSizeInBytes, destination, out bytesWritten);
+        if (!refCount.TryAddRef())
+        {
+            ThrowDisposed();
+        }
+
+        try
+        {
+            EnsurePrivateKey();
+            EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
+            return EcdsaCore.TrySignValidatedInstance(key!, data, hashAlgorithm, SignatureSizeInBytes, destination, out bytesWritten);
+        }
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -170,9 +205,23 @@ public sealed class EcdsaKeyHandle : IDisposable
     /// <exception cref="ArgumentException">Thrown if <paramref name="hashAlgorithm"/> is not SHA-256, SHA-384, or SHA-512.</exception>
     public bool Verify(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, HashAlgorithmName hashAlgorithm)
     {
-        ThrowIfDisposed();
-        EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
-        return EcdsaCore.VerifyValidatedInstance(key!, data, signature, hashAlgorithm, SignatureSizeInBytes);
+        if (!refCount.TryAddRef())
+        {
+            ThrowDisposed();
+        }
+
+        try
+        {
+            EcdsaCore.ValidateHashAlgorithm(hashAlgorithm);
+            return EcdsaCore.VerifyValidatedInstance(key!, data, signature, hashAlgorithm, SignatureSizeInBytes);
+        }
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -180,17 +229,22 @@ public sealed class EcdsaKeyHandle : IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (!disposed)
+        if (refCount.RequestDispose())
         {
-            key?.Dispose();
-            key = null;
-            disposed = true;
+            ReleaseResources();
         }
     }
 
-    private void ThrowIfDisposed()
+    private void ReleaseResources()
     {
-        PqcPemHelper.ThrowIfDisposed(disposed, this);
+        Interlocked.Exchange(ref key, null)?.Dispose();
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowDisposed()
+    {
+        throw new ObjectDisposedException(GetType().FullName);
     }
 
     private void EnsurePrivateKey()
