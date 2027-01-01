@@ -1,5 +1,12 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Primitives.Sha;
@@ -19,6 +26,9 @@ internal static class ManagedMLDsa
     private const int D = 13;
     private const int Inv256ModQ = 8347681; // 256^-1 mod 8380417
     private const ulong BarrettQMul = 537395648UL; // floor(2^52 / 8380417)
+#if NET8_0_OR_GREATER
+    private const int QInv = 58728449; // 8380417 * 58728449 == 1 (mod 2^32)
+#endif
 
     // Constant-time fixed-point reciprocals for Decompose(r)
     private const ulong RecipGamma2_44 = 5772806UL; // ceil(2^40 / (2 * 95232))
@@ -31,12 +41,23 @@ internal static class ManagedMLDsa
     internal const int MaxContextSize = 255;
 
     private static readonly int[] Zetas = new int[N];
+#if NET8_0_OR_GREATER
+    private static readonly int[] ZetasMont = new int[N];
+    private static readonly int[] NegZetasMont = new int[N];
+    private static readonly int Inv256Mont = (int)(((long)Inv256ModQ << 32) % Q);
+    private static readonly int R2ModQ = (int)((((1L << 32) % Q) * ((1L << 32) % Q)) % Q);
+#endif
 
     static ManagedMLDsa()
     {
         for (var i = 0; i < N; i++)
         {
-            Zetas[i] = ModPow(1753, BitRev8(i), Q);
+            var zeta = ModPow(1753, BitRev8(i), Q);
+            Zetas[i] = zeta;
+#if NET8_0_OR_GREATER
+            ZetasMont[i] = (int)(((long)zeta << 32) % Q);
+            NegZetasMont[i] = (int)(((long)(Q - zeta) << 32) % Q);
+#endif
         }
     }
 
@@ -334,7 +355,7 @@ internal static class ManagedMLDsa
     internal static KeyState GenerateKey(MLDsaCore.SecurityLevel level)
     {
         var p = Parameters.FromLevel(level);
-        var seed = new byte[SeedSize];
+        Span<byte> seed = stackalloc byte[SeedSize];
         try
         {
             PqcPemHelper.FillRandom(seed);
@@ -507,20 +528,33 @@ internal static class ManagedMLDsa
     {
         var k = p.K;
         var l = p.L;
+        var lLen = l * N;
+        var kLen = k * N;
+        var intPoolLen = (2 * lLen) + (3 * kLen) + (3 * N);
 
         Span<byte> hInput = stackalloc byte[34];
         Span<byte> hOutput = stackalloc byte[128];
-        var s1 = new int[l * N];
-        var s1Hat = new int[l * N];
-        var s2 = new int[k * N];
-        var t1 = new int[k * N];
-        var t0 = new int[k * N];
-        var aPoly = new int[N];
-        var acc = new int[N];
-        var prod = new int[N];
+        var intPool = ArrayPool<int>.Shared.Rent(intPoolLen);
 
         try
         {
+            var offsetPool = 0;
+            var s1 = intPool.AsSpan(offsetPool, lLen);
+            offsetPool += lLen;
+            var s1Hat = intPool.AsSpan(offsetPool, lLen);
+            offsetPool += lLen;
+            var s2 = intPool.AsSpan(offsetPool, kLen);
+            offsetPool += kLen;
+            var t1 = intPool.AsSpan(offsetPool, kLen);
+            offsetPool += kLen;
+            var t0 = intPool.AsSpan(offsetPool, kLen);
+            offsetPool += kLen;
+            var aPoly = intPool.AsSpan(offsetPool, N);
+            offsetPool += N;
+            var acc = intPool.AsSpan(offsetPool, N);
+            offsetPool += N;
+            var prod = intPool.AsSpan(offsetPool, N);
+
             // (rho, rho', K) = H(xi || k || l, 128)
             xi.CopyTo(hInput);
             hInput[32] = (byte)k;
@@ -534,8 +568,8 @@ internal static class ManagedMLDsa
             // ExpandS: sample s1 (l polys) and s2 (k polys)
             for (var r = 0; r < l; r++)
             {
-                RejBoundedPoly(rhoPrime, (ushort)r, p.Eta, s1.AsSpan(r * N, N));
-                var dst = s1Hat.AsSpan(r * N, N);
+                RejBoundedPoly(rhoPrime, (ushort)r, p.Eta, s1.Slice(r * N, N));
+                var dst = s1Hat.Slice(r * N, N);
                 for (var c = 0; c < N; c++)
                 {
                     dst[c] = FromSigned(s1[(r * N) + c]);
@@ -546,17 +580,17 @@ internal static class ManagedMLDsa
 
             for (var r = 0; r < k; r++)
             {
-                RejBoundedPoly(rhoPrime, (ushort)(l + r), p.Eta, s2.AsSpan(r * N, N));
+                RejBoundedPoly(rhoPrime, (ushort)(l + r), p.Eta, s2.Slice(r * N, N));
             }
 
             // t = NTTInv(A_hat * s1_hat) + s2; (t1, t0) = Power2Round(t)
             for (var i = 0; i < k; i++)
             {
-                Array.Clear(acc, 0, N);
+                acc.Clear();
                 for (var j = 0; j < l; j++)
                 {
                     RejNttPoly(rho, (byte)j, (byte)i, aPoly);
-                    PointwiseMultiply(aPoly, s1Hat.AsSpan(j * N, N), prod);
+                    PointwiseMultiply(aPoly, s1Hat.Slice(j * N, N), prod);
                     PolyAdd(acc, prod);
                 }
 
@@ -572,7 +606,7 @@ internal static class ManagedMLDsa
             rho.CopyTo(pk[..32]);
             for (var i = 0; i < k; i++)
             {
-                BitPack10(t1.AsSpan(i * N, N), pk.Slice(32 + (i * 320), 320));
+                BitPack10(t1.Slice(i * N, N), pk.Slice(32 + (i * 320), 320));
             }
 
             // tr = H(pk, 64)
@@ -592,19 +626,19 @@ internal static class ManagedMLDsa
 
                 for (var j = 0; j < l; j++)
                 {
-                    BitPackEta(s1.AsSpan(j * N, N), p.Eta, sk.Slice(offset, p.EtaPolyBytes));
+                    BitPackEta(s1.Slice(j * N, N), p.Eta, sk.Slice(offset, p.EtaPolyBytes));
                     offset += p.EtaPolyBytes;
                 }
 
                 for (var i = 0; i < k; i++)
                 {
-                    BitPackEta(s2.AsSpan(i * N, N), p.Eta, sk.Slice(offset, p.EtaPolyBytes));
+                    BitPackEta(s2.Slice(i * N, N), p.Eta, sk.Slice(offset, p.EtaPolyBytes));
                     offset += p.EtaPolyBytes;
                 }
 
                 for (var i = 0; i < k; i++)
                 {
-                    BitPackT0(t0.AsSpan(i * N, N), sk.Slice(offset, 416));
+                    BitPackT0(t0.Slice(i * N, N), sk.Slice(offset, 416));
                     offset += 416;
                 }
             }
@@ -617,14 +651,8 @@ internal static class ManagedMLDsa
         {
             SecureMemoryOperations.SecureClear(hInput);
             SecureMemoryOperations.SecureClear(hOutput);
-            ClearIntArray(s1);
-            ClearIntArray(s1Hat);
-            ClearIntArray(s2);
-            ClearIntArray(t1);
-            ClearIntArray(t0);
-            ClearIntArray(aPoly);
-            ClearIntArray(acc);
-            ClearIntArray(prod);
+            ClearIntSpan(intPool.AsSpan(0, intPoolLen));
+            ArrayPool<int>.Shared.Return(intPool);
         }
     }
 
@@ -741,35 +769,59 @@ internal static class ManagedMLDsa
         var rho = sk[..32];
         var keyK = sk.Slice(32, 32);
 
-        var aHat = new int[k * l * N];
-        var s1Hat = new int[l * N];
-        var s2Hat = new int[k * N];
-        var t0Hat = new int[k * N];
-        var y = new int[l * N];
-        var yHat = new int[l * N];
-        var w = new int[k * N];
-        var w1 = new int[k * N];
-        var z = new int[l * N];
-        var cs2 = new int[k * N];
-        var r0Poly = new int[k * N];
-        var ct0 = new int[k * N];
-        var h = new int[k * N];
-        var cPoly = new int[N];
-        var cHat = new int[N];
-        var prod = new int[N];
+        var klLen = k * l * N;
+        var lLen = l * N;
+        var kLen = k * N;
+        var intPoolLen = klLen + (4 * lLen) + (6 * kLen) + (3 * N);
+        var w1BytesLen = k * p.W1PolyBytes;
+        var bytePoolLen = w1BytesLen + p.ZPolyBytes;
+
+        var intPool = ArrayPool<int>.Shared.Rent(intPoolLen);
+        var bytePool = ArrayPool<byte>.Shared.Rent(bytePoolLen);
 
         Span<byte> rhoDoublePrime = stackalloc byte[64];
         Span<byte> cTilde = stackalloc byte[p.CTildeSize];
-        var w1Encoded = new byte[k * p.W1PolyBytes];
-        var maskBuf = new byte[p.ZPolyBytes];
+        Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
 
         try
         {
+            var poolOffset = 0;
+            var aHat = intPool.AsSpan(poolOffset, klLen);
+            poolOffset += klLen;
+            var s1Hat = intPool.AsSpan(poolOffset, lLen);
+            poolOffset += lLen;
+            var s2Hat = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var t0Hat = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var y = intPool.AsSpan(poolOffset, lLen);
+            poolOffset += lLen;
+            var yHat = intPool.AsSpan(poolOffset, lLen);
+            poolOffset += lLen;
+            var w = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var w1 = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var z = intPool.AsSpan(poolOffset, lLen);
+            poolOffset += lLen;
+            var cs2 = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var h = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var cPoly = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var cHat = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var prod = intPool.AsSpan(poolOffset, N);
+
+            var w1Encoded = bytePool.AsSpan(0, w1BytesLen);
+            var maskBuf = bytePool.AsSpan(w1BytesLen, p.ZPolyBytes);
+
             // Unpack sk -> s1, s2, t0 and transform to NTT domain
             var skOffset = 128;
             for (var j = 0; j < l; j++)
             {
-                var slice = s1Hat.AsSpan(j * N, N);
+                var slice = s1Hat.Slice(j * N, N);
                 BitUnpackEta(sk.Slice(skOffset, p.EtaPolyBytes), p.Eta, slice);
                 for (var idx = 0; idx < N; idx++)
                 {
@@ -782,7 +834,7 @@ internal static class ManagedMLDsa
 
             for (var i = 0; i < k; i++)
             {
-                var slice = s2Hat.AsSpan(i * N, N);
+                var slice = s2Hat.Slice(i * N, N);
                 BitUnpackEta(sk.Slice(skOffset, p.EtaPolyBytes), p.Eta, slice);
                 for (var idx = 0; idx < N; idx++)
                 {
@@ -795,7 +847,7 @@ internal static class ManagedMLDsa
 
             for (var i = 0; i < k; i++)
             {
-                var slice = t0Hat.AsSpan(i * N, N);
+                var slice = t0Hat.Slice(i * N, N);
                 BitUnpackT0(sk.Slice(skOffset, 416), slice);
                 for (var idx = 0; idx < N; idx++)
                 {
@@ -811,17 +863,24 @@ internal static class ManagedMLDsa
             {
                 for (var j = 0; j < l; j++)
                 {
-                    RejNttPoly(rho, (byte)j, (byte)i, aHat.AsSpan(((i * l) + j) * N, N));
+                    RejNttPoly(rho, (byte)j, (byte)i, aHat.Slice(((i * l) + j) * N, N));
                 }
             }
 
             // rho'' = H(K || rnd || mu, 64)
-            using (var sponge = KeccakCore.CreateShake256())
             {
-                sponge.Absorb(keyK);
-                sponge.Absorb(rnd);
-                sponge.Absorb(mu);
-                sponge.Squeeze(rhoDoublePrime);
+                var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+                try
+                {
+                    sponge.Absorb(keyK);
+                    sponge.Absorb(rnd);
+                    sponge.Absorb(mu);
+                    sponge.Squeeze(rhoDoublePrime);
+                }
+                finally
+                {
+                    sponge.Clear();
+                }
             }
 
             var kappa = 0;
@@ -833,8 +892,8 @@ internal static class ManagedMLDsa
                 // y = ExpandMask(rho'', kappa)
                 for (var r = 0; r < l; r++)
                 {
-                    ExpandMaskPoly(rhoDoublePrime, (ushort)(kappa + r), p.Gamma1, p.Gamma1Bits, maskBuf, y.AsSpan(r * N, N));
-                    var yHatSlice = yHat.AsSpan(r * N, N);
+                    ExpandMaskPoly(rhoDoublePrime, (ushort)(kappa + r), p.Gamma1, p.Gamma1Bits, maskBuf, y.Slice(r * N, N));
+                    var yHatSlice = yHat.Slice(r * N, N);
                     for (var idx = 0; idx < N; idx++)
                     {
                         yHatSlice[idx] = FromSigned(y[(r * N) + idx]);
@@ -848,30 +907,37 @@ internal static class ManagedMLDsa
                 // w = NTTInv(A_hat * y_hat); w1 = HighBits(w)
                 for (var i = 0; i < k; i++)
                 {
-                    var wSlice = w.AsSpan(i * N, N);
+                    var wSlice = w.Slice(i * N, N);
                     wSlice.Clear();
                     for (var j = 0; j < l; j++)
                     {
-                        PointwiseMultiply(aHat.AsSpan(((i * l) + j) * N, N), yHat.AsSpan(j * N, N), prod);
+                        PointwiseMultiply(aHat.Slice(((i * l) + j) * N, N), yHat.Slice(j * N, N), prod);
                         PolyAdd(wSlice, prod);
                     }
 
                     NttInv(wSlice);
-                    var w1Slice = w1.AsSpan(i * N, N);
+                    var w1Slice = w1.Slice(i * N, N);
                     for (var idx = 0; idx < N; idx++)
                     {
                         Decompose(wSlice[idx], p.Gamma2, out w1Slice[idx], out _);
                     }
 
-                    BitPackW1(w1Slice, p.W1Bits, w1Encoded.AsSpan(i * p.W1PolyBytes, p.W1PolyBytes));
+                    BitPackW1(w1Slice, p.W1Bits, w1Encoded.Slice(i * p.W1PolyBytes, p.W1PolyBytes));
                 }
 
                 // c_tilde = H(mu || w1Encode(w1), lambda / 4)
-                using (var sponge = KeccakCore.CreateShake256())
                 {
-                    sponge.Absorb(mu);
-                    sponge.Absorb(w1Encoded);
-                    sponge.Squeeze(cTilde);
+                    var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+                    try
+                    {
+                        sponge.Absorb(mu);
+                        sponge.Absorb(w1Encoded);
+                        sponge.Squeeze(cTilde);
+                    }
+                    finally
+                    {
+                        sponge.Clear();
+                    }
                 }
 
                 // c = SampleInBall(c_tilde)
@@ -887,10 +953,10 @@ internal static class ManagedMLDsa
                 var rejected = false;
                 for (var j = 0; j < l; j++)
                 {
-                    PointwiseMultiply(cHat, s1Hat.AsSpan(j * N, N), prod);
+                    PointwiseMultiply(cHat, s1Hat.Slice(j * N, N), prod);
                     NttInv(prod);
-                    var zSlice = z.AsSpan(j * N, N);
-                    var ySlice = y.AsSpan(j * N, N);
+                    var zSlice = z.Slice(j * N, N);
+                    var ySlice = y.Slice(j * N, N);
                     for (var idx = 0; idx < N; idx++)
                     {
                         var val = CenterMod(AddMod(FromSigned(ySlice[idx]), prod[idx]));
@@ -910,17 +976,15 @@ internal static class ManagedMLDsa
                 // cs2 = NTTInv(c_hat * s2_hat); r0 = LowBits(w - cs2); check ||r0||_inf < gamma2 - beta
                 for (var i = 0; i < k; i++)
                 {
-                    PointwiseMultiply(cHat, s2Hat.AsSpan(i * N, N), prod);
+                    PointwiseMultiply(cHat, s2Hat.Slice(i * N, N), prod);
                     NttInv(prod);
-                    var cs2Slice = cs2.AsSpan(i * N, N);
-                    var wSlice = w.AsSpan(i * N, N);
-                    var r0Slice = r0Poly.AsSpan(i * N, N);
+                    var cs2Slice = cs2.Slice(i * N, N);
+                    var wSlice = w.Slice(i * N, N);
                     for (var idx = 0; idx < N; idx++)
                     {
                         cs2Slice[idx] = prod[idx];
                         var wMinusCs2 = SubMod(wSlice[idx], prod[idx]);
                         Decompose(wMinusCs2, p.Gamma2, out _, out var r0);
-                        r0Slice[idx] = r0;
                         if (Abs(r0) >= r0Bound)
                         {
                             rejected = true;
@@ -937,17 +1001,15 @@ internal static class ManagedMLDsa
                 var hintWeight = 0;
                 for (var i = 0; i < k; i++)
                 {
-                    PointwiseMultiply(cHat, t0Hat.AsSpan(i * N, N), prod);
+                    PointwiseMultiply(cHat, t0Hat.Slice(i * N, N), prod);
                     NttInv(prod);
-                    var ct0Slice = ct0.AsSpan(i * N, N);
-                    var wSlice = w.AsSpan(i * N, N);
-                    var cs2Slice = cs2.AsSpan(i * N, N);
-                    var hSlice = h.AsSpan(i * N, N);
+                    var wSlice = w.Slice(i * N, N);
+                    var cs2Slice = cs2.Slice(i * N, N);
+                    var hSlice = h.Slice(i * N, N);
 
                     for (var idx = 0; idx < N; idx++)
                     {
                         var ct0Signed = CenterMod(prod[idx]);
-                        ct0Slice[idx] = prod[idx];
                         if (Abs(ct0Signed) >= p.Gamma2)
                         {
                             rejected = true;
@@ -973,7 +1035,7 @@ internal static class ManagedMLDsa
 
                 for (var j = 0; j < l; j++)
                 {
-                    BitPackZ(z.AsSpan(j * N, N), p.Gamma1, p.Gamma1Bits, signature.Slice(sigOffset, p.ZPolyBytes));
+                    BitPackZ(z.Slice(j * N, N), p.Gamma1, p.Gamma1Bits, signature.Slice(sigOffset, p.ZPolyBytes));
                     sigOffset += p.ZPolyBytes;
                 }
 
@@ -985,24 +1047,11 @@ internal static class ManagedMLDsa
         {
             SecureMemoryOperations.SecureClear(rhoDoublePrime);
             SecureMemoryOperations.SecureClear(cTilde);
-            SecureMemoryOperations.SecureClear(w1Encoded);
-            SecureMemoryOperations.SecureClear(maskBuf);
-            ClearIntArray(aHat);
-            ClearIntArray(s1Hat);
-            ClearIntArray(s2Hat);
-            ClearIntArray(t0Hat);
-            ClearIntArray(y);
-            ClearIntArray(yHat);
-            ClearIntArray(w);
-            ClearIntArray(w1);
-            ClearIntArray(z);
-            ClearIntArray(cs2);
-            ClearIntArray(r0Poly);
-            ClearIntArray(ct0);
-            ClearIntArray(h);
-            ClearIntArray(cPoly);
-            ClearIntArray(cHat);
-            ClearIntArray(prod);
+            SecureMemoryOperations.SecureClear(spongeState);
+            SecureMemoryOperations.SecureClear(bytePool.AsSpan(0, bytePoolLen));
+            ArrayPool<byte>.Shared.Return(bytePool);
+            ClearIntSpan(intPool.AsSpan(0, intPoolLen));
+            ArrayPool<int>.Shared.Return(intPool);
         }
     }
 
@@ -1059,92 +1108,124 @@ internal static class ManagedMLDsa
         var zOffset = p.CTildeSize;
         var hOffset = zOffset + (l * p.ZPolyBytes);
 
-        var h = new int[k * N];
-        if (!TryHintBitUnpack(signature.Slice(hOffset, p.Omega + k), k, p.Omega, h))
-        {
-            return false;
-        }
+        var kLen = k * N;
+        var lLen = l * N;
+        var intPoolLen = kLen + lLen + (7 * N);
+        var w1BytesLen = k * p.W1PolyBytes;
 
-        var zHat = new int[l * N];
-        var zBound = p.Gamma1 - p.Beta;
-        for (var j = 0; j < l; j++)
+        var intPool = ArrayPool<int>.Shared.Rent(intPoolLen);
+        var bytePool = ArrayPool<byte>.Shared.Rent(w1BytesLen);
+
+        try
         {
-            var zSlice = zHat.AsSpan(j * N, N);
-            BitUnpackZ(signature.Slice(zOffset + (j * p.ZPolyBytes), p.ZPolyBytes), p.Gamma1, p.Gamma1Bits, zSlice);
-            for (var idx = 0; idx < N; idx++)
+            var poolOffset = 0;
+            var h = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var zHat = intPool.AsSpan(poolOffset, lLen);
+            poolOffset += lLen;
+            var cPoly = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var cHat = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var aPoly = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var t1Poly = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var acc = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var prod = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var w1Poly = intPool.AsSpan(poolOffset, N);
+
+            var w1Encoded = bytePool.AsSpan(0, w1BytesLen);
+
+            if (!TryHintBitUnpack(signature.Slice(hOffset, p.Omega + k), k, p.Omega, h))
             {
-                if (Abs(zSlice[idx]) >= zBound)
-                {
-                    return false;
-                }
-
-                zSlice[idx] = FromSigned(zSlice[idx]);
+                return false;
             }
 
-            Ntt(zSlice);
-        }
-
-        var cPoly = new int[N];
-        SampleInBall(cTilde, p.Tau, cPoly);
-        var cHat = new int[N];
-        for (var idx = 0; idx < N; idx++)
-        {
-            cHat[idx] = FromSigned(cPoly[idx]);
-        }
-
-        Ntt(cHat);
-
-        var rho = pk[..32];
-        var aPoly = new int[N];
-        var t1Poly = new int[N];
-        var acc = new int[N];
-        var prod = new int[N];
-        var w1Poly = new int[N];
-        var w1Encoded = new byte[k * p.W1PolyBytes];
-
-        for (var i = 0; i < k; i++)
-        {
-            Array.Clear(acc, 0, N);
+            var zBound = p.Gamma1 - p.Beta;
             for (var j = 0; j < l; j++)
             {
-                RejNttPoly(rho, (byte)j, (byte)i, aPoly);
-                PointwiseMultiply(aPoly, zHat.AsSpan(j * N, N), prod);
-                PolyAdd(acc, prod);
+                var zSlice = zHat.Slice(j * N, N);
+                BitUnpackZ(signature.Slice(zOffset + (j * p.ZPolyBytes), p.ZPolyBytes), p.Gamma1, p.Gamma1Bits, zSlice);
+                for (var idx = 0; idx < N; idx++)
+                {
+                    if (Abs(zSlice[idx]) >= zBound)
+                    {
+                        return false;
+                    }
+
+                    zSlice[idx] = FromSigned(zSlice[idx]);
+                }
+
+                Ntt(zSlice);
             }
 
-            BitUnpack10(pk.Slice(32 + (i * 320), 320), t1Poly);
+            SampleInBall(cTilde, p.Tau, cPoly);
             for (var idx = 0; idx < N; idx++)
             {
-                t1Poly[idx] <<= D;
+                cHat[idx] = FromSigned(cPoly[idx]);
             }
 
-            Ntt(t1Poly);
-            PointwiseMultiply(cHat, t1Poly, prod);
-            for (var idx = 0; idx < N; idx++)
+            Ntt(cHat);
+
+            var rho = pk[..32];
+
+            for (var i = 0; i < k; i++)
             {
-                acc[idx] = SubMod(acc[idx], prod[idx]);
+                acc.Clear();
+                for (var j = 0; j < l; j++)
+                {
+                    RejNttPoly(rho, (byte)j, (byte)i, aPoly);
+                    PointwiseMultiply(aPoly, zHat.Slice(j * N, N), prod);
+                    PolyAdd(acc, prod);
+                }
+
+                BitUnpack10(pk.Slice(32 + (i * 320), 320), t1Poly);
+                for (var idx = 0; idx < N; idx++)
+                {
+                    t1Poly[idx] <<= D;
+                }
+
+                Ntt(t1Poly);
+                PointwiseMultiply(cHat, t1Poly, prod);
+                PolySub(acc, prod);
+
+                NttInv(acc);
+
+                var hSlice = h.Slice(i * N, N);
+                for (var idx = 0; idx < N; idx++)
+                {
+                    w1Poly[idx] = UseHint(hSlice[idx], acc[idx], p.Gamma2);
+                }
+
+                BitPackW1(w1Poly, p.W1Bits, w1Encoded.Slice(i * p.W1PolyBytes, p.W1PolyBytes));
             }
 
-            NttInv(acc);
-
-            var hSlice = h.AsSpan(i * N, N);
-            for (var idx = 0; idx < N; idx++)
+            Span<byte> cTildePrime = stackalloc byte[p.CTildeSize];
+            Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
+            var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+            try
             {
-                w1Poly[idx] = UseHint(hSlice[idx], acc[idx], p.Gamma2);
+                sponge.Absorb(mu);
+                sponge.Absorb(w1Encoded);
+                sponge.Squeeze(cTildePrime);
+            }
+            finally
+            {
+                sponge.Clear();
             }
 
-            BitPackW1(w1Poly, p.W1Bits, w1Encoded.AsSpan(i * p.W1PolyBytes, p.W1PolyBytes));
+            return SecureMemoryOperations.ConstantTimeEquals(cTilde, cTildePrime);
         }
-
-        Span<byte> cTildePrime = stackalloc byte[p.CTildeSize];
-        using (var sponge = KeccakCore.CreateShake256())
+        finally
         {
-            sponge.Absorb(mu);
-            sponge.Absorb(w1Encoded);
-            sponge.Squeeze(cTildePrime);
+            SecureMemoryOperations.SecureClear(bytePool.AsSpan(0, w1BytesLen));
+            ArrayPool<byte>.Shared.Return(bytePool);
+            ClearIntSpan(intPool.AsSpan(0, intPoolLen));
+            ArrayPool<int>.Shared.Return(intPool);
         }
-
-        return SecureMemoryOperations.ConstantTimeEquals(cTilde, cTildePrime);
     }
 
     private static byte[] DeriveAndValidatePublicKeyFromSk(Parameters p, ReadOnlySpan<byte> sk)
@@ -1154,21 +1235,33 @@ internal static class ManagedMLDsa
         var rho = sk[..32];
         var storedTr = sk.Slice(64, 64);
 
-        var s1Hat = new int[l * N];
-        var s2 = new int[k * N];
-        var t0Stored = new int[N];
-        var aPoly = new int[N];
-        var acc = new int[N];
-        var prod = new int[N];
-        var t1Poly = new int[N];
+        var lLen = l * N;
+        var kLen = k * N;
+        var intPoolLen = lLen + kLen + (5 * N);
+        var intPool = ArrayPool<int>.Shared.Rent(intPoolLen);
         var pk = new byte[p.PublicKeySize];
 
         try
         {
+            var poolOffset = 0;
+            var s1Hat = intPool.AsSpan(poolOffset, lLen);
+            poolOffset += lLen;
+            var s2 = intPool.AsSpan(poolOffset, kLen);
+            poolOffset += kLen;
+            var t0Stored = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var aPoly = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var acc = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var prod = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+            var t1Poly = intPool.AsSpan(poolOffset, N);
+
             var offset = 128;
             for (var j = 0; j < l; j++)
             {
-                var slice = s1Hat.AsSpan(j * N, N);
+                var slice = s1Hat.Slice(j * N, N);
                 if (!TryBitUnpackEta(sk.Slice(offset, p.EtaPolyBytes), p.Eta, slice))
                 {
                     throw new CryptographicException("Invalid ML-DSA private key: s1 coefficient out of range.");
@@ -1185,7 +1278,7 @@ internal static class ManagedMLDsa
 
             for (var i = 0; i < k; i++)
             {
-                if (!TryBitUnpackEta(sk.Slice(offset, p.EtaPolyBytes), p.Eta, s2.AsSpan(i * N, N)))
+                if (!TryBitUnpackEta(sk.Slice(offset, p.EtaPolyBytes), p.Eta, s2.Slice(i * N, N)))
                 {
                     throw new CryptographicException("Invalid ML-DSA private key: s2 coefficient out of range.");
                 }
@@ -1198,11 +1291,11 @@ internal static class ManagedMLDsa
 
             for (var i = 0; i < k; i++)
             {
-                Array.Clear(acc, 0, N);
+                acc.Clear();
                 for (var j = 0; j < l; j++)
                 {
                     RejNttPoly(rho, (byte)j, (byte)i, aPoly);
-                    PointwiseMultiply(aPoly, s1Hat.AsSpan(j * N, N), prod);
+                    PointwiseMultiply(aPoly, s1Hat.Slice(j * N, N), prod);
                     PolyAdd(acc, prod);
                 }
 
@@ -1233,40 +1326,44 @@ internal static class ManagedMLDsa
         }
         finally
         {
-            ClearIntArray(s1Hat);
-            ClearIntArray(s2);
-            ClearIntArray(t0Stored);
-            ClearIntArray(aPoly);
-            ClearIntArray(acc);
-            ClearIntArray(prod);
-            ClearIntArray(t1Poly);
+            ClearIntSpan(intPool.AsSpan(0, intPoolLen));
+            ArrayPool<int>.Shared.Return(intPool);
         }
     }
 
     private static void ComputeMu(ReadOnlySpan<byte> tr, ReadOnlySpan<byte> message, ReadOnlySpan<byte> context, Span<byte> mu)
     {
-        using var sponge = KeccakCore.CreateShake256();
-        sponge.Absorb(tr);
-        sponge.AbsorbByte(0x00);
-        sponge.AbsorbByte((byte)context.Length);
-        if (!context.IsEmpty)
+        Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
+        var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+        try
         {
-            sponge.Absorb(context);
-        }
+            sponge.Absorb(tr);
+            sponge.AbsorbByte(0x00);
+            sponge.AbsorbByte((byte)context.Length);
+            if (!context.IsEmpty)
+            {
+                sponge.Absorb(context);
+            }
 
-        if (!message.IsEmpty)
+            if (!message.IsEmpty)
+            {
+                sponge.Absorb(message);
+            }
+
+            sponge.Squeeze(mu);
+        }
+        finally
         {
-            sponge.Absorb(message);
+            sponge.Clear();
         }
-
-        sponge.Squeeze(mu);
     }
 
     private static void RejNttPoly(ReadOnlySpan<byte> rho, byte col, byte row, Span<int> output)
     {
         Span<byte> seed = stackalloc byte[34];
         Span<byte> buf = stackalloc byte[KeccakCore.Shake128Rate];
-        using var sponge = KeccakCore.CreateShake128();
+        Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
+        var sponge = KeccakCore.KeccakStackSponge.CreateShake128(spongeState);
         try
         {
             rho.CopyTo(seed);
@@ -1290,6 +1387,7 @@ internal static class ManagedMLDsa
         }
         finally
         {
+            sponge.Clear();
             SecureMemoryOperations.SecureClear(seed);
             SecureMemoryOperations.SecureClear(buf);
         }
@@ -1299,7 +1397,8 @@ internal static class ManagedMLDsa
     {
         Span<byte> seed = stackalloc byte[66];
         Span<byte> buf = stackalloc byte[KeccakCore.Shake256Rate];
-        using var sponge = KeccakCore.CreateShake256();
+        Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
+        var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
         try
         {
             rhoPrime.CopyTo(seed);
@@ -1345,6 +1444,7 @@ internal static class ManagedMLDsa
         }
         finally
         {
+            sponge.Clear();
             SecureMemoryOperations.SecureClear(seed);
             SecureMemoryOperations.SecureClear(buf);
         }
@@ -1376,7 +1476,8 @@ internal static class ManagedMLDsa
     {
         output.Clear();
         Span<byte> buf = stackalloc byte[KeccakCore.Shake256Rate];
-        using var sponge = KeccakCore.CreateShake256();
+        Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
+        var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
         try
         {
             sponge.Absorb(seed);
@@ -1410,13 +1511,106 @@ internal static class ManagedMLDsa
         }
         finally
         {
+            sponge.Clear();
             SecureMemoryOperations.SecureClear(buf);
         }
     }
 
-    private static void Ntt(Span<int> w)
+    internal static void Ntt(Span<int> w)
     {
         var m = 0;
+#if NET8_0_OR_GREATER
+        if (Avx2.IsSupported)
+        {
+            ref var wRef = ref MemoryMarshal.GetReference(w);
+            var qVec256 = Vector256.Create(Q);
+            var qInvVec256 = Vector256.Create(QInv);
+
+            for (var len = 128; len >= 8; len >>= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var zMont = Vector256.Create(ZetasMont[++m]);
+                    for (var j = start; j < start + len; j += 8)
+                    {
+                        var a = Vector256.LoadUnsafe(ref wRef, (nuint)j);
+                        var b = Vector256.LoadUnsafe(ref wRef, (nuint)(j + len));
+                        var t = MontMulConst256(b, zMont, qVec256, qInvVec256);
+                        AddMod256(a, t, qVec256).StoreUnsafe(ref wRef, (nuint)j);
+                        SubMod256(a, t, qVec256).StoreUnsafe(ref wRef, (nuint)(j + len));
+                    }
+                }
+            }
+
+            // len == 4 with Vector128<int>
+            var qVec128 = Vector128.Create(Q);
+            var qInvVec128 = Vector128.Create(QInv);
+            for (var start = 0; start < N; start += 8)
+            {
+                var zMont = Vector128.Create(ZetasMont[++m]);
+                var a = Vector128.LoadUnsafe(ref wRef, (nuint)start);
+                var b = Vector128.LoadUnsafe(ref wRef, (nuint)(start + 4));
+                var t = MontMulConst128(b, zMont, qVec128, qInvVec128);
+                AddMod128(a, t, qVec128).StoreUnsafe(ref wRef, (nuint)start);
+                SubMod128(a, t, qVec128).StoreUnsafe(ref wRef, (nuint)(start + 4));
+            }
+
+            for (var len = 2; len >= 1; len >>= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var z = Zetas[++m];
+                    for (var j = start; j < start + len; j++)
+                    {
+                        var t = MulMod(z, w[j + len]);
+                        w[j + len] = SubMod(w[j], t);
+                        w[j] = AddMod(w[j], t);
+                    }
+                }
+            }
+
+            return;
+        }
+
+        if (Sse41.IsSupported || AdvSimd.Arm64.IsSupported)
+        {
+            ref var wRef = ref MemoryMarshal.GetReference(w);
+            var qVec128 = Vector128.Create(Q);
+            var qInvVec128 = Vector128.Create(QInv);
+
+            for (var len = 128; len >= 4; len >>= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var zMont = Vector128.Create(ZetasMont[++m]);
+                    for (var j = start; j < start + len; j += 4)
+                    {
+                        var a = Vector128.LoadUnsafe(ref wRef, (nuint)j);
+                        var b = Vector128.LoadUnsafe(ref wRef, (nuint)(j + len));
+                        var t = MontMulConst128(b, zMont, qVec128, qInvVec128);
+                        AddMod128(a, t, qVec128).StoreUnsafe(ref wRef, (nuint)j);
+                        SubMod128(a, t, qVec128).StoreUnsafe(ref wRef, (nuint)(j + len));
+                    }
+                }
+            }
+
+            for (var len = 2; len >= 1; len >>= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var z = Zetas[++m];
+                    for (var j = start; j < start + len; j++)
+                    {
+                        var t = MulMod(z, w[j + len]);
+                        w[j + len] = SubMod(w[j], t);
+                        w[j] = AddMod(w[j], t);
+                    }
+                }
+            }
+
+            return;
+        }
+#endif
         for (var len = 128; len >= 1; len >>= 1)
         {
             for (var start = 0; start < N; start += len << 1)
@@ -1432,9 +1626,112 @@ internal static class ManagedMLDsa
         }
     }
 
-    private static void NttInv(Span<int> w)
+    internal static void NttInv(Span<int> w)
     {
         var m = N;
+#if NET8_0_OR_GREATER
+        if (Avx2.IsSupported)
+        {
+            for (var len = 1; len <= 2; len <<= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var z = Q - Zetas[--m];
+                    for (var j = start; j < start + len; j++)
+                    {
+                        var t = w[j];
+                        w[j] = AddMod(t, w[j + len]);
+                        w[j + len] = MulMod(z, SubMod(t, w[j + len]));
+                    }
+                }
+            }
+
+            ref var wRef = ref MemoryMarshal.GetReference(w);
+            var qVec128 = Vector128.Create(Q);
+            var qInvVec128 = Vector128.Create(QInv);
+            for (var start = 0; start < N; start += 8)
+            {
+                var zMont = Vector128.Create(NegZetasMont[--m]);
+                var a = Vector128.LoadUnsafe(ref wRef, (nuint)start);
+                var b = Vector128.LoadUnsafe(ref wRef, (nuint)(start + 4));
+                AddMod128(a, b, qVec128).StoreUnsafe(ref wRef, (nuint)start);
+                var diff = SubMod128(a, b, qVec128);
+                MontMulConst128(diff, zMont, qVec128, qInvVec128).StoreUnsafe(ref wRef, (nuint)(start + 4));
+            }
+
+            var qVec256 = Vector256.Create(Q);
+            var qInvVec256 = Vector256.Create(QInv);
+            for (var len = 8; len <= 128; len <<= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var zMont = Vector256.Create(NegZetasMont[--m]);
+                    for (var j = start; j < start + len; j += 8)
+                    {
+                        var a = Vector256.LoadUnsafe(ref wRef, (nuint)j);
+                        var b = Vector256.LoadUnsafe(ref wRef, (nuint)(j + len));
+                        AddMod256(a, b, qVec256).StoreUnsafe(ref wRef, (nuint)j);
+                        var diff = SubMod256(a, b, qVec256);
+                        MontMulConst256(diff, zMont, qVec256, qInvVec256).StoreUnsafe(ref wRef, (nuint)(j + len));
+                    }
+                }
+            }
+
+            var invMont = Vector256.Create(Inv256Mont);
+            for (var j = 0; j < N; j += 8)
+            {
+                var v = Vector256.LoadUnsafe(ref wRef, (nuint)j);
+                MontMulConst256(v, invMont, qVec256, qInvVec256).StoreUnsafe(ref wRef, (nuint)j);
+            }
+
+            return;
+        }
+
+        if (Sse41.IsSupported || AdvSimd.Arm64.IsSupported)
+        {
+            for (var len = 1; len <= 2; len <<= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var z = Q - Zetas[--m];
+                    for (var j = start; j < start + len; j++)
+                    {
+                        var t = w[j];
+                        w[j] = AddMod(t, w[j + len]);
+                        w[j + len] = MulMod(z, SubMod(t, w[j + len]));
+                    }
+                }
+            }
+
+            ref var wRef = ref MemoryMarshal.GetReference(w);
+            var qVec128 = Vector128.Create(Q);
+            var qInvVec128 = Vector128.Create(QInv);
+            for (var len = 4; len <= 128; len <<= 1)
+            {
+                for (var start = 0; start < N; start += len << 1)
+                {
+                    var zMont = Vector128.Create(NegZetasMont[--m]);
+                    for (var j = start; j < start + len; j += 4)
+                    {
+                        var a = Vector128.LoadUnsafe(ref wRef, (nuint)j);
+                        var b = Vector128.LoadUnsafe(ref wRef, (nuint)(j + len));
+                        AddMod128(a, b, qVec128).StoreUnsafe(ref wRef, (nuint)j);
+                        var diff = SubMod128(a, b, qVec128);
+                        MontMulConst128(diff, zMont, qVec128, qInvVec128).StoreUnsafe(ref wRef, (nuint)(j + len));
+                    }
+                }
+            }
+
+            var invMont = Vector128.Create(Inv256Mont);
+            for (var j = 0; j < N; j += 4)
+            {
+                var v = Vector128.LoadUnsafe(ref wRef, (nuint)j);
+                MontMulConst128(v, invMont, qVec128, qInvVec128).StoreUnsafe(ref wRef, (nuint)j);
+            }
+
+            return;
+        }
+#endif
         for (var len = 1; len <= 128; len <<= 1)
         {
             for (var start = 0; start < N; start += len << 1)
@@ -1456,8 +1753,49 @@ internal static class ManagedMLDsa
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PointwiseMultiply(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> c)
+    internal static void PointwiseMultiply(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> c)
     {
+#if NET8_0_OR_GREATER
+        if (Avx2.IsSupported)
+        {
+            ref var aRef = ref MemoryMarshal.GetReference(a);
+            ref var bRef = ref MemoryMarshal.GetReference(b);
+            ref var cRef = ref MemoryMarshal.GetReference(c);
+            var qVec = Vector256.Create(Q);
+            var qInvVec = Vector256.Create(QInv);
+            var r2Vec = Vector256.Create(R2ModQ);
+
+            for (nuint i = 0; i < N; i += 8)
+            {
+                var va = Vector256.LoadUnsafe(ref aRef, i);
+                var vb = Vector256.LoadUnsafe(ref bRef, i);
+                var abRInv = MontMul256(va, vb, qVec, qInvVec);
+                MontMulConst256(abRInv, r2Vec, qVec, qInvVec).StoreUnsafe(ref cRef, i);
+            }
+
+            return;
+        }
+
+        if (Sse41.IsSupported || AdvSimd.Arm64.IsSupported)
+        {
+            ref var aRef = ref MemoryMarshal.GetReference(a);
+            ref var bRef = ref MemoryMarshal.GetReference(b);
+            ref var cRef = ref MemoryMarshal.GetReference(c);
+            var qVec = Vector128.Create(Q);
+            var qInvVec = Vector128.Create(QInv);
+            var r2Vec = Vector128.Create(R2ModQ);
+
+            for (nuint i = 0; i < N; i += 4)
+            {
+                var va = Vector128.LoadUnsafe(ref aRef, i);
+                var vb = Vector128.LoadUnsafe(ref bRef, i);
+                var abRInv = MontMul128(va, vb, qVec, qInvVec);
+                MontMulConst128(abRInv, r2Vec, qVec, qInvVec).StoreUnsafe(ref cRef, i);
+            }
+
+            return;
+        }
+#endif
         for (var i = 0; i < N; i++)
         {
             c[i] = MulMod(a[i], b[i]);
@@ -1465,13 +1803,280 @@ internal static class ManagedMLDsa
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PolyAdd(Span<int> acc, ReadOnlySpan<int> addend)
+    internal static void PolyAdd(Span<int> acc, ReadOnlySpan<int> addend)
     {
+#if NET8_0_OR_GREATER
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ref var accRef = ref MemoryMarshal.GetReference(acc);
+            ref var addRef = ref MemoryMarshal.GetReference(addend);
+            var qVec = Vector256.Create(Q);
+            for (nuint i = 0; i < N; i += 8)
+            {
+                var a = Vector256.LoadUnsafe(ref accRef, i);
+                var b = Vector256.LoadUnsafe(ref addRef, i);
+                AddMod256(a, b, qVec).StoreUnsafe(ref accRef, i);
+            }
+
+            return;
+        }
+
+        if (Vector128.IsHardwareAccelerated)
+        {
+            ref var accRef = ref MemoryMarshal.GetReference(acc);
+            ref var addRef = ref MemoryMarshal.GetReference(addend);
+            var qVec = Vector128.Create(Q);
+            for (nuint i = 0; i < N; i += 4)
+            {
+                var a = Vector128.LoadUnsafe(ref accRef, i);
+                var b = Vector128.LoadUnsafe(ref addRef, i);
+                AddMod128(a, b, qVec).StoreUnsafe(ref accRef, i);
+            }
+
+            return;
+        }
+#endif
         for (var i = 0; i < N; i++)
         {
             acc[i] = AddMod(acc[i], addend[i]);
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void PolySub(Span<int> acc, ReadOnlySpan<int> subtrahend)
+    {
+#if NET8_0_OR_GREATER
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ref var accRef = ref MemoryMarshal.GetReference(acc);
+            ref var subRef = ref MemoryMarshal.GetReference(subtrahend);
+            var qVec = Vector256.Create(Q);
+            for (nuint i = 0; i < N; i += 8)
+            {
+                var a = Vector256.LoadUnsafe(ref accRef, i);
+                var b = Vector256.LoadUnsafe(ref subRef, i);
+                SubMod256(a, b, qVec).StoreUnsafe(ref accRef, i);
+            }
+
+            return;
+        }
+
+        if (Vector128.IsHardwareAccelerated)
+        {
+            ref var accRef = ref MemoryMarshal.GetReference(acc);
+            ref var subRef = ref MemoryMarshal.GetReference(subtrahend);
+            var qVec = Vector128.Create(Q);
+            for (nuint i = 0; i < N; i += 4)
+            {
+                var a = Vector128.LoadUnsafe(ref accRef, i);
+                var b = Vector128.LoadUnsafe(ref subRef, i);
+                SubMod128(a, b, qVec).StoreUnsafe(ref accRef, i);
+            }
+
+            return;
+        }
+#endif
+        for (var i = 0; i < N; i++)
+        {
+            acc[i] = SubMod(acc[i], subtrahend[i]);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void PolyReduce(Span<int> poly)
+    {
+#if NET8_0_OR_GREATER
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ref var pRef = ref MemoryMarshal.GetReference(poly);
+            var qVec = Vector256.Create(Q);
+            var half23 = Vector256.Create(1 << 22);
+            for (nuint i = 0; i < N; i += 8)
+            {
+                var v = Vector256.LoadUnsafe(ref pRef, i);
+                var t = Vector256.ShiftRightArithmetic(v + half23, 23);
+                var r = v - Vector256.Multiply(t, qVec);
+                r += qVec & Vector256.ShiftRightArithmetic(r, 31);
+                r.StoreUnsafe(ref pRef, i);
+            }
+
+            return;
+        }
+
+        if (Vector128.IsHardwareAccelerated)
+        {
+            ref var pRef = ref MemoryMarshal.GetReference(poly);
+            var qVec = Vector128.Create(Q);
+            var half23 = Vector128.Create(1 << 22);
+            for (nuint i = 0; i < N; i += 4)
+            {
+                var v = Vector128.LoadUnsafe(ref pRef, i);
+                var t = Vector128.ShiftRightArithmetic(v + half23, 23);
+                var r = v - Vector128.Multiply(t, qVec);
+                r += qVec & Vector128.ShiftRightArithmetic(r, 31);
+                r.StoreUnsafe(ref pRef, i);
+            }
+
+            return;
+        }
+#endif
+        for (var i = 0; i < N; i++)
+        {
+            var v = poly[i];
+            var t = (v + (1 << 22)) >> 23;
+            var r = v - (t * Q);
+            r += Q & (r >> 31);
+            poly[i] = r;
+        }
+    }
+
+#if NET8_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> AddMod256(Vector256<int> a, Vector256<int> b, Vector256<int> qVec)
+    {
+        var diff = a + b - qVec;
+        return diff + (qVec & Vector256.ShiftRightArithmetic(diff, 31));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> SubMod256(Vector256<int> a, Vector256<int> b, Vector256<int> qVec)
+    {
+        var diff = a - b;
+        return diff + (qVec & Vector256.ShiftRightArithmetic(diff, 31));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> MontMulConst256(
+        Vector256<int> a,
+        Vector256<int> bBroadcast,
+        Vector256<int> qVec,
+        Vector256<int> qInvVec)
+    {
+        var pEven = Avx2.Multiply(a, bBroadcast);
+        var tEven = Avx2.Multiply(pEven.AsInt32(), qInvVec);
+        var diffEven = pEven - Avx2.Multiply(tEven.AsInt32(), qVec);
+
+        var aOdd = Avx2.ShiftRightLogical(a.AsUInt64(), 32).AsInt32();
+        var pOdd = Avx2.Multiply(aOdd, bBroadcast);
+        var tOdd = Avx2.Multiply(pOdd.AsInt32(), qInvVec);
+        var diffOdd = pOdd - Avx2.Multiply(tOdd.AsInt32(), qVec);
+
+        var evenRes = Avx2.ShiftRightLogical(diffEven.AsUInt64(), 32).AsInt32();
+        var res = evenRes | diffOdd.AsInt32();
+        return res + (qVec & Vector256.ShiftRightArithmetic(res, 31));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> MontMul256(
+        Vector256<int> a,
+        Vector256<int> b,
+        Vector256<int> qVec,
+        Vector256<int> qInvVec)
+    {
+        var pEven = Avx2.Multiply(a, b);
+        var tEven = Avx2.Multiply(pEven.AsInt32(), qInvVec);
+        var diffEven = pEven - Avx2.Multiply(tEven.AsInt32(), qVec);
+
+        var aOdd = Avx2.ShiftRightLogical(a.AsUInt64(), 32).AsInt32();
+        var bOdd = Avx2.ShiftRightLogical(b.AsUInt64(), 32).AsInt32();
+        var pOdd = Avx2.Multiply(aOdd, bOdd);
+        var tOdd = Avx2.Multiply(pOdd.AsInt32(), qInvVec);
+        var diffOdd = pOdd - Avx2.Multiply(tOdd.AsInt32(), qVec);
+
+        var evenRes = Avx2.ShiftRightLogical(diffEven.AsUInt64(), 32).AsInt32();
+        var res = evenRes | diffOdd.AsInt32();
+        return res + (qVec & Vector256.ShiftRightArithmetic(res, 31));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> AddMod128(Vector128<int> a, Vector128<int> b, Vector128<int> qVec)
+    {
+        var diff = a + b - qVec;
+        return diff + (qVec & Vector128.ShiftRightArithmetic(diff, 31));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> SubMod128(Vector128<int> a, Vector128<int> b, Vector128<int> qVec)
+    {
+        var diff = a - b;
+        return diff + (qVec & Vector128.ShiftRightArithmetic(diff, 31));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> MontMulConst128(
+        Vector128<int> a,
+        Vector128<int> bBroadcast,
+        Vector128<int> qVec,
+        Vector128<int> qInvVec)
+    {
+        if (Sse41.IsSupported)
+        {
+            var pEven = Sse41.Multiply(a, bBroadcast);
+            var tEven = Sse41.Multiply(pEven.AsInt32(), qInvVec);
+            var diffEven = pEven - Sse41.Multiply(tEven.AsInt32(), qVec);
+
+            var aOdd = Sse2.ShiftRightLogical(a.AsUInt64(), 32).AsInt32();
+            var pOdd = Sse41.Multiply(aOdd, bBroadcast);
+            var tOdd = Sse41.Multiply(pOdd.AsInt32(), qInvVec);
+            var diffOdd = pOdd - Sse41.Multiply(tOdd.AsInt32(), qVec);
+
+            var evenRes = Sse2.ShiftRightLogical(diffEven.AsUInt64(), 32).AsInt32();
+            var res = evenRes | diffOdd.AsInt32();
+            return res + (qVec & Vector128.ShiftRightArithmetic(res, 31));
+        }
+
+        return MontMulArm128(a, bBroadcast, qVec, qInvVec);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> MontMul128(
+        Vector128<int> a,
+        Vector128<int> b,
+        Vector128<int> qVec,
+        Vector128<int> qInvVec)
+    {
+        if (Sse41.IsSupported)
+        {
+            var pEven = Sse41.Multiply(a, b);
+            var tEven = Sse41.Multiply(pEven.AsInt32(), qInvVec);
+            var diffEven = pEven - Sse41.Multiply(tEven.AsInt32(), qVec);
+
+            var aOdd = Sse2.ShiftRightLogical(a.AsUInt64(), 32).AsInt32();
+            var bOdd = Sse2.ShiftRightLogical(b.AsUInt64(), 32).AsInt32();
+            var pOdd = Sse41.Multiply(aOdd, bOdd);
+            var tOdd = Sse41.Multiply(pOdd.AsInt32(), qInvVec);
+            var diffOdd = pOdd - Sse41.Multiply(tOdd.AsInt32(), qVec);
+
+            var evenRes = Sse2.ShiftRightLogical(diffEven.AsUInt64(), 32).AsInt32();
+            var res = evenRes | diffOdd.AsInt32();
+            return res + (qVec & Vector128.ShiftRightArithmetic(res, 31));
+        }
+
+        return MontMulArm128(a, b, qVec, qInvVec);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> MontMulArm128(
+        Vector128<int> a,
+        Vector128<int> b,
+        Vector128<int> qVec,
+        Vector128<int> qInvVec)
+    {
+        var q64 = qVec.GetLower();
+        var qInv64 = qInvVec.GetLower();
+
+        var pLo = AdvSimd.MultiplyWideningLower(a.GetLower(), b.GetLower());
+        var tLo = AdvSimd.MultiplyWideningLower(AdvSimd.ExtractNarrowingLower(pLo), qInv64);
+        var diffLo = pLo - AdvSimd.MultiplyWideningLower(AdvSimd.ExtractNarrowingLower(tLo), q64);
+
+        var pHi = AdvSimd.MultiplyWideningUpper(a, b);
+        var tHi = AdvSimd.MultiplyWideningLower(AdvSimd.ExtractNarrowingLower(pHi), qInv64);
+        var diffHi = pHi - AdvSimd.MultiplyWideningLower(AdvSimd.ExtractNarrowingLower(tHi), q64);
+
+        var res = AdvSimd.Arm64.UnzipOdd(diffLo.AsInt32(), diffHi.AsInt32());
+        return res + (qVec & Vector128.ShiftRightArithmetic(res, 31));
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Power2Round(int r, out int r1, out int r0)
@@ -1922,13 +2527,9 @@ internal static class ManagedMLDsa
         return (int)result;
     }
 
-    private static void ClearIntArray(int[] array)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ClearIntSpan(Span<int> span)
     {
-        for (var i = 0; i < array.Length; i++)
-        {
-            Volatile.Write(ref array[i], 0);
-        }
-
-        Thread.MemoryBarrier();
+        SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(span));
     }
 }

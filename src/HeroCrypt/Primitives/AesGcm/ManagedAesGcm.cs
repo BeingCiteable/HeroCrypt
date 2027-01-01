@@ -1,8 +1,12 @@
-#if NETSTANDARD
 using System.Buffers;
-#endif
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using ArmAes = System.Runtime.Intrinsics.Arm.Aes;
+using X86Pclmulqdq = System.Runtime.Intrinsics.X86.Pclmulqdq;
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Security;
 
@@ -14,9 +18,14 @@ namespace HeroCrypt.Primitives.AesGcm;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Implements GHASH over GF(2^128) using constant-time bitwise carryless multiplication
-/// with zero secret-dependent table lookups or branches, and 32-bit big-endian GCTR counter
-/// mode using single-block zero-IV CBC encryption (never ECB mode).
+/// Implements GHASH over GF(2^128) using hardware carryless multiplication (x64 PCLMULQDQ /
+/// arm64 PMULL) on .NET 8+ when supported, with a constant-time branchless bitwise GF(2^128)
+/// fallback on .NET Standard 2.0/2.1 and CPUs without carryless-multiply instructions.
+/// Zero secret-dependent table lookups or branches are used on any path.
+/// </para>
+/// <para>
+/// Uses 32-bit big-endian GCTR counter mode via a single reused zero-IV CBC transform
+/// (never electronic codebook mode) with pooled scratch buffers cleared in <c>finally</c>.
 /// </para>
 /// <para>
 /// On decryption, the authentication tag is recomputed over the AAD and ciphertext and
@@ -34,6 +43,20 @@ internal static class ManagedAesGcm
     // Reduction polynomial for GF(2^128): x^128 + x^7 + x^2 + x + 1
     // Reflected representation R = 11100001 || 0^120 => high 64-bit word = 0xE100_0000_0000_0000.
     private const ulong GHashReduceHi = 0xE100_0000_0000_0000UL;
+
+    // Shared immutable zero IV for single-block zero-IV CBC transform initialization.
+    private static readonly byte[] ZeroIv = new byte[BlockSize];
+
+    /// <summary>
+    /// Gets a value indicating whether hardware carryless-multiply GHASH acceleration
+    /// (x64 PCLMULQDQ or arm64 PMULL) is supported on the current CPU and runtime.
+    /// </summary>
+    internal static bool IsHardwareGHashSupported =>
+#if NET8_0_OR_GREATER
+        X86Pclmulqdq.IsSupported || ArmAes.IsSupported;
+#else
+        false;
+#endif
 
     /// <summary>
     /// Encrypts <paramref name="plaintext"/> and computes an authentication tag per NIST SP 800-38D Section 7.1.
@@ -62,21 +85,17 @@ internal static class ManagedAesGcm
                 nameof(ciphertext));
         }
 
-        var keyArray = key.ToArray();
+        var keyArray = RentOrAllocateKey(key, out var keyIsPooled);
         Span<byte> hBlock = stackalloc byte[BlockSize];
         Span<byte> j0 = stackalloc byte[BlockSize];
         Span<byte> tagMask = stackalloc byte[BlockSize];
         Span<byte> counterBlock = stackalloc byte[BlockSize];
-        Span<byte> keystream = stackalloc byte[BlockSize];
         Span<byte> ghashBlock = stackalloc byte[BlockSize];
-#if NETSTANDARD
         var workBuffer = ArrayPool<byte>.Shared.Rent(BlockSize);
         var prevCiphertext = ArrayPool<byte>.Shared.Rent(BlockSize);
-#endif
 
         try
         {
-#if NETSTANDARD
             Array.Clear(prevCiphertext, 0, BlockSize);
             using var aes = CreateSingleBlockAes(keyArray);
             using var encryptor = aes.CreateEncryptor();
@@ -84,13 +103,6 @@ internal static class ManagedAesGcm
             // H = CIPH_K(0^128)
             hBlock.Clear();
             EncryptBlock(encryptor, hBlock, hBlock, workBuffer, prevCiphertext);
-#else
-            using var aes = CreateAes(keyArray);
-
-            // H = CIPH_K(0^128)
-            hBlock.Clear();
-            EncryptBlock(aes, hBlock, hBlock);
-#endif
 
             var hHi = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(0, 8));
             var hLo = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(8, 8));
@@ -99,22 +111,14 @@ internal static class ManagedAesGcm
             ComputeJ0(nonce, hHi, hLo, j0);
 
             // S0 = CIPH_K(J0)
-#if NETSTANDARD
             EncryptBlock(encryptor, j0, tagMask, workBuffer, prevCiphertext);
-#else
-            EncryptBlock(aes, j0, tagMask);
-#endif
 
             // C = GCTR_K(inc_32(J0), P)
             if (!plaintext.IsEmpty)
             {
                 j0.CopyTo(counterBlock);
                 IncrementCounter32(counterBlock);
-#if NETSTANDARD
-                ApplyGctr(encryptor, plaintext, ciphertext, counterBlock, keystream, workBuffer, prevCiphertext);
-#else
-                ApplyGctr(aes, plaintext, ciphertext, counterBlock, keystream);
-#endif
+                ApplyGctr(encryptor, plaintext, ciphertext, counterBlock, workBuffer, prevCiphertext);
             }
 
             // S = GHASH_H(A || 0^v || C || 0^u || [len(A)]_64 || [len(C)]_64)
@@ -129,18 +133,20 @@ internal static class ManagedAesGcm
         finally
         {
             SecureMemoryOperations.SecureClear(keyArray);
+            if (keyIsPooled)
+            {
+                ArrayPool<byte>.Shared.Return(keyArray);
+            }
+
             SecureMemoryOperations.SecureClear(hBlock);
             SecureMemoryOperations.SecureClear(j0);
             SecureMemoryOperations.SecureClear(tagMask);
             SecureMemoryOperations.SecureClear(counterBlock);
-            SecureMemoryOperations.SecureClear(keystream);
             SecureMemoryOperations.SecureClear(ghashBlock);
-#if NETSTANDARD
             SecureMemoryOperations.SecureClear(workBuffer.AsSpan(0, BlockSize));
             SecureMemoryOperations.SecureClear(prevCiphertext.AsSpan(0, BlockSize));
             ArrayPool<byte>.Shared.Return(workBuffer);
             ArrayPool<byte>.Shared.Return(prevCiphertext);
-#endif
         }
     }
 
@@ -179,22 +185,18 @@ internal static class ManagedAesGcm
             return false;
         }
 
-        var keyArray = key.ToArray();
+        var keyArray = RentOrAllocateKey(key, out var keyIsPooled);
         Span<byte> hBlock = stackalloc byte[BlockSize];
         Span<byte> j0 = stackalloc byte[BlockSize];
         Span<byte> tagMask = stackalloc byte[BlockSize];
         Span<byte> ghashBlock = stackalloc byte[BlockSize];
         Span<byte> expectedTag = stackalloc byte[MaxTagSize];
         Span<byte> counterBlock = stackalloc byte[BlockSize];
-        Span<byte> keystream = stackalloc byte[BlockSize];
-#if NETSTANDARD
         var workBuffer = ArrayPool<byte>.Shared.Rent(BlockSize);
         var prevCiphertext = ArrayPool<byte>.Shared.Rent(BlockSize);
-#endif
 
         try
         {
-#if NETSTANDARD
             Array.Clear(prevCiphertext, 0, BlockSize);
             using var aes = CreateSingleBlockAes(keyArray);
             using var encryptor = aes.CreateEncryptor();
@@ -202,13 +204,6 @@ internal static class ManagedAesGcm
             // H = CIPH_K(0^128)
             hBlock.Clear();
             EncryptBlock(encryptor, hBlock, hBlock, workBuffer, prevCiphertext);
-#else
-            using var aes = CreateAes(keyArray);
-
-            // H = CIPH_K(0^128)
-            hBlock.Clear();
-            EncryptBlock(aes, hBlock, hBlock);
-#endif
 
             var hHi = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(0, 8));
             var hLo = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(8, 8));
@@ -217,11 +212,7 @@ internal static class ManagedAesGcm
             ComputeJ0(nonce, hHi, hLo, j0);
 
             // S0 = CIPH_K(J0)
-#if NETSTANDARD
             EncryptBlock(encryptor, j0, tagMask, workBuffer, prevCiphertext);
-#else
-            EncryptBlock(aes, j0, tagMask);
-#endif
 
             // Authenticate BEFORE computing or writing any plaintext
             ComputeGHash(hHi, hLo, associatedData, ciphertext, ghashBlock);
@@ -242,11 +233,7 @@ internal static class ManagedAesGcm
             {
                 j0.CopyTo(counterBlock);
                 IncrementCounter32(counterBlock);
-#if NETSTANDARD
-                ApplyGctr(encryptor, ciphertext, plaintext, counterBlock, keystream, workBuffer, prevCiphertext);
-#else
-                ApplyGctr(aes, ciphertext, plaintext, counterBlock, keystream);
-#endif
+                ApplyGctr(encryptor, ciphertext, plaintext, counterBlock, workBuffer, prevCiphertext);
             }
 
             return true;
@@ -254,20 +241,65 @@ internal static class ManagedAesGcm
         finally
         {
             SecureMemoryOperations.SecureClear(keyArray);
+            if (keyIsPooled)
+            {
+                ArrayPool<byte>.Shared.Return(keyArray);
+            }
+
             SecureMemoryOperations.SecureClear(hBlock);
             SecureMemoryOperations.SecureClear(j0);
             SecureMemoryOperations.SecureClear(tagMask);
             SecureMemoryOperations.SecureClear(ghashBlock);
             SecureMemoryOperations.SecureClear(expectedTag);
             SecureMemoryOperations.SecureClear(counterBlock);
-            SecureMemoryOperations.SecureClear(keystream);
-#if NETSTANDARD
             SecureMemoryOperations.SecureClear(workBuffer.AsSpan(0, BlockSize));
             SecureMemoryOperations.SecureClear(prevCiphertext.AsSpan(0, BlockSize));
             ArrayPool<byte>.Shared.Return(workBuffer);
             ArrayPool<byte>.Shared.Return(prevCiphertext);
-#endif
         }
+    }
+
+    /// <summary>
+    /// Computes GHASH_H(A || 0^v || C || 0^u || [len(A)]_64 || [len(C)]_64) using the active implementation
+    /// (hardware CLMUL when supported on .NET 8+, otherwise constant-time bitwise scalar fallback).
+    /// Exposed internally for parity verification against <see cref="ComputeGHashScalar(ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte}, Span{byte})"/>.
+    /// </summary>
+    internal static void ComputeGHash(
+        ReadOnlySpan<byte> hBlock,
+        ReadOnlySpan<byte> associatedData,
+        ReadOnlySpan<byte> ciphertext,
+        Span<byte> output)
+    {
+        var hHi = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(0, 8));
+        var hLo = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(8, 8));
+        ComputeGHash(hHi, hLo, associatedData, ciphertext, output);
+    }
+
+    /// <summary>
+    /// Computes GHASH_H(A || 0^v || C || 0^u || [len(A)]_64 || [len(C)]_64) unconditionally using the
+    /// constant-time scalar bitwise GF(2^128) multiplier. Exposed internally for hardware-vs-scalar parity testing.
+    /// </summary>
+    internal static void ComputeGHashScalar(
+        ReadOnlySpan<byte> hBlock,
+        ReadOnlySpan<byte> associatedData,
+        ReadOnlySpan<byte> ciphertext,
+        Span<byte> output)
+    {
+        var hHi = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(0, 8));
+        var hLo = BinaryPrimitives.ReadUInt64BigEndian(hBlock.Slice(8, 8));
+
+        ulong yHi = 0;
+        ulong yLo = 0;
+
+        GHashUpdateScalar(ref yHi, ref yLo, hHi, hLo, associatedData);
+        GHashUpdateScalar(ref yHi, ref yLo, hHi, hLo, ciphertext);
+
+        yHi ^= (ulong)associatedData.Length * 8UL;
+        yLo ^= (ulong)ciphertext.Length * 8UL;
+        GHashMultiplyScalar(ref yHi, ref yLo, hHi, hLo);
+
+        BinaryPrimitives.WriteUInt64BigEndian(output.Slice(0, 8), yHi);
+        BinaryPrimitives.WriteUInt64BigEndian(output.Slice(8, 8), yLo);
     }
 
     private static void ComputeJ0(ReadOnlySpan<byte> nonce, ulong hHi, ulong hLo, Span<byte> j0)
@@ -322,6 +354,29 @@ internal static class ManagedAesGcm
         ulong hLo,
         ReadOnlySpan<byte> data)
     {
+#if NET8_0_OR_GREATER
+        if (X86Pclmulqdq.IsSupported)
+        {
+            GHashUpdatePclmul(ref yHi, ref yLo, hHi, hLo, data);
+            return;
+        }
+
+        if (ArmAes.IsSupported)
+        {
+            GHashUpdateArmPmull(ref yHi, ref yLo, hHi, hLo, data);
+            return;
+        }
+#endif
+        GHashUpdateScalar(ref yHi, ref yLo, hHi, hLo, data);
+    }
+
+    private static void GHashUpdateScalar(
+        ref ulong yHi,
+        ref ulong yLo,
+        ulong hHi,
+        ulong hLo,
+        ReadOnlySpan<byte> data)
+    {
         var offset = 0;
         var fullEnd = data.Length - (data.Length % BlockSize);
 
@@ -329,7 +384,7 @@ internal static class ManagedAesGcm
         {
             yHi ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset, 8));
             yLo ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset + 8, 8));
-            GHashMultiply(ref yHi, ref yLo, hHi, hLo);
+            GHashMultiplyScalar(ref yHi, ref yLo, hHi, hLo);
             offset += BlockSize;
         }
 
@@ -342,18 +397,167 @@ internal static class ManagedAesGcm
 
             yHi ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(0, 8));
             yLo ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(8, 8));
-            GHashMultiply(ref yHi, ref yLo, hHi, hLo);
+            GHashMultiplyScalar(ref yHi, ref yLo, hHi, hLo);
+
+            SecureMemoryOperations.SecureClear(padded);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void GHashMultiply(ref ulong xHi, ref ulong xLo, ulong hHi, ulong hLo)
+    {
+#if NET8_0_OR_GREATER
+        if (X86Pclmulqdq.IsSupported)
+        {
+            var hVec = Vector128.Create(hLo, hHi);
+            var hMid = Vector128.CreateScalar(hLo ^ hHi);
+            GHashMultiplyPclmul(ref xHi, ref xLo, hVec, hMid);
+            return;
+        }
+
+        if (ArmAes.IsSupported)
+        {
+            GHashMultiplyArmPmull(ref xHi, ref xLo, hHi, hLo);
+            return;
+        }
+#endif
+        GHashMultiplyScalar(ref xHi, ref xLo, hHi, hLo);
+    }
+
+#if NET8_0_OR_GREATER
+    private static void GHashUpdatePclmul(
+        ref ulong yHi,
+        ref ulong yLo,
+        ulong hHi,
+        ulong hLo,
+        ReadOnlySpan<byte> data)
+    {
+        var hVec = Vector128.Create(hLo, hHi);
+        var hMid = Vector128.CreateScalar(hLo ^ hHi);
+        var offset = 0;
+        var fullEnd = data.Length - (data.Length % BlockSize);
+
+        while (offset < fullEnd)
+        {
+            yHi ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset, 8));
+            yLo ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset + 8, 8));
+            GHashMultiplyPclmul(ref yHi, ref yLo, hVec, hMid);
+            offset += BlockSize;
+        }
+
+        var remaining = data.Length - offset;
+        if (remaining > 0)
+        {
+            Span<byte> padded = stackalloc byte[BlockSize];
+            padded.Clear();
+            data.Slice(offset, remaining).CopyTo(padded);
+
+            yHi ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(0, 8));
+            yLo ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(8, 8));
+            GHashMultiplyPclmul(ref yHi, ref yLo, hVec, hMid);
+
+            SecureMemoryOperations.SecureClear(padded);
+        }
+    }
+
+    private static void GHashUpdateArmPmull(
+        ref ulong yHi,
+        ref ulong yLo,
+        ulong hHi,
+        ulong hLo,
+        ReadOnlySpan<byte> data)
+    {
+        var offset = 0;
+        var fullEnd = data.Length - (data.Length % BlockSize);
+
+        while (offset < fullEnd)
+        {
+            yHi ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset, 8));
+            yLo ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset + 8, 8));
+            GHashMultiplyArmPmull(ref yHi, ref yLo, hHi, hLo);
+            offset += BlockSize;
+        }
+
+        var remaining = data.Length - offset;
+        if (remaining > 0)
+        {
+            Span<byte> padded = stackalloc byte[BlockSize];
+            padded.Clear();
+            data.Slice(offset, remaining).CopyTo(padded);
+
+            yHi ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(0, 8));
+            yLo ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(8, 8));
+            GHashMultiplyArmPmull(ref yHi, ref yLo, hHi, hLo);
 
             SecureMemoryOperations.SecureClear(padded);
         }
     }
 
     /// <summary>
+    /// Hardware carryless-multiply GF(2^128) multiplication using x64 PCLMULQDQ
+    /// with Karatsuba decomposition and constant-time reflected polynomial reduction.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void GHashMultiplyPclmul(
+        ref ulong xHi,
+        ref ulong xLo,
+        Vector128<ulong> hVec,
+        Vector128<ulong> hMid)
+    {
+        var xVec = Vector128.Create(xLo, xHi);
+        var t0 = X86Pclmulqdq.CarrylessMultiply(xVec, hVec, 0x00);
+        var t1 = X86Pclmulqdq.CarrylessMultiply(xVec, hVec, 0x11);
+        var t2 = X86Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(xLo ^ xHi), hMid, 0x00) ^ t0 ^ t1;
+
+        ReduceReflectedProduct(t0, t1, t2, out xHi, out xLo);
+    }
+
+    /// <summary>
+    /// Hardware carryless-multiply GF(2^128) multiplication using arm64 PMULL
+    /// with Karatsuba decomposition and constant-time reflected polynomial reduction.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void GHashMultiplyArmPmull(ref ulong xHi, ref ulong xLo, ulong hHi, ulong hLo)
+    {
+        var t0 = ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(xLo), Vector64.Create(hLo));
+        var t1 = ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(xHi), Vector64.Create(hHi));
+        var t2 = ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(xLo ^ xHi), Vector64.Create(hLo ^ hHi)) ^ t0 ^ t1;
+
+        ReduceReflectedProduct(t0, t1, t2, out xHi, out xLo);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReduceReflectedProduct(
+        Vector128<ulong> t0,
+        Vector128<ulong> t1,
+        Vector128<ulong> t2,
+        out ulong resHi,
+        out ulong resLo)
+    {
+        var p0 = t0.GetElement(0);
+        var p1 = t0.GetElement(1) ^ t2.GetElement(0);
+        var p2 = t1.GetElement(0) ^ t2.GetElement(1);
+        var p3 = t1.GetElement(1);
+
+        // Shift 256-bit carryless product left by 1 bit to compensate for bit-reflection degree 254 -> 255
+        var hi1 = (p3 << 1) | (p2 >> 63);
+        var hi0 = (p2 << 1) | (p1 >> 63);
+        var lo1 = (p1 << 1) | (p0 >> 63);
+        var lo0 = p0 << 1;
+
+        // Constant-time two-step reduction modulo reflected x^128 + x^7 + x^2 + x + 1
+        lo1 ^= (lo0 << 63) ^ (lo0 << 62) ^ (lo0 << 57);
+        resHi = hi1 ^ lo1 ^ (lo1 >> 1) ^ (lo1 >> 2) ^ (lo1 >> 7);
+        resLo = hi0 ^ lo0 ^ (lo0 >> 1) ^ (lo0 >> 2) ^ (lo0 >> 7) ^ (lo1 << 63) ^ (lo1 << 62) ^ (lo1 << 57);
+    }
+#endif
+
+    /// <summary>
     /// Constant-time GF(2^128) multiplication per NIST SP 800-38D Section 6.3 Algorithm 1.
     /// Zero secret-dependent branches and zero lookup tables.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void GHashMultiply(ref ulong xHi, ref ulong xLo, ulong hHi, ulong hLo)
+    internal static void GHashMultiplyScalar(ref ulong xHi, ref ulong xLo, ulong hHi, ulong hLo)
     {
         ulong zHi = 0;
         ulong zLo = 0;
@@ -402,34 +606,73 @@ internal static class ManagedAesGcm
         BinaryPrimitives.WriteUInt32BigEndian(counterBlock.Slice(12, 4), ctr);
     }
 
-#if NETSTANDARD
+    private static byte[] RentOrAllocateKey(ReadOnlySpan<byte> key, out bool isPooled)
+    {
+        var rented = ArrayPool<byte>.Shared.Rent(key.Length);
+        if (rented.Length == key.Length)
+        {
+            key.CopyTo(rented);
+            isPooled = true;
+            return rented;
+        }
+
+        ArrayPool<byte>.Shared.Return(rented);
+        isPooled = false;
+        return key.ToArray();
+    }
+
     private static void ApplyGctr(
         ICryptoTransform encryptor,
         ReadOnlySpan<byte> source,
         Span<byte> destination,
         Span<byte> counterBlock,
-        Span<byte> keystream,
         byte[] workBuffer,
         byte[] prevCiphertext)
     {
         var offset = 0;
-        while (offset < source.Length)
+        var fullEnd = source.Length - (source.Length % BlockSize);
+
+        while (offset < fullEnd)
         {
-            EncryptBlock(encryptor, counterBlock, keystream, workBuffer, prevCiphertext);
-
-            var blockLen = Math.Min(BlockSize, source.Length - offset);
-            for (var i = 0; i < blockLen; i++)
-            {
-                destination[offset + i] = (byte)(source[offset + i] ^ keystream[i]);
-            }
-
-            offset += blockLen;
+            XorBlock16(counterBlock, prevCiphertext, workBuffer);
+            encryptor.TransformBlock(workBuffer, 0, BlockSize, prevCiphertext, 0);
+            XorBlock16(source.Slice(offset, BlockSize), prevCiphertext, destination.Slice(offset, BlockSize));
+            offset += BlockSize;
             IncrementCounter32(counterBlock);
+        }
+
+        var remaining = source.Length - offset;
+        if (remaining > 0)
+        {
+            XorBlock16(counterBlock, prevCiphertext, workBuffer);
+            encryptor.TransformBlock(workBuffer, 0, BlockSize, prevCiphertext, 0);
+            for (var i = 0; i < remaining; i++)
+            {
+                destination[offset + i] = (byte)(source[offset + i] ^ prevCiphertext[i]);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void XorBlock16(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, Span<byte> destination)
+    {
+#if NET8_0_OR_GREATER
+        if (Vector128.IsHardwareAccelerated)
+        {
+            var a = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(left));
+            var b = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(right));
+            (a ^ b).StoreUnsafe(ref MemoryMarshal.GetReference(destination));
+            return;
+        }
+#endif
+        for (var i = 0; i < BlockSize; i++)
+        {
+            destination[i] = (byte)(left[i] ^ right[i]);
         }
     }
 
     /// <summary>
-    /// Creates an AES instance configured for single-block CBC with a zero IV (never uses ECB mode).
+    /// Creates an AES instance configured for single-block CBC with a zero IV (never uses electronic codebook mode).
     /// </summary>
     private static Aes CreateSingleBlockAes(byte[] key)
     {
@@ -437,13 +680,13 @@ internal static class ManagedAesGcm
         aes.Key = key;
         aes.Mode = CipherMode.CBC;
         aes.Padding = PaddingMode.None;
-        aes.IV = new byte[BlockSize];
+        aes.IV = ZeroIv;
         return aes;
     }
 
     /// <summary>
     /// Encrypts a single 16-byte block using stateful CBC with zero IV by XORing out the prior ciphertext block.
-    /// Avoids ECB mode across all target frameworks.
+    /// Avoids electronic codebook mode across all target frameworks.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void EncryptBlock(
@@ -453,56 +696,10 @@ internal static class ManagedAesGcm
         byte[] workBuffer,
         byte[] prevCiphertext)
     {
-        for (var i = 0; i < BlockSize; i++)
-        {
-            workBuffer[i] = (byte)(input[i] ^ prevCiphertext[i]);
-        }
-
+        XorBlock16(input, prevCiphertext, workBuffer);
         encryptor.TransformBlock(workBuffer, 0, BlockSize, prevCiphertext, 0);
         prevCiphertext.AsSpan(0, BlockSize).CopyTo(output);
     }
-#else
-    private static void ApplyGctr(
-        Aes aes,
-        ReadOnlySpan<byte> source,
-        Span<byte> destination,
-        Span<byte> counterBlock,
-        Span<byte> keystream)
-    {
-        var offset = 0;
-        while (offset < source.Length)
-        {
-            EncryptBlock(aes, counterBlock, keystream);
-
-            var blockLen = Math.Min(BlockSize, source.Length - offset);
-            for (var i = 0; i < blockLen; i++)
-            {
-                destination[offset + i] = (byte)(source[offset + i] ^ keystream[i]);
-            }
-
-            offset += blockLen;
-            IncrementCounter32(counterBlock);
-        }
-    }
-
-    private static Aes CreateAes(byte[] key)
-    {
-        var aes = Aes.Create();
-        aes.Key = key;
-        return aes;
-    }
-
-    /// <summary>
-    /// Encrypts a single 16-byte block using single-block zero-IV CBC with no padding (never uses ECB mode).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void EncryptBlock(Aes aes, ReadOnlySpan<byte> input, Span<byte> output)
-    {
-        Span<byte> zeroIv = stackalloc byte[BlockSize];
-        zeroIv.Clear();
-        aes.EncryptCbc(input, zeroIv, output, PaddingMode.None);
-    }
-#endif
 
     private static void ValidateKeyAndNonce(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce)
     {

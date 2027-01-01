@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Primitives.Sha;
@@ -682,7 +684,7 @@ internal static class ManagedSLHDsa
         }
         else
         {
-            Sha256Chain(in ctx.PkSeedSha256, adrs, input[..n], start, steps, output[..n]);
+            Sha256Chain(in ctx, adrs, input[..n], start, steps, output[..n]);
         }
     }
 
@@ -703,8 +705,7 @@ internal static class ManagedSLHDsa
 
         Span<byte> skElem = stackalloc byte[MaxN];
         var skSlice = skElem[..n];
-        Span<byte> tmp = stackalloc byte[MaxWotsLen * MaxN];
-        var tmpSlice = tmp[..(len * n)];
+        var tmpSlice = ctx.WotsScratch;
 
         try
         {
@@ -725,7 +726,6 @@ internal static class ManagedSLHDsa
         finally
         {
             SecureMemoryOperations.SecureClear(skSlice);
-            SecureMemoryOperations.SecureClear(tmpSlice);
             SecureMemoryOperations.SecureClear(skAdrs);
         }
     }
@@ -784,8 +784,7 @@ internal static class ManagedSLHDsa
         Span<int> lengths = stackalloc int[MaxWotsLen];
         ComputeWotsChainLengths(msg, p.WotsLen1, lengths[..len]);
 
-        Span<byte> tmp = stackalloc byte[MaxWotsLen * MaxN];
-        var tmpSlice = tmp[..(len * n)];
+        var tmpSlice = ctx.WotsScratch;
 
         try
         {
@@ -803,7 +802,6 @@ internal static class ManagedSLHDsa
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(tmpSlice);
             lengths.Clear();
         }
     }
@@ -1163,8 +1161,7 @@ internal static class ManagedSLHDsa
         Span<uint> indices = stackalloc uint[MaxForsK];
         Base2B(md, a, indices[..k]);
 
-        Span<byte> roots = stackalloc byte[MaxForsK * MaxN];
-        var rootsSlice = roots[..(k * n)];
+        var rootsSlice = ctx.WotsScratch[..(k * n)];
         Span<byte> pair = stackalloc byte[2 * MaxN];
         var pairSlice = pair[..(2 * n)];
         Span<byte> node = stackalloc byte[MaxN];
@@ -1219,7 +1216,6 @@ internal static class ManagedSLHDsa
         finally
         {
             indices.Clear();
-            SecureMemoryOperations.SecureClear(rootsSlice);
             SecureMemoryOperations.SecureClear(pairSlice);
             SecureMemoryOperations.SecureClear(nodeSlice);
         }
@@ -1343,35 +1339,68 @@ internal static class ManagedSLHDsa
         internal ReadOnlySpan<byte> PkSeed;
         internal Sha256State PkSeedSha256;
         internal Sha512State PkSeedSha512;
+        internal byte[]? ScratchPool;
+        internal int WotsScratchLen;
+        internal int PrefixBlockLen;
+        internal uint[]? Sha256W;
+        internal ulong[]? Sha512W;
+#if NET8_0_OR_GREATER
+        internal IncrementalHash? ReusableHash;
+#endif
+
+        internal readonly Span<byte> WotsScratch => ScratchPool.AsSpan(0, WotsScratchLen);
+
+        internal readonly ReadOnlySpan<byte> PrefixBlock => ScratchPool.AsSpan(WotsScratchLen, PrefixBlockLen);
 
         internal static HashContext Create(Parameters p, ReadOnlySpan<byte> pkSeed)
         {
+            var wotsLen = p.WotsLen * p.N;
+            var prefixLen = p.IsShake ? 0 : (p.UseSha512 ? 128 : 64);
+            var totalScratch = wotsLen + prefixLen;
+            var scratch = ArrayPool<byte>.Shared.Rent(totalScratch);
+
             var ctx = new HashContext
             {
                 Params = p,
-                PkSeed = pkSeed
+                PkSeed = pkSeed,
+                ScratchPool = scratch,
+                WotsScratchLen = wotsLen,
+                PrefixBlockLen = prefixLen
             };
 
             if (!p.IsShake)
             {
+                ctx.Sha256W = ArrayPool<uint>.Shared.Rent(64);
+
                 // Precompute 64-byte SHA-256 midstate for PK.seed || toByte(0, 64 - n)
                 Span<byte> block64 = stackalloc byte[64];
                 block64.Clear();
                 pkSeed.CopyTo(block64);
                 ctx.PkSeedSha256 = Sha256State.Initial;
-                Sha256CompressBlock(ref ctx.PkSeedSha256, block64);
-                SecureMemoryOperations.SecureClear(block64);
+                Sha256CompressBlock(ref ctx.PkSeedSha256, block64, ctx.Sha256W.AsSpan(0, 64));
 
                 if (p.UseSha512)
                 {
+                    ctx.Sha512W = ArrayPool<ulong>.Shared.Rent(80);
+
                     // Precompute 128-byte SHA-512 midstate for PK.seed || toByte(0, 128 - n)
-                    Span<byte> block128 = stackalloc byte[128];
-                    block128.Clear();
-                    pkSeed.CopyTo(block128);
+                    var prefixSpan = scratch.AsSpan(wotsLen, 128);
+                    prefixSpan.Clear();
+                    pkSeed.CopyTo(prefixSpan);
                     ctx.PkSeedSha512 = Sha512State.Initial;
-                    Sha512CompressBlock(ref ctx.PkSeedSha512, block128);
-                    SecureMemoryOperations.SecureClear(block128);
+                    Sha512CompressBlock(ref ctx.PkSeedSha512, prefixSpan, ctx.Sha512W.AsSpan(0, 80));
                 }
+                else
+                {
+                    block64.CopyTo(scratch.AsSpan(wotsLen, 64));
+                }
+
+                SecureMemoryOperations.SecureClear(block64);
+
+#if NET8_0_OR_GREATER
+                ctx.ReusableHash = IncrementalHash.CreateHash(
+                    p.UseSha512 ? HashAlgorithmName.SHA512 : HashAlgorithmName.SHA256);
+#endif
             }
 
             return ctx;
@@ -1381,6 +1410,32 @@ internal static class ManagedSLHDsa
         {
             PkSeedSha256 = default;
             PkSeedSha512 = default;
+
+#if NET8_0_OR_GREATER
+            ReusableHash?.Dispose();
+            ReusableHash = null;
+#endif
+
+            if (ScratchPool != null)
+            {
+                SecureMemoryOperations.SecureClear(ScratchPool.AsSpan(0, WotsScratchLen + PrefixBlockLen));
+                ArrayPool<byte>.Shared.Return(ScratchPool);
+                ScratchPool = null;
+            }
+
+            if (Sha256W != null)
+            {
+                SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(Sha256W.AsSpan(0, 64)));
+                ArrayPool<uint>.Shared.Return(Sha256W);
+                Sha256W = null;
+            }
+
+            if (Sha512W != null)
+            {
+                SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(Sha512W.AsSpan(0, 80)));
+                ArrayPool<ulong>.Shared.Return(Sha512W);
+                Sha512W = null;
+            }
         }
     }
 
@@ -1398,7 +1453,7 @@ internal static class ManagedSLHDsa
         }
 
         // FIPS 205 §11.2: PRF ALWAYS uses SHA-256 for all SHA2 parameter sets
-        Sha256MidstateShort(in ctx.PkSeedSha256, adrs, skSeed, output[..p.N]);
+        Sha256MidstateShort(in ctx, adrs, skSeed, output[..p.N]);
     }
 
     private static void ComputeF(
@@ -1415,7 +1470,7 @@ internal static class ManagedSLHDsa
         }
 
         // FIPS 205 §11.2: F ALWAYS uses SHA-256 for all SHA2 parameter sets
-        Sha256MidstateShort(in ctx.PkSeedSha256, adrs, input, output[..p.N]);
+        Sha256MidstateShort(in ctx, adrs, input, output[..p.N]);
     }
 
     private static void ComputeH(
@@ -1433,11 +1488,11 @@ internal static class ManagedSLHDsa
 
         if (p.UseSha512)
         {
-            Sha512MidstateShort(in ctx.PkSeedSha512, adrs, input, output[..p.N]);
+            Sha512MidstateShort(in ctx, adrs, input, output[..p.N]);
         }
         else
         {
-            Sha256MidstateShort(in ctx.PkSeedSha256, adrs, input, output[..p.N]);
+            Sha256MidstateShort(in ctx, adrs, input, output[..p.N]);
         }
     }
 
@@ -1456,11 +1511,11 @@ internal static class ManagedSLHDsa
 
         if (p.UseSha512)
         {
-            Sha512MidstateLong(in ctx.PkSeedSha512, adrs, input, output[..p.N]);
+            Sha512MidstateLong(in ctx, adrs, input, output[..p.N]);
         }
         else
         {
-            Sha256MidstateLong(in ctx.PkSeedSha256, adrs, input, output[..p.N]);
+            Sha256MidstateLong(in ctx, adrs, input, output[..p.N]);
         }
     }
 
@@ -1496,6 +1551,52 @@ internal static class ManagedSLHDsa
 
             return;
         }
+
+#if NET8_0_OR_GREATER
+        if (ctx.ReusableHash != null)
+        {
+            var blockSize = p.UseSha512 ? 128 : 64;
+            var hashSize = p.UseSha512 ? 64 : 32;
+            Span<byte> keyPad = stackalloc byte[blockSize];
+            Span<byte> innerHash = stackalloc byte[hashSize];
+            Span<byte> outerHash = stackalloc byte[hashSize];
+            try
+            {
+                keyPad.Clear();
+                skPrf.CopyTo(keyPad);
+                for (var i = 0; i < blockSize; i++)
+                {
+                    keyPad[i] ^= 0x36;
+                }
+
+                var hasher = ctx.ReusableHash;
+                hasher.AppendData(keyPad);
+                hasher.AppendData(optRand);
+                hasher.AppendData(domainPrefix);
+                hasher.AppendData(context);
+                hasher.AppendData(message);
+                hasher.TryGetHashAndReset(innerHash, out _);
+
+                for (var i = 0; i < blockSize; i++)
+                {
+                    keyPad[i] ^= 0x36 ^ 0x5C;
+                }
+
+                hasher.AppendData(keyPad);
+                hasher.AppendData(innerHash);
+                hasher.TryGetHashAndReset(outerHash, out _);
+
+                outerHash[..n].CopyTo(output[..n]);
+                return;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(keyPad);
+                SecureMemoryOperations.SecureClear(innerHash);
+                SecureMemoryOperations.SecureClear(outerHash);
+            }
+        }
+#endif
 
         if (p.UseSha512)
         {
@@ -1645,6 +1746,39 @@ internal static class ManagedSLHDsa
             return;
         }
 
+#if NET8_0_OR_GREATER
+        if (ctx.ReusableHash != null)
+        {
+            var hashSize = p.UseSha512 ? 64 : 32;
+            Span<byte> innerDigest = stackalloc byte[hashSize];
+            Span<byte> mgfSeed = stackalloc byte[(2 * MaxN) + 64];
+            var seedLen = (2 * n) + hashSize;
+            var seedSlice = mgfSeed[..seedLen];
+            try
+            {
+                var hasher = ctx.ReusableHash;
+                hasher.AppendData(r);
+                hasher.AppendData(ctx.PkSeed);
+                hasher.AppendData(pkRoot);
+                hasher.AppendData(domainPrefix);
+                hasher.AppendData(context);
+                hasher.AppendData(message);
+                hasher.TryGetHashAndReset(innerDigest, out _);
+
+                r.CopyTo(seedSlice[..n]);
+                ctx.PkSeed.CopyTo(seedSlice.Slice(n, n));
+                innerDigest.CopyTo(seedSlice.Slice(2 * n, hashSize));
+                Mgf1Incremental(hasher, hashSize, seedSlice, output[..p.M]);
+                return;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(innerDigest);
+                SecureMemoryOperations.SecureClear(seedSlice);
+            }
+        }
+#endif
+
         if (p.UseSha512)
         {
             // MGF1-SHA-512(R || PK.seed || SHA-512(R || PK.seed || PK.root || M'), m)
@@ -1789,7 +1923,7 @@ internal static class ManagedSLHDsa
     }
 
     private static void Sha256Chain(
-        in Sha256State midstate,
+        in HashContext ctx,
         ReadOnlySpan<byte> adrs,
         ReadOnlySpan<byte> input,
         int start,
@@ -1798,7 +1932,7 @@ internal static class ManagedSLHDsa
     {
         var n = input.Length;
         Span<byte> block = stackalloc byte[64];
-        Span<uint> w = stackalloc uint[64];
+        var w = ctx.Sha256W.AsSpan(0, 64);
         try
         {
             block.Clear();
@@ -1812,7 +1946,7 @@ internal static class ManagedSLHDsa
             for (var j = start; j < end; j++)
             {
                 BinaryPrimitives.WriteUInt32BigEndian(block.Slice(18, 4), (uint)j);
-                var state = midstate;
+                var state = ctx.PkSeedSha256;
                 Sha256CompressBlock(ref state, block, w);
                 WriteSha256Prefix(in state, block.Slice(CompressedAdrsSize, n));
             }
@@ -1822,7 +1956,6 @@ internal static class ManagedSLHDsa
         finally
         {
             SecureMemoryOperations.SecureClear(block);
-            w.Clear();
         }
     }
 
@@ -1894,13 +2027,12 @@ internal static class ManagedSLHDsa
 
     // Single-block fast path for SHA-256(PK.seed || 0^{64-n} || ADRS^c || input) where 22 + input.Length <= 55.
     private static void Sha256MidstateShort(
-        in Sha256State midstate,
+        in HashContext ctx,
         ReadOnlySpan<byte> adrs,
         ReadOnlySpan<byte> input,
         Span<byte> output)
     {
         Span<byte> block = stackalloc byte[64];
-        Span<uint> w = stackalloc uint[64];
         try
         {
             block.Clear();
@@ -1910,27 +2042,47 @@ internal static class ManagedSLHDsa
             block[len] = 0x80;
             BinaryPrimitives.WriteUInt64BigEndian(block.Slice(56, 8), (ulong)(64 + len) << 3);
 
-            var state = midstate;
-            Sha256CompressBlock(ref state, block, w);
+            var state = ctx.PkSeedSha256;
+            Sha256CompressBlock(ref state, block, ctx.Sha256W.AsSpan(0, 64));
             WriteSha256Prefix(in state, output);
             state = default;
         }
         finally
         {
             SecureMemoryOperations.SecureClear(block);
-            w.Clear();
         }
     }
 
     private static void Sha256MidstateLong(
-        in Sha256State midstate,
+        in HashContext ctx,
         ReadOnlySpan<byte> adrs,
         ReadOnlySpan<byte> input,
         Span<byte> output)
     {
         Span<byte> compressedAdrs = stackalloc byte[CompressedAdrsSize];
         Span<byte> digest = stackalloc byte[32];
-        var stream = Sha256Stream.FromMidstate(in midstate, 64UL);
+#if NET8_0_OR_GREATER
+        if (ctx.ReusableHash != null)
+        {
+            try
+            {
+                CompressAdrs(adrs, compressedAdrs);
+                var hasher = ctx.ReusableHash;
+                hasher.AppendData(ctx.PrefixBlock);
+                hasher.AppendData(compressedAdrs);
+                hasher.AppendData(input);
+                hasher.TryGetHashAndReset(digest, out _);
+                digest[..output.Length].CopyTo(output);
+                return;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(compressedAdrs);
+                SecureMemoryOperations.SecureClear(digest);
+            }
+        }
+#endif
+        var stream = Sha256Stream.FromMidstate(in ctx.PkSeedSha256, 64UL);
         try
         {
             CompressAdrs(adrs, compressedAdrs);
@@ -1949,40 +2101,66 @@ internal static class ManagedSLHDsa
 
     // Single-block fast path for SHA-512(PK.seed || 0^{128-n} || ADRS^c || input) where 22 + input.Length <= 111.
     private static void Sha512MidstateShort(
-        in Sha512State midstate,
+        in HashContext ctx,
         ReadOnlySpan<byte> adrs,
         ReadOnlySpan<byte> input,
         Span<byte> output)
     {
         Span<byte> block = stackalloc byte[128];
-        block.Clear();
-        CompressAdrs(adrs, block[..CompressedAdrsSize]);
-        input.CopyTo(block.Slice(CompressedAdrsSize, input.Length));
-        var len = CompressedAdrsSize + input.Length;
-        block[len] = 0x80;
-        BinaryPrimitives.WriteUInt64BigEndian(block.Slice(120, 8), (ulong)(128 + len) << 3);
-
-        var state = midstate;
-        Sha512CompressBlock(ref state, block);
-
         Span<byte> digest = stackalloc byte[64];
-        WriteSha512Digest(in state, digest);
-        digest[..output.Length].CopyTo(output);
+        try
+        {
+            block.Clear();
+            CompressAdrs(adrs, block[..CompressedAdrsSize]);
+            input.CopyTo(block.Slice(CompressedAdrsSize, input.Length));
+            var len = CompressedAdrsSize + input.Length;
+            block[len] = 0x80;
+            BinaryPrimitives.WriteUInt64BigEndian(block.Slice(120, 8), (ulong)(128 + len) << 3);
 
-        SecureMemoryOperations.SecureClear(block);
-        SecureMemoryOperations.SecureClear(digest);
-        state = default;
+            var state = ctx.PkSeedSha512;
+            Sha512CompressBlock(ref state, block, ctx.Sha512W.AsSpan(0, 80));
+
+            WriteSha512Digest(in state, digest);
+            digest[..output.Length].CopyTo(output);
+            state = default;
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(block);
+            SecureMemoryOperations.SecureClear(digest);
+        }
     }
 
     private static void Sha512MidstateLong(
-        in Sha512State midstate,
+        in HashContext ctx,
         ReadOnlySpan<byte> adrs,
         ReadOnlySpan<byte> input,
         Span<byte> output)
     {
         Span<byte> compressedAdrs = stackalloc byte[CompressedAdrsSize];
         Span<byte> digest = stackalloc byte[64];
-        var stream = Sha512Stream.FromMidstate(in midstate, 128UL);
+#if NET8_0_OR_GREATER
+        if (ctx.ReusableHash != null)
+        {
+            try
+            {
+                CompressAdrs(adrs, compressedAdrs);
+                var hasher = ctx.ReusableHash;
+                hasher.AppendData(ctx.PrefixBlock);
+                hasher.AppendData(compressedAdrs);
+                hasher.AppendData(input);
+                hasher.TryGetHashAndReset(digest, out _);
+                digest[..output.Length].CopyTo(output);
+                return;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(compressedAdrs);
+                SecureMemoryOperations.SecureClear(digest);
+            }
+        }
+#endif
+        var stream = Sha512Stream.FromMidstate(in ctx.PkSeedSha512, 128UL);
         try
         {
             CompressAdrs(adrs, compressedAdrs);
@@ -1998,6 +2176,34 @@ internal static class ManagedSLHDsa
             SecureMemoryOperations.SecureClear(digest);
         }
     }
+
+#if NET8_0_OR_GREATER
+    private static void Mgf1Incremental(IncrementalHash hasher, int hashSize, ReadOnlySpan<byte> seed, Span<byte> output)
+    {
+        Span<byte> counterBytes = stackalloc byte[4];
+        Span<byte> digest = stackalloc byte[hashSize];
+        var offset = 0;
+        var counter = 0U;
+        try
+        {
+            while (offset < output.Length)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(counterBytes, counter++);
+                hasher.AppendData(seed);
+                hasher.AppendData(counterBytes);
+                hasher.TryGetHashAndReset(digest, out _);
+
+                var toCopy = Math.Min(hashSize, output.Length - offset);
+                digest[..toCopy].CopyTo(output.Slice(offset, toCopy));
+                offset += toCopy;
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(digest);
+        }
+    }
+#endif
 
     private static void Mgf1Sha256(ReadOnlySpan<byte> seed, Span<byte> output)
     {
@@ -2195,6 +2401,51 @@ internal static class ManagedSLHDsa
 
     private static void Sha256CompressBlock(ref Sha256State state, ReadOnlySpan<byte> block, Span<uint> w)
     {
+#if NET8_0_OR_GREATER
+        ref var wRef = ref MemoryMarshal.GetReference(w);
+        for (var i = 0; i < 16; i++)
+        {
+            Unsafe.Add(ref wRef, i) = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(i << 2, 4));
+        }
+
+        for (var i = 16; i < 64; i++)
+        {
+            var w15 = Unsafe.Add(ref wRef, i - 15);
+            var w2 = Unsafe.Add(ref wRef, i - 2);
+            var s0 = RotR32(w15, 7) ^ RotR32(w15, 18) ^ (w15 >> 3);
+            var s1 = RotR32(w2, 17) ^ RotR32(w2, 19) ^ (w2 >> 10);
+            Unsafe.Add(ref wRef, i) = Unsafe.Add(ref wRef, i - 16) + s0 + Unsafe.Add(ref wRef, i - 7) + s1;
+        }
+
+        var a = state.H0;
+        var b = state.H1;
+        var c = state.H2;
+        var d = state.H3;
+        var e = state.H4;
+        var f = state.H5;
+        var g = state.H6;
+        var h = state.H7;
+
+        ref var kRef = ref MemoryMarshal.GetReference(Sha256K.AsSpan());
+        for (var i = 0; i < 64; i++)
+        {
+            var s1 = RotR32(e, 6) ^ RotR32(e, 11) ^ RotR32(e, 25);
+            var ch = (e & f) ^ (~e & g);
+            var temp1 = h + s1 + ch + Unsafe.Add(ref kRef, i) + Unsafe.Add(ref wRef, i);
+            var s0 = RotR32(a, 2) ^ RotR32(a, 13) ^ RotR32(a, 22);
+            var maj = (a & b) ^ (a & c) ^ (b & c);
+            var temp2 = s0 + maj;
+
+            h = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+        }
+#else
         for (var i = 0; i < 16; i++)
         {
             w[i] = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(i << 2, 4));
@@ -2202,8 +2453,10 @@ internal static class ManagedSLHDsa
 
         for (var i = 16; i < 64; i++)
         {
-            var s0 = RotR32(w[i - 15], 7) ^ RotR32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            var s1 = RotR32(w[i - 2], 17) ^ RotR32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            var w15 = w[i - 15];
+            var w2 = w[i - 2];
+            var s0 = RotR32(w15, 7) ^ RotR32(w15, 18) ^ (w15 >> 3);
+            var s1 = RotR32(w2, 17) ^ RotR32(w2, 19) ^ (w2 >> 10);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
         }
 
@@ -2235,6 +2488,7 @@ internal static class ManagedSLHDsa
             b = a;
             a = temp1 + temp2;
         }
+#endif
 
         state.H0 += a;
         state.H1 += b;
@@ -2391,6 +2645,63 @@ internal static class ManagedSLHDsa
     private static void Sha512CompressBlock(ref Sha512State state, ReadOnlySpan<byte> block)
     {
         Span<ulong> w = stackalloc ulong[80];
+        try
+        {
+            Sha512CompressBlock(ref state, block, w);
+        }
+        finally
+        {
+            w.Clear();
+        }
+    }
+
+    private static void Sha512CompressBlock(ref Sha512State state, ReadOnlySpan<byte> block, Span<ulong> w)
+    {
+#if NET8_0_OR_GREATER
+        ref var wRef = ref MemoryMarshal.GetReference(w);
+        for (var i = 0; i < 16; i++)
+        {
+            Unsafe.Add(ref wRef, i) = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(i << 3, 8));
+        }
+
+        for (var i = 16; i < 80; i++)
+        {
+            var w15 = Unsafe.Add(ref wRef, i - 15);
+            var w2 = Unsafe.Add(ref wRef, i - 2);
+            var s0 = RotR64(w15, 1) ^ RotR64(w15, 8) ^ (w15 >> 7);
+            var s1 = RotR64(w2, 19) ^ RotR64(w2, 61) ^ (w2 >> 6);
+            Unsafe.Add(ref wRef, i) = Unsafe.Add(ref wRef, i - 16) + s0 + Unsafe.Add(ref wRef, i - 7) + s1;
+        }
+
+        var a = state.H0;
+        var b = state.H1;
+        var c = state.H2;
+        var d = state.H3;
+        var e = state.H4;
+        var f = state.H5;
+        var g = state.H6;
+        var h = state.H7;
+
+        ref var kRef = ref MemoryMarshal.GetReference(Sha512K.AsSpan());
+        for (var i = 0; i < 80; i++)
+        {
+            var s1 = RotR64(e, 14) ^ RotR64(e, 18) ^ RotR64(e, 41);
+            var ch = (e & f) ^ (~e & g);
+            var temp1 = h + s1 + ch + Unsafe.Add(ref kRef, i) + Unsafe.Add(ref wRef, i);
+            var s0 = RotR64(a, 28) ^ RotR64(a, 34) ^ RotR64(a, 39);
+            var maj = (a & b) ^ (a & c) ^ (b & c);
+            var temp2 = s0 + maj;
+
+            h = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+        }
+#else
         for (var i = 0; i < 16; i++)
         {
             w[i] = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(i << 3, 8));
@@ -2398,8 +2709,10 @@ internal static class ManagedSLHDsa
 
         for (var i = 16; i < 80; i++)
         {
-            var s0 = RotR64(w[i - 15], 1) ^ RotR64(w[i - 15], 8) ^ (w[i - 15] >> 7);
-            var s1 = RotR64(w[i - 2], 19) ^ RotR64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+            var w15 = w[i - 15];
+            var w2 = w[i - 2];
+            var s0 = RotR64(w15, 1) ^ RotR64(w15, 8) ^ (w15 >> 7);
+            var s1 = RotR64(w2, 19) ^ RotR64(w2, 61) ^ (w2 >> 6);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
         }
 
@@ -2431,6 +2744,7 @@ internal static class ManagedSLHDsa
             b = a;
             a = temp1 + temp2;
         }
+#endif
 
         state.H0 += a;
         state.H1 += b;
@@ -2440,8 +2754,6 @@ internal static class ManagedSLHDsa
         state.H5 += f;
         state.H6 += g;
         state.H7 += h;
-
-        w.Clear();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2458,8 +2770,18 @@ internal static class ManagedSLHDsa
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint RotR32(uint value, int bits) => (value >> bits) | (value << (32 - bits));
+    private static uint RotR32(uint value, int bits) =>
+#if NET8_0_OR_GREATER
+        System.Numerics.BitOperations.RotateRight(value, bits);
+#else
+        (value >> bits) | (value << (32 - bits));
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong RotR64(ulong value, int bits) => (value >> bits) | (value << (64 - bits));
+    private static ulong RotR64(ulong value, int bits) =>
+#if NET8_0_OR_GREATER
+        System.Numerics.BitOperations.RotateRight(value, bits);
+#else
+        (value >> bits) | (value << (64 - bits));
+#endif
 }
