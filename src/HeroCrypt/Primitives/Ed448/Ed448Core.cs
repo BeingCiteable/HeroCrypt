@@ -1631,6 +1631,7 @@ internal sealed class Ed448Impl
             return new U128(lo, hi);
         }
 
+        /// <summary>Adds two 128-bit unsigned integers.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static U128 operator +(U128 a, U128 b)
         {
@@ -1639,6 +1640,7 @@ internal sealed class Ed448Impl
             return new U128(lo, a.Hi + b.Hi + carry);
         }
 
+        /// <summary>Subtracts one 128-bit unsigned integer from another.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static U128 operator -(U128 a, U128 b)
         {

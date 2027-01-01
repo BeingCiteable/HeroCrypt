@@ -1633,6 +1633,7 @@ internal sealed partial class Ed25519Impl
             return new U128(lo, hi);
         }
 
+        /// <summary>Adds two 128-bit unsigned integers.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static U128 operator +(U128 a, U128 b)
         {
