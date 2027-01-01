@@ -31,7 +31,7 @@ Span<byte> nonce = stackalloc byte[12];
 Crypto.FillRandom(key);
 Crypto.FillRandom(nonce);
 
-ReadOnlySpan<byte> plaintext = "Hello, HeroCrypt 1.5!"u8;
+ReadOnlySpan<byte> plaintext = "Hello, HeroCrypt 1.6!"u8;
 Span<byte> ciphertext = stackalloc byte[plaintext.Length];
 Span<byte> tag = stackalloc byte[16];
 Span<byte> decrypted = stackalloc byte[plaintext.Length];
@@ -227,7 +227,7 @@ HeroCrypt ships **6 target frameworks** in a single package with **zero third-pa
 
 > **Target notes:** `HdWallet`, `SecretSharing`, and `ThresholdSignatures` target `netstandard2.1` and `.NET 8–11`. `HybridEncryptionBuilder` (RSA + AEAD envelope) targets `.NET 8–11`. All core primitives, AEAD (including `AES-GCM`), hashing, signatures, JWK, `StreamingAead`, HPKE, ECIES, X-Wing, `HybridPqc`, ML-KEM, ML-DSA, SLH-DSA, and OpenPGP work across all 6 TFMs. See [Production Readiness](PRODUCTION_READINESS.md).
 
-## Feature Overview (`HeroCrypt 1.5.0`)
+## Feature Overview (`HeroCrypt 1.6.0`)
 
 All **36/36 `Operations/*` algorithms** are implemented with zero `[NotImplemented]` gaps across `Crypto.*`, `HeroCryptBuilder`, and `HeroCrypt.Operations.*`:
 
@@ -305,7 +305,7 @@ Configure runtime algorithm enforcement via `SecurityPolicy` and `SecurityLevel`
 |-------|-------|
 | **Getting Started** | [Getting Started](docs/getting-started.md) · [Algorithm Selection](docs/algorithm-selection.md) · [API Patterns](docs/api-patterns.md) · [Common Patterns](docs/common-patterns.md) · [Examples](examples/) |
 | **Production & Security** | [Production Readiness](PRODUCTION_READINESS.md) · [Security Policy](SECURITY.md) · [Best Practices](docs/best-practices.md) · [Performance Guide](docs/performance-guide.md) |
-| **Support & Technical** | [Troubleshooting](docs/troubleshooting.md) · [Migration Guide](docs/migration-guide.md) · [Standards Compliance](STANDARDS_COMPLIANCE.md) · [Development Roadmap](DEVELOPMENT_ROADMAP.md) · [Test Status](TEST_STATUS.md) |
+| **Support & Technical** | [Troubleshooting](docs/troubleshooting.md) · [Migration Guide](docs/migration-guide.md) · [Benchmarks](docs/benchmarks.md) · [Standards Compliance](STANDARDS_COMPLIANCE.md) · [Development Roadmap](DEVELOPMENT_ROADMAP.md) · [Test Status](TEST_STATUS.md) |
 
 ## Development
 
@@ -323,6 +323,14 @@ Replace `net10.0` with `net8.0`, `net9.0`, or `net11.0` to test other runtimes. 
 dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --framework netstandard2.0
 dotnet build src/HeroCrypt/HeroCrypt.csproj --configuration Release --no-restore --framework netstandard2.1
 ```
+
+To run the BenchmarkDotNet suite (`HeroCrypt.Benchmarks`):
+
+```bash
+dotnet run -c Release --framework net10.0 --project benchmarks/HeroCrypt.Benchmarks/HeroCrypt.Benchmarks.csproj -- --filter *AeadBenchmarks*
+```
+
+See [docs/benchmarks.md](docs/benchmarks.md) for CLI options, `.NET 11` in-process notes, and baseline methodology.
 
 ## Contributing & License
 
