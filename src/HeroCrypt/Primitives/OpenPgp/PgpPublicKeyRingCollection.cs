@@ -113,13 +113,29 @@ public readonly struct PgpPublicKeyRingCollection : IEquatable<PgpPublicKeyRingC
     public static bool TryRead(Stream stream, out PgpPublicKeyRingCollection collection, out string? error)
     {
         collection = Empty;
+        error = null;
+
+        using var reader = new PgpPacketReader(stream, leaveOpen: true);
+        if (!reader.ReadNextPacket(out var tag, out var body))
+        {
+            return true;
+        }
 
         List<PgpPublicKeyRing> keyRingsList = [];
+        var hasPacket = true;
 
-        while (stream.Position < stream.Length)
+        while (hasPacket)
         {
-            // Try to read a single key ring
-            if (!TryReadSingleKeyRing(stream, out var keyRing, out error))
+            // Try to read a single key ring starting from the already-read master key packet
+            if (!TryReadSingleKeyRing(
+                reader,
+                tag,
+                body,
+                out var keyRing,
+                out hasPacket,
+                out var nextTag,
+                out var nextBody,
+                out error))
             {
                 if (keyRingsList.Count == 0)
                 {
@@ -131,6 +147,8 @@ public readonly struct PgpPublicKeyRingCollection : IEquatable<PgpPublicKeyRingC
             }
 
             keyRingsList.Add(keyRing);
+            tag = nextTag;
+            body = nextBody;
         }
 
         collection = new PgpPublicKeyRingCollection(keyRingsList);
@@ -404,27 +422,30 @@ public readonly struct PgpPublicKeyRingCollection : IEquatable<PgpPublicKeyRingC
         return $"PublicKeyRingCollection({Count} key rings)";
     }
 
-    private static bool TryReadSingleKeyRing(Stream stream, out PgpPublicKeyRing keyRing, out string? error)
+    private static bool TryReadSingleKeyRing(
+        PgpPacketReader reader,
+        PgpPacketTag firstTag,
+        ReadOnlyMemory<byte> firstBody,
+        out PgpPublicKeyRing keyRing,
+        out bool hasNextPacket,
+        out PgpPacketTag nextTag,
+        out ReadOnlyMemory<byte> nextBody,
+        out string? error)
     {
         keyRing = default;
+        hasNextPacket = false;
+        nextTag = default;
+        nextBody = default;
         error = null;
 
-        using var reader = new PgpPacketReader(stream, leaveOpen: true);
-
         // First packet must be a PublicKey (Tag 6)
-        if (!reader.ReadNextPacket(out var tag, out var body))
+        if (firstTag != PgpPacketTag.PublicKey)
         {
-            error = "Empty stream - no packets found.";
+            error = $"Expected PublicKey packet (Tag 6), got {firstTag}.";
             return false;
         }
 
-        if (tag != PgpPacketTag.PublicKey)
-        {
-            error = $"Expected PublicKey packet (Tag 6), got {tag}.";
-            return false;
-        }
-
-        if (!PgpPublicKeyPacket.TryRead(body.Span, isSubkey: false, out var masterKey, out var packetError))
+        if (!PgpPublicKeyPacket.TryRead(firstBody.Span, isSubkey: false, out var masterKey, out var packetError))
         {
             error = $"Failed to parse master key: {packetError}";
             return false;
@@ -439,8 +460,16 @@ public readonly struct PgpPublicKeyRingCollection : IEquatable<PgpPublicKeyRingC
         var targetBody = masterKey.ToArray();
 
         // Read remaining packets until next PublicKey or EOF
-        while (reader.ReadNextPacket(out tag, out body) && tag != PgpPacketTag.PublicKey)
+        while (reader.ReadNextPacket(out var tag, out var body))
         {
+            if (tag == PgpPacketTag.PublicKey)
+            {
+                hasNextPacket = true;
+                nextTag = tag;
+                nextBody = body;
+                break;
+            }
+
 #pragma warning disable IDE0010 // PgpPacketTag has many values; we only handle relevant ones
             switch (tag)
             {
