@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using HeroCrypt.Operations;
 using HeroCrypt.Security;
@@ -17,7 +16,9 @@ namespace HeroCrypt.Primitives.Ed25519;
 /// and small key/signature sizes.
 /// </para>
 /// <para>
-/// This is a pure managed implementation based on the TweetNaCl reference.
+/// Uses radix-2^51 field arithmetic (<c>UInt128</c> on .NET 8+, 64x64-&gt;128 fallback on .NET Standard),
+/// a constant-time 32x8 precomputed fixed-base table for signing/keygen, and width-5/6 wNAF Strauss
+/// double-scalar multiplication for verification with zero heap allocations.
 /// </para>
 /// </remarks>
 internal sealed class Ed25519Core
@@ -35,34 +36,22 @@ internal sealed class Ed25519Core
         this.policy = policy ?? SecurityPolicy.CurrentPolicy;
     }
 
-    /// <summary>
-    /// Size of Ed25519 signatures in bytes (64 bytes as per RFC 8032)
-    /// </summary>
+    /// <summary>Size of Ed25519 signatures in bytes (64 bytes as per RFC 8032).</summary>
     public const int SIGNATURE_SIZE = 64;
 
-    /// <summary>
-    /// Size of Ed25519 public keys in bytes (32 bytes as per RFC 8032)
-    /// </summary>
+    /// <summary>Size of Ed25519 public keys in bytes (32 bytes as per RFC 8032).</summary>
     public const int PUBLIC_KEY_SIZE = 32;
 
-    /// <summary>
-    /// Size of Ed25519 private keys (seeds) in bytes (32 bytes as per RFC 8032)
-    /// </summary>
+    /// <summary>Size of Ed25519 private keys (seeds) in bytes (32 bytes as per RFC 8032).</summary>
     public const int PRIVATE_KEY_SIZE = 32;
 
-    /// <summary>
-    /// Size of expanded Ed25519 private keys (seed || publicKey) in bytes (64 bytes)
-    /// </summary>
+    /// <summary>Size of expanded Ed25519 private keys (seed || publicKey) in bytes (64 bytes).</summary>
     public const int EXPANDED_PRIVATE_KEY_SIZE = 64;
 
-    /// <summary>
-    /// Size of canonical RFC 8410 DER SubjectPublicKeyInfo for Ed25519 in bytes (44 bytes)
-    /// </summary>
+    /// <summary>Size of canonical RFC 8410 DER SubjectPublicKeyInfo for Ed25519 in bytes (44 bytes).</summary>
     public const int SPKI_PUBLIC_KEY_SIZE = 44;
 
-    /// <summary>
-    /// Size of canonical RFC 8410 DER PKCS#8 PrivateKeyInfo for Ed25519 in bytes (48 bytes)
-    /// </summary>
+    /// <summary>Size of canonical RFC 8410 DER PKCS#8 PrivateKeyInfo for Ed25519 in bytes (48 bytes).</summary>
     public const int PKCS8_PRIVATE_KEY_SIZE = 48;
 
     // RFC 8410 §4 SubjectPublicKeyInfo prefix: SEQUENCE { SEQUENCE { OID 1.3.101.112 }, BIT STRING (33 bytes, 0 unused) }
@@ -80,10 +69,7 @@ internal sealed class Ed25519Core
     // OID 1.3.101.112 (id-Ed25519) content bytes
     private static readonly byte[] Ed25519OidBytes = [0x2B, 0x65, 0x70];
 
-    /// <summary>
-    /// Generates a new Ed25519 key pair
-    /// </summary>
-    /// <returns>A tuple containing the private key (seed) and public key</returns>
+    /// <summary>Generates a new Ed25519 key pair.</summary>
     public (byte[] privateKey, byte[] publicKey) GenerateKeyPair()
     {
         policy.ValidateSignature("ED25519");
@@ -98,17 +84,13 @@ internal sealed class Ed25519Core
     /// Derives the public key from a private key (32-byte seed, 64-byte expanded key, or RFC 8410 DER PKCS#8).
     /// For 64-byte expanded keys, only the first 32 bytes (seed) are used.
     /// </summary>
-    /// <param name="privateKey">The private key (32-byte seed, 64-byte expanded, or RFC 8410 DER PKCS#8).</param>
-    /// <returns>The corresponding public key (32 bytes)</returns>
     public byte[] DerivePublicKey(ReadOnlySpan<byte> privateKey)
     {
         policy.ValidateSignature("ED25519");
         return DerivePublicKeyCore(privateKey);
     }
 
-    /// <summary>
-    /// Statelessly derives the public key from a private key using the current security policy.
-    /// </summary>
+    /// <summary>Statelessly derives the public key from a private key using the current security policy.</summary>
     internal static byte[] DerivePublicKeyStateless(ReadOnlySpan<byte> privateKey)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
@@ -119,27 +101,20 @@ internal sealed class Ed25519Core
     /// Signs a message using the private key (32-byte seed, 64-byte expanded key, or RFC 8410 DER PKCS#8).
     /// For 64-byte expanded keys, only the first 32 bytes (seed) are used.
     /// </summary>
-    /// <param name="message">The message to sign</param>
-    /// <param name="privateKey">The private key (32-byte seed, 64-byte expanded, or RFC 8410 DER PKCS#8).</param>
-    /// <returns>The signature (64 bytes)</returns>
     public byte[] Sign(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey)
     {
         policy.ValidateSignature("ED25519");
         return SignCore(message, privateKey);
     }
 
-    /// <summary>
-    /// Statelessly signs a message using the current security policy without allocating <see cref="Ed25519Core"/> or <see cref="Ed25519Impl"/>.
-    /// </summary>
+    /// <summary>Statelessly signs a message using the current security policy.</summary>
     internal static byte[] SignStateless(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
         return SignCore(message, privateKey);
     }
 
-    /// <summary>
-    /// Statelessly signs a message into a caller-provided buffer using the current security policy without heap allocations.
-    /// </summary>
+    /// <summary>Statelessly signs a message into a caller-provided buffer with zero heap allocations.</summary>
     internal static bool TrySign(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey, Span<byte> signature)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
@@ -163,31 +138,21 @@ internal sealed class Ed25519Core
 
     /// <summary>
     /// Verifies a signature against a message using the public key (32-byte raw or 44-byte RFC 8410 DER SPKI).
-    /// Throws <see cref="ArgumentException"/> or <see cref="KeyFormatException"/> on invalid public key format
-    /// or non-canonical public key encoding; returns <c>false</c> for invalid signatures.
     /// </summary>
-    /// <param name="message">The message that was signed</param>
-    /// <param name="signature">The signature to verify (64 bytes)</param>
-    /// <param name="publicKey">The public key (32-byte raw or 44-byte RFC 8410 DER SPKI)</param>
-    /// <returns>True if the signature is valid, false otherwise</returns>
     public bool Verify(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> publicKey)
     {
         policy.ValidateSignature("ED25519");
         return VerifyCore(message, signature, publicKey);
     }
 
-    /// <summary>
-    /// Statelessly verifies a signature using the current security policy without allocating <see cref="Ed25519Core"/> or <see cref="Ed25519Impl"/>.
-    /// </summary>
+    /// <summary>Statelessly verifies a signature using the current security policy.</summary>
     internal static bool VerifyStateless(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> publicKey)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
         return VerifyCore(message, signature, publicKey);
     }
 
-    /// <summary>
-    /// Validates an Ed25519 public key format and canonical point encoding using the current security policy.
-    /// </summary>
+    /// <summary>Validates an Ed25519 public key format and canonical point encoding using the current security policy.</summary>
     internal static void ValidatePublicKeyStateless(ReadOnlySpan<byte> publicKey)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED25519");
@@ -242,19 +207,7 @@ internal sealed class Ed25519Core
         try
         {
             ExtractPublicKey(publicKey, rawPublicKey);
-            if (!SharedImpl.IsCanonicalPublicKey(rawPublicKey))
-            {
-                throw new KeyFormatException(
-                    KeyValidationFailureReason.NonCanonicalPoint,
-                    "Ed25519 public key is not a canonical point encoding.");
-            }
-
-            if (signature.Length != SIGNATURE_SIZE)
-            {
-                throw new ArgumentException("Signature must be 64 bytes", nameof(signature));
-            }
-
-            return SharedImpl.Verify(message, signature, rawPublicKey);
+            return SharedImpl.VerifyStrict(message, signature, rawPublicKey);
         }
         finally
         {
@@ -262,11 +215,7 @@ internal sealed class Ed25519Core
         }
     }
 
-    /// <summary>
-    /// Exports an Ed25519 private key in canonical 48-byte RFC 8410 DER PKCS#8 format.
-    /// </summary>
-    /// <param name="privateKey">32-byte seed, 64-byte expanded key, or RFC 8410 DER PKCS#8 key.</param>
-    /// <returns>The 48-byte RFC 8410 DER PKCS#8 private key.</returns>
+    /// <summary>Exports an Ed25519 private key in canonical 48-byte RFC 8410 DER PKCS#8 format.</summary>
     public static byte[] ExportPkcs8PrivateKey(ReadOnlySpan<byte> privateKey)
     {
         Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
@@ -284,12 +233,7 @@ internal sealed class Ed25519Core
         }
     }
 
-    /// <summary>
-    /// Exports an Ed25519 private key in 64-byte expanded format (<c>seed || publicKey</c>).
-    /// The public key suffix is always freshly derived from the seed.
-    /// </summary>
-    /// <param name="privateKey">32-byte seed, 64-byte expanded key, or RFC 8410 DER PKCS#8 key.</param>
-    /// <returns>The 64-byte expanded private key.</returns>
+    /// <summary>Exports an Ed25519 private key in 64-byte expanded format (<c>seed || publicKey</c>).</summary>
     public static byte[] ExportExpandedPrivateKey(ReadOnlySpan<byte> privateKey)
     {
         Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
@@ -310,11 +254,7 @@ internal sealed class Ed25519Core
         }
     }
 
-    /// <summary>
-    /// Exports an Ed25519 public key in canonical 44-byte RFC 8410 DER SubjectPublicKeyInfo format.
-    /// </summary>
-    /// <param name="publicKey">32-byte raw public key or 44-byte RFC 8410 DER SPKI.</param>
-    /// <returns>The 44-byte RFC 8410 DER SubjectPublicKeyInfo.</returns>
+    /// <summary>Exports an Ed25519 public key in canonical 44-byte RFC 8410 DER SubjectPublicKeyInfo format.</summary>
     public static byte[] ExportSubjectPublicKeyInfo(ReadOnlySpan<byte> publicKey)
     {
         Span<byte> raw = stackalloc byte[PUBLIC_KEY_SIZE];
@@ -443,7 +383,6 @@ internal sealed class Ed25519Core
         }
 
         int offset = 0;
-        // version INTEGER ::= 0
         if (!TryReadDerTlv(pkiContent, ref offset, 0x02, out var version) || version.Length != 1 || version[0] != 0x00)
         {
             throw new KeyFormatException(
@@ -451,7 +390,6 @@ internal sealed class Ed25519Core
                 "Invalid RFC 8410 Ed25519 PKCS#8 version (expected 0).");
         }
 
-        // algorithmIdentifier SEQUENCE { OID 1.3.101.112 } (parameters MUST be absent)
         if (!TryReadDerTlv(pkiContent, ref offset, 0x30, out var algIdContent))
         {
             throw new KeyFormatException(
@@ -469,7 +407,6 @@ internal sealed class Ed25519Core
                 "Invalid Ed25519 OID or unexpected AlgorithmIdentifier parameters (RFC 8410 requires absent parameters).");
         }
 
-        // privateKey OCTET STRING wrapping CurvePrivateKey OCTET STRING (exact 32 bytes)
         if (!TryReadDerTlv(pkiContent, ref offset, 0x04, out var wrappedKey))
         {
             throw new KeyFormatException(
@@ -555,125 +492,60 @@ internal sealed class Ed25519Core
 }
 
 /// <summary>
-/// Ed25519 implementation based on TweetNaCl reference implementation.
-/// Uses 64-bit limb representation for field elements.
+/// High-performance, zero-allocation Ed25519 implementation using radix-2^51 field arithmetic,
+/// a constant-time 32x8 precomputed basepoint table for signing, and width-5/6 wNAF Strauss
+/// double-scalar multiplication for verification.
 /// </summary>
 internal sealed partial class Ed25519Impl
 {
     private const int Sha512StackAllocThreshold = 4096;
     private const int Sha512PoolThreshold = 1024 * 1024;
+    private const ulong Mask51 = 0x0007_FFFF_FFFF_FFFFUL;
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Gf16
+    private struct Fe51
     {
-        internal long V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15;
+        internal ulong L0, L1, L2, L3, L4;
 
-        internal Gf16(
-            long v0, long v1, long v2, long v3,
-            long v4, long v5, long v6, long v7,
-            long v8, long v9, long v10, long v11,
-            long v12, long v13, long v14, long v15)
+        internal Fe51(ulong l0, ulong l1, ulong l2, ulong l3, ulong l4)
         {
-            V0 = v0; V1 = v1; V2 = v2; V3 = v3;
-            V4 = v4; V5 = v5; V6 = v6; V7 = v7;
-            V8 = v8; V9 = v9; V10 = v10; V11 = v11;
-            V12 = v12; V13 = v13; V14 = v14; V15 = v15;
-        }
-
-#if !NET8_0_OR_GREATER
-        internal readonly void CopyTo(Span<long> destination)
-        {
-            destination[0] = V0; destination[1] = V1; destination[2] = V2; destination[3] = V3;
-            destination[4] = V4; destination[5] = V5; destination[6] = V6; destination[7] = V7;
-            destination[8] = V8; destination[9] = V9; destination[10] = V10; destination[11] = V11;
-            destination[12] = V12; destination[13] = V13; destination[14] = V14; destination[15] = V15;
-        }
-#endif
-
-        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-        internal void Clear()
-        {
-            Volatile.Write(ref V0, 0);
-            Volatile.Write(ref V1, 0);
-            Volatile.Write(ref V2, 0);
-            Volatile.Write(ref V3, 0);
-            Volatile.Write(ref V4, 0);
-            Volatile.Write(ref V5, 0);
-            Volatile.Write(ref V6, 0);
-            Volatile.Write(ref V7, 0);
-            Volatile.Write(ref V8, 0);
-            Volatile.Write(ref V9, 0);
-            Volatile.Write(ref V10, 0);
-            Volatile.Write(ref V11, 0);
-            Volatile.Write(ref V12, 0);
-            Volatile.Write(ref V13, 0);
-            Volatile.Write(ref V14, 0);
-            Volatile.Write(ref V15, 0);
-            Thread.MemoryBarrier();
+            L0 = l0; L1 = l1; L2 = l2; L3 = l3; L4 = l4;
         }
     }
 
-    private struct Point4
+    private struct PointExt
     {
-        internal Gf16 X;
-        internal Gf16 Y;
-        internal Gf16 Z;
-        internal Gf16 T;
-
-        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-        internal void Clear()
-        {
-            X.Clear();
-            Y.Clear();
-            Z.Clear();
-            T.Clear();
-        }
+        internal Fe51 X, Y, Z, T;
     }
 
-    // Static readonly field element constants for Ed25519 curve (zero heap allocation on access)
-    private static readonly Gf16 Gf0 = new(
-        0, 0, 0, 0,
-        0, 0, 0, 0,
-        0, 0, 0, 0,
-        0, 0, 0, 0);
+    private struct PointPrecomp
+    {
+        internal Fe51 YPlusX, YMinusX, XY2d;
+    }
 
-    private static readonly Gf16 Gf1 = new(
-        1, 0, 0, 0,
-        0, 0, 0, 0,
-        0, 0, 0, 0,
-        0, 0, 0, 0);
+    private struct PointCached
+    {
+        internal Fe51 YPlusX, YMinusX, Z, T2d;
+    }
 
-    private static readonly Gf16 GfD = new(
-        0x78a3, 0x1359, 0x4dca, 0x75eb,
-        0xd8ab, 0x4141, 0x0a4d, 0x0070,
-        0xe898, 0x7779, 0x4079, 0x8cc7,
-        0xfe73, 0x2b6f, 0x6cee, 0x5203);
+    private static readonly Fe51 FeZero = new(0, 0, 0, 0, 0);
+    private static readonly Fe51 FeOne = new(1, 0, 0, 0, 0);
 
-    private static readonly Gf16 GfD2 = new(
-        0xf159, 0x26b2, 0x9b94, 0xebd6,
-        0xb156, 0x8283, 0x149a, 0x00e0,
-        0xd130, 0xeef3, 0x80f2, 0x198e,
-        0xfce7, 0x56df, 0xd9dc, 0x2406);
+    // Exact static constants initialized deterministically from RFC 8032 little-endian bytes:
+    private static readonly Fe51 ExactD;
+    private static readonly Fe51 ExactD2;
+    private static readonly Fe51 ExactSqrtM1;
+    private static readonly Fe51 ExactBaseX;
+    private static readonly Fe51 ExactBaseY;
+    private static readonly PointPrecomp PrecompIdentity = new() { YPlusX = FeOne, YMinusX = FeOne, XY2d = FeZero };
 
-    private static readonly Gf16 GfX = new(
-        0xd51a, 0x8f25, 0x2d60, 0xc956,
-        0xa7b2, 0x9525, 0xc760, 0x692c,
-        0xdc5c, 0xfdd6, 0xe231, 0xc0a4,
-        0x53fe, 0xcd6e, 0x36d3, 0x2169);
+    // Constant-time fixed-base table: BaseTable[pos * 8 + (j - 1)] = j * 256^pos * B for pos in 0..31, j in 1..8
+    private static readonly PointPrecomp[] BaseTable;
+    private static readonly PointPrecomp Base2Pow256;
 
-    private static readonly Gf16 GfY = new(
-        0x6658, 0x6666, 0x6666, 0x6666,
-        0x6666, 0x6666, 0x6666, 0x6666,
-        0x6666, 0x6666, 0x6666, 0x6666,
-        0x6666, 0x6666, 0x6666, 0x6666);
+    // Width-6 wNAF table for verification: BaseOddTable[k] = (2k + 1) * B for k in 0..15 (1, 3, ..., 31)
+    private static readonly PointPrecomp[] BaseOddTable;
 
-    private static readonly Gf16 GfI = new(
-        0xa0b0, 0x4a0e, 0x1b27, 0xc4ee,
-        0xe478, 0xad2f, 0x1806, 0x2f43,
-        0xd7a7, 0x3dfb, 0x0099, 0x2b4d,
-        0xdf0b, 0x4fc1, 0x2480, 0x2b83);
-
-    // The group order L (as bytes)
+    // The group order L (as little-endian bytes)
     private static readonly byte[] L =
     [
         0xED, 0xD3, 0xF5, 0x5C, 0x1A, 0x63, 0x12, 0x58,
@@ -682,11 +554,97 @@ internal sealed partial class Ed25519Impl
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10
     ];
 
-    /// <summary>
-    /// Derives a public key from the given seed using Ed25519 curve operations.
-    /// </summary>
-    /// <param name="seed">The 32-byte seed to derive the public key from.</param>
-    /// <returns>The 32-byte public key.</returns>
+    static Ed25519Impl()
+    {
+        // Exact RFC 8032 constants in little-endian bytes (matching legacy Gf16 limb values identically)
+        ReadOnlySpan<byte> dBytes =
+        [
+            0xA3, 0x78, 0x59, 0x13, 0xCA, 0x4D, 0xEB, 0x75,
+            0xAB, 0xD8, 0x41, 0x41, 0x4D, 0x0A, 0x70, 0x00,
+            0x98, 0xE8, 0x79, 0x77, 0x79, 0x40, 0xC7, 0x8C,
+            0x73, 0xFE, 0x6F, 0x2B, 0xEE, 0x6C, 0x03, 0x52
+        ];
+        ReadOnlySpan<byte> d2Bytes =
+        [
+            0x59, 0xF1, 0xB2, 0x26, 0x94, 0x9B, 0xD6, 0xEB,
+            0x56, 0xB1, 0x83, 0x82, 0x9A, 0x14, 0xE0, 0x00,
+            0x30, 0xD1, 0xF3, 0xEE, 0xF2, 0x80, 0x8E, 0x19,
+            0xE7, 0xFC, 0xDF, 0x56, 0xDC, 0xD9, 0x06, 0x24
+        ];
+        ReadOnlySpan<byte> iBytes =
+        [
+            0xB0, 0xA0, 0x0E, 0x4A, 0x27, 0x1B, 0xEE, 0xC4,
+            0x78, 0xE4, 0x2F, 0xAD, 0x06, 0x18, 0x43, 0x2F,
+            0xA7, 0xD7, 0xFB, 0x3D, 0x99, 0x00, 0x4D, 0x2B,
+            0x0B, 0xDF, 0xC1, 0x4F, 0x80, 0x24, 0x83, 0x2B
+        ];
+        ReadOnlySpan<byte> bxBytes =
+        [
+            0x1A, 0xD5, 0x25, 0x8F, 0x60, 0x2D, 0x56, 0xC9,
+            0xB2, 0xA7, 0x25, 0x95, 0x60, 0xC7, 0x2C, 0x69,
+            0x5C, 0xDC, 0xD6, 0xFD, 0x31, 0xE2, 0xA4, 0xC0,
+            0xFE, 0x53, 0x6E, 0xCD, 0xD3, 0x36, 0x69, 0x21
+        ];
+        ReadOnlySpan<byte> byBytes =
+        [
+            0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+            0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+            0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+            0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66
+        ];
+
+        FeFromBytes(out ExactD, dBytes);
+        FeFromBytes(out ExactD2, d2Bytes);
+        FeFromBytes(out ExactSqrtM1, iBytes);
+        FeFromBytes(out ExactBaseX, bxBytes);
+        FeFromBytes(out ExactBaseY, byBytes);
+
+        PointExt b = default;
+        b.X = ExactBaseX;
+        b.Y = ExactBaseY;
+        b.Z = FeOne;
+        FeMul(out b.T, in ExactBaseX, in ExactBaseY);
+
+        // Build 32x8 fixed-base table for constant-time signing
+        BaseTable = new PointPrecomp[32 * 8];
+        var curBase = b;
+        for (var pos = 0; pos < 32; pos++)
+        {
+            var multiple = curBase;
+            for (var j = 0; j < 8; j++)
+            {
+                ToPrecomp(out BaseTable[(pos * 8) + j], in multiple);
+                if (j < 7)
+                {
+                    PointAdd(ref multiple, in curBase);
+                }
+            }
+
+            // Advance curBase by 2^8 = 256
+            for (var d = 0; d < 8; d++)
+            {
+                PointDouble(ref curBase);
+            }
+        }
+
+        ToPrecomp(out Base2Pow256, in curBase);
+
+        // Build odd multiples [1]B, [3]B, ..., [31]B for verification wNAF
+        BaseOddTable = new PointPrecomp[16];
+        var twoB = b;
+        PointDouble(ref twoB);
+        var odd = b;
+        for (var i = 0; i < 16; i++)
+        {
+            ToPrecomp(out BaseOddTable[i], in odd);
+            if (i < 15)
+            {
+                PointAdd(ref odd, in twoB);
+            }
+        }
+    }
+
+    /// <summary>Derives a 32-byte public key from the given 32-byte seed.</summary>
     public byte[] DerivePublicKey(ReadOnlySpan<byte> seed)
     {
         var pk = new byte[32];
@@ -694,15 +652,11 @@ internal sealed partial class Ed25519Impl
         return pk;
     }
 
-    /// <summary>
-    /// Derives a 32-byte public key from the given seed into <paramref name="publicKey"/> without heap allocations.
-    /// </summary>
-    /// <param name="seed">The 32-byte seed to derive the public key from.</param>
-    /// <param name="publicKey">The 32-byte destination span for the public key.</param>
+    /// <summary>Derives a 32-byte public key into <paramref name="publicKey"/> without heap allocations.</summary>
     public void DerivePublicKey(ReadOnlySpan<byte> seed, Span<byte> publicKey)
     {
         Span<byte> h = stackalloc byte[64];
-        Point4 p = default;
+        PointExt p = default;
         try
         {
             Sha512(seed, h);
@@ -710,22 +664,16 @@ internal sealed partial class Ed25519Impl
             h[31] &= 127;
             h[31] |= 64;
 
-            Scalarbase(ref p, h);
-            Pack(publicKey, in p);
+            ScalarBase(out p, h[..32]);
+            PackPoint(publicKey, in p);
         }
         finally
         {
             SecureMemoryOperations.SecureClear(h);
-            p.Clear();
         }
     }
 
-    /// <summary>
-    /// Signs a message using the Ed25519 signature algorithm without copying the message buffer.
-    /// </summary>
-    /// <param name="m">The message to sign.</param>
-    /// <param name="sk">The 32-byte secret key (seed).</param>
-    /// <returns>The 64-byte signature.</returns>
+    /// <summary>Signs a message using the Ed25519 signature algorithm.</summary>
     public byte[] Sign(ReadOnlySpan<byte> m, ReadOnlySpan<byte> sk)
     {
         var sig = new byte[64];
@@ -733,12 +681,7 @@ internal sealed partial class Ed25519Impl
         return sig;
     }
 
-    /// <summary>
-    /// Signs a message into a caller-provided 64-byte buffer without heap allocations.
-    /// </summary>
-    /// <param name="m">The message to sign.</param>
-    /// <param name="sk">The 32-byte secret key (seed).</param>
-    /// <param name="sig">The 64-byte destination buffer for the signature.</param>
+    /// <summary>Signs a message into a caller-provided 64-byte buffer without heap allocations.</summary>
     public void Sign(ReadOnlySpan<byte> m, ReadOnlySpan<byte> sk, Span<byte> sig)
     {
         Span<byte> h = stackalloc byte[64];
@@ -746,7 +689,7 @@ internal sealed partial class Ed25519Impl
         Span<byte> r = stackalloc byte[64];
         Span<byte> hram = stackalloc byte[64];
         Span<long> x = stackalloc long[64];
-        Point4 p = default;
+        PointExt p = default;
         try
         {
             Sha512(sk, h);
@@ -755,16 +698,16 @@ internal sealed partial class Ed25519Impl
             h[31] |= 64;
 
             // Derive public key A = aB
-            Scalarbase(ref p, h);
-            Pack(pk, in p);
+            ScalarBase(out p, h[..32]);
+            PackPoint(pk, in p);
 
             // r = H(h[32..64] || m)
             Sha512(h[32..], m, r);
             Reduce(r);
 
             // R = rB
-            Scalarbase(ref p, r);
-            Pack(sig, in p);
+            ScalarBase(out p, r[..32]);
+            PackPoint(sig, in p);
 
             // k = H(R || A || m)
             Sha512(sig[..32], pk, m, hram);
@@ -793,7 +736,6 @@ internal sealed partial class Ed25519Impl
             SecureMemoryOperations.SecureClear(r);
             SecureMemoryOperations.SecureClear(hram);
             SecureMemoryOperations.SecureClear(x);
-            p.Clear();
         }
     }
 
@@ -808,38 +750,52 @@ internal sealed partial class Ed25519Impl
             return false;
         }
 
-        Span<byte> xBytes = stackalloc byte[32];
-        Point4 q = default;
-        try
+        if (!UnpackNeg(out var q, pk))
         {
-            if (!Unpackneg(ref q, pk))
-            {
-                return false;
-            }
-
-            Pack25519(xBytes, in q.X);
-            if ((pk[31] & 128) != 0 && IsAllZero32(xBytes))
-            {
-                return false;
-            }
-
-            return true;
+            return false;
         }
-        finally
+
+        if ((pk[31] & 128) != 0 && FeIsZero(in q.X))
         {
-            SecureMemoryOperations.SecureClear(xBytes);
-            q.Clear();
+            return false;
         }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies an Ed25519 signature strictly (decoding the public key once, throwing
+    /// <see cref="KeyFormatException"/> on non-canonical public key encoding and
+    /// <see cref="ArgumentException"/> on invalid signature length).
+    /// </summary>
+    internal bool VerifyStrict(ReadOnlySpan<byte> m, ReadOnlySpan<byte> sm, ReadOnlySpan<byte> pk)
+    {
+        if (pk.Length != 32 || !XEdCanonical(pk, signBit: true) || !UnpackNeg(out var negA, pk))
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.NonCanonicalPoint,
+                "Ed25519 public key is not a canonical point encoding.");
+        }
+
+        if ((pk[31] & 128) != 0 && FeIsZero(in negA.X))
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.NonCanonicalPoint,
+                "Ed25519 public key is not a canonical point encoding.");
+        }
+
+        if (sm.Length != 64)
+        {
+            throw new ArgumentException("Signature must be 64 bytes", nameof(sm));
+        }
+
+        return VerifyDecoded(m, sm, pk, in negA);
     }
 
     /// <summary>
     /// Verifies an Ed25519 signature with strict RFC 8032 canonical checks
-    /// and small-order rejection for both the public key and R point, without heap allocations.
+    /// and small-order rejection for both the public key and R point.
     /// </summary>
-    /// <param name="m">The original message.</param>
-    /// <param name="sm">The 64-byte signature to verify.</param>
-    /// <param name="pk">The 32-byte public key.</param>
-    /// <returns>True if the signature is valid; otherwise, false.</returns>
     public bool Verify(ReadOnlySpan<byte> m, ReadOnlySpan<byte> sm, ReadOnlySpan<byte> pk)
     {
         if (pk.Length != 32 || sm.Length != 64)
@@ -847,67 +803,57 @@ internal sealed partial class Ed25519Impl
             return false;
         }
 
-        // Enforce canonical y < p encodings for both A and R, and canonical 0 <= S < L.
-        var rSpan = sm[..32];
-        var sSpan = sm.Slice(32, 32);
-        if (!XEdCanonical(pk, signBit: true) || !XEdCanonical(rSpan, signBit: true) || !IsScalarLessThanL(sSpan))
+        if (!XEdCanonical(pk, signBit: true) || !UnpackNeg(out var negA, pk))
         {
             return false;
         }
 
-        Span<byte> t = stackalloc byte[32];
-        Span<byte> xBytes = stackalloc byte[32];
+        if ((pk[31] & 128) != 0 && FeIsZero(in negA.X))
+        {
+            return false;
+        }
+
+        return VerifyDecoded(m, sm, pk, in negA);
+    }
+
+    private static bool VerifyDecoded(ReadOnlySpan<byte> m, ReadOnlySpan<byte> sm, ReadOnlySpan<byte> pk, in PointExt negA)
+    {
+        var rSpan = sm[..32];
+        var sSpan = sm.Slice(32, 32);
+        if (!XEdCanonical(rSpan, signBit: true) || !IsScalarLessThanL(sSpan))
+        {
+            return false;
+        }
+
+        if (!UnpackNeg(out var rPoint, rSpan))
+        {
+            return false;
+        }
+
+        // Reject non-canonical sign-bit=1 encoding of R with x == 0.
+        if ((rSpan[31] & 128) != 0 && FeIsZero(in rPoint.X))
+        {
+            return false;
+        }
+
+        // Reject small-order public key A (negA holds -A, same order) and R point (8*P == O).
+        if (IsSmallOrder(in negA) || IsSmallOrder(in rPoint))
+        {
+            return false;
+        }
+
         Span<byte> h = stackalloc byte[64];
-        Point4 p = default;
-        Point4 q = default;
-        Point4 rPoint = default;
+        Span<byte> checkR = stackalloc byte[32];
 
-        try
-        {
-            if (!Unpackneg(ref q, pk) || !Unpackneg(ref rPoint, rSpan))
-            {
-                return false;
-            }
+        // k = H(R || A || m)
+        Sha512(rSpan, pk, m, h);
+        Reduce(h);
 
-            // Reject non-canonical sign-bit=1 encodings of points with x == 0.
-            Pack25519(xBytes, in q.X);
-            if ((pk[31] & 128) != 0 && IsAllZero32(xBytes))
-            {
-                return false;
-            }
+        // Compute R' = [S]B + [k](-A) via width-5/6 wNAF Strauss joint scalar multiplication
+        DoubleScalarMultBaseAndPoint(out var result, in negA, h[..32], sSpan);
+        PackPoint(checkR, in result);
 
-            Pack25519(xBytes, in rPoint.X);
-            if ((rSpan[31] & 128) != 0 && IsAllZero32(xBytes))
-            {
-                return false;
-            }
-
-            // Reject small-order public keys A (q holds -A, same order) and R points (8*P == O).
-            if (IsSmallOrder(in q) || IsSmallOrder(in rPoint))
-            {
-                return false;
-            }
-
-            // k = H(R || A || m) without heap allocations.
-            Sha512(rSpan, pk, m, h);
-            Reduce(h);
-
-            Scalarmult(ref p, ref q, h);
-            Scalarbase(ref q, sSpan);
-            Add(ref p, in q);
-            Pack(t, in p);
-
-            return SecureMemoryOperations.ConstantTimeEquals(rSpan, t);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(t);
-            SecureMemoryOperations.SecureClear(xBytes);
-            SecureMemoryOperations.SecureClear(h);
-            p.Clear();
-            q.Clear();
-            rPoint.Clear();
-        }
+        return SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR);
     }
 
     private static bool IsScalarLessThanL(ReadOnlySpan<byte> s)
@@ -918,11 +864,13 @@ internal sealed partial class Ed25519Impl
             {
                 return true;
             }
+
             if (s[i] > L[i])
             {
                 return false;
             }
         }
+
         return false;
     }
 
@@ -933,517 +881,779 @@ internal sealed partial class Ed25519Impl
         {
             acc |= bytes[i];
         }
+
         return acc == 0;
     }
 
-    private static bool IsSmallOrder(in Point4 point)
+    private static bool IsSmallOrder(in PointExt point)
     {
-        Point4 doubled = point;
-        try
-        {
-            // Compute 8*P; if it equals the neutral element (0, 1) (x == 0 && y == z), P has small order.
-            Add(ref doubled, in doubled);
-            Add(ref doubled, in doubled);
-            Add(ref doubled, in doubled);
+        var doubled = point;
+        PointDouble(ref doubled);
+        PointDouble(ref doubled);
+        PointDouble(ref doubled);
 
-            return Neq25519(in doubled.X, in Gf0) && Neq25519(in doubled.Y, in doubled.Z);
-        }
-        finally
-        {
-            doubled.Clear();
-        }
+        FeSub(out var diff, in doubled.Y, in doubled.Z);
+        return FeIsZero(in doubled.X) && FeIsZero(in diff);
     }
 
-    private static void Car25519(ref Gf16 o)
+    // ─────────────────────────────────────────────────────────────────────────
+    // Radix-2^51 Field Arithmetic mod p = 2^255 - 19
+    // ─────────────────────────────────────────────────────────────────────────
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeAdd(out Fe51 r, in Fe51 a, in Fe51 b)
     {
-        long c;
-        o.V0 += 1L << 16; c = o.V0 >> 16; o.V1 += c - 1; o.V0 -= c << 16;
-        o.V1 += 1L << 16; c = o.V1 >> 16; o.V2 += c - 1; o.V1 -= c << 16;
-        o.V2 += 1L << 16; c = o.V2 >> 16; o.V3 += c - 1; o.V2 -= c << 16;
-        o.V3 += 1L << 16; c = o.V3 >> 16; o.V4 += c - 1; o.V3 -= c << 16;
-        o.V4 += 1L << 16; c = o.V4 >> 16; o.V5 += c - 1; o.V4 -= c << 16;
-        o.V5 += 1L << 16; c = o.V5 >> 16; o.V6 += c - 1; o.V5 -= c << 16;
-        o.V6 += 1L << 16; c = o.V6 >> 16; o.V7 += c - 1; o.V6 -= c << 16;
-        o.V7 += 1L << 16; c = o.V7 >> 16; o.V8 += c - 1; o.V7 -= c << 16;
-        o.V8 += 1L << 16; c = o.V8 >> 16; o.V9 += c - 1; o.V8 -= c << 16;
-        o.V9 += 1L << 16; c = o.V9 >> 16; o.V10 += c - 1; o.V9 -= c << 16;
-        o.V10 += 1L << 16; c = o.V10 >> 16; o.V11 += c - 1; o.V10 -= c << 16;
-        o.V11 += 1L << 16; c = o.V11 >> 16; o.V12 += c - 1; o.V11 -= c << 16;
-        o.V12 += 1L << 16; c = o.V12 >> 16; o.V13 += c - 1; o.V12 -= c << 16;
-        o.V13 += 1L << 16; c = o.V13 >> 16; o.V14 += c - 1; o.V13 -= c << 16;
-        o.V14 += 1L << 16; c = o.V14 >> 16; o.V15 += c - 1; o.V14 -= c << 16;
-        o.V15 += 1L << 16; c = o.V15 >> 16; o.V0 += 38 * (c - 1); o.V15 -= c << 16;
+        r.L0 = a.L0 + b.L0;
+        r.L1 = a.L1 + b.L1;
+        r.L2 = a.L2 + b.L2;
+        r.L3 = a.L3 + b.L3;
+        r.L4 = a.L4 + b.L4;
     }
 
-    private static void Sel25519(ref Gf16 p, ref Gf16 q, int b)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeSub(out Fe51 r, in Fe51 a, in Fe51 b)
     {
-        long c = ~(b - 1);
-        long t;
-        t = c & (p.V0 ^ q.V0); p.V0 ^= t; q.V0 ^= t;
-        t = c & (p.V1 ^ q.V1); p.V1 ^= t; q.V1 ^= t;
-        t = c & (p.V2 ^ q.V2); p.V2 ^= t; q.V2 ^= t;
-        t = c & (p.V3 ^ q.V3); p.V3 ^= t; q.V3 ^= t;
-        t = c & (p.V4 ^ q.V4); p.V4 ^= t; q.V4 ^= t;
-        t = c & (p.V5 ^ q.V5); p.V5 ^= t; q.V5 ^= t;
-        t = c & (p.V6 ^ q.V6); p.V6 ^= t; q.V6 ^= t;
-        t = c & (p.V7 ^ q.V7); p.V7 ^= t; q.V7 ^= t;
-        t = c & (p.V8 ^ q.V8); p.V8 ^= t; q.V8 ^= t;
-        t = c & (p.V9 ^ q.V9); p.V9 ^= t; q.V9 ^= t;
-        t = c & (p.V10 ^ q.V10); p.V10 ^= t; q.V10 ^= t;
-        t = c & (p.V11 ^ q.V11); p.V11 ^= t; q.V11 ^= t;
-        t = c & (p.V12 ^ q.V12); p.V12 ^= t; q.V12 ^= t;
-        t = c & (p.V13 ^ q.V13); p.V13 ^= t; q.V13 ^= t;
-        t = c & (p.V14 ^ q.V14); p.V14 ^= t; q.V14 ^= t;
-        t = c & (p.V15 ^ q.V15); p.V15 ^= t; q.V15 ^= t;
+        // Add 4*p so inputs up to < 4*p never underflow
+        const ulong fourP0 = 0x001F_FFFF_FFFF_FFB4UL;
+        const ulong fourP = 0x001F_FFFF_FFFF_FFFCUL;
+
+        ulong l0 = a.L0 + fourP0 - b.L0;
+        ulong l1 = a.L1 + fourP - b.L1;
+        ulong l2 = a.L2 + fourP - b.L2;
+        ulong l3 = a.L3 + fourP - b.L3;
+        ulong l4 = a.L4 + fourP - b.L4;
+
+        ulong c = l0 >> 51; l0 &= Mask51; l1 += c;
+        c = l1 >> 51; l1 &= Mask51; l2 += c;
+        c = l2 >> 51; l2 &= Mask51; l3 += c;
+        c = l3 >> 51; l3 &= Mask51; l4 += c;
+        c = l4 >> 51; l4 &= Mask51; l0 += c * 19;
+        c = l0 >> 51; l0 &= Mask51; l1 += c;
+
+        r.L0 = l0; r.L1 = l1; r.L2 = l2; r.L3 = l3; r.L4 = l4;
     }
 
-    private static void Pack25519(Span<byte> o, in Gf16 n)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeNeg(out Fe51 r, in Fe51 a) => FeSub(out r, in FeZero, in a);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeCarry(ref Fe51 h)
     {
-        Gf16 t = n;
-        Gf16 m = default;
-        try
-        {
-            Car25519(ref t);
-            Car25519(ref t);
-            Car25519(ref t);
-
-            for (var j = 0; j < 2; j++)
-            {
-                m.V0 = t.V0 - 0xFFED;
-                m.V1 = t.V1 - 0xFFFF - ((m.V0 >> 16) & 1); m.V0 &= 0xFFFF;
-                m.V2 = t.V2 - 0xFFFF - ((m.V1 >> 16) & 1); m.V1 &= 0xFFFF;
-                m.V3 = t.V3 - 0xFFFF - ((m.V2 >> 16) & 1); m.V2 &= 0xFFFF;
-                m.V4 = t.V4 - 0xFFFF - ((m.V3 >> 16) & 1); m.V3 &= 0xFFFF;
-                m.V5 = t.V5 - 0xFFFF - ((m.V4 >> 16) & 1); m.V4 &= 0xFFFF;
-                m.V6 = t.V6 - 0xFFFF - ((m.V5 >> 16) & 1); m.V5 &= 0xFFFF;
-                m.V7 = t.V7 - 0xFFFF - ((m.V6 >> 16) & 1); m.V6 &= 0xFFFF;
-                m.V8 = t.V8 - 0xFFFF - ((m.V7 >> 16) & 1); m.V7 &= 0xFFFF;
-                m.V9 = t.V9 - 0xFFFF - ((m.V8 >> 16) & 1); m.V8 &= 0xFFFF;
-                m.V10 = t.V10 - 0xFFFF - ((m.V9 >> 16) & 1); m.V9 &= 0xFFFF;
-                m.V11 = t.V11 - 0xFFFF - ((m.V10 >> 16) & 1); m.V10 &= 0xFFFF;
-                m.V12 = t.V12 - 0xFFFF - ((m.V11 >> 16) & 1); m.V11 &= 0xFFFF;
-                m.V13 = t.V13 - 0xFFFF - ((m.V12 >> 16) & 1); m.V12 &= 0xFFFF;
-                m.V14 = t.V14 - 0xFFFF - ((m.V13 >> 16) & 1); m.V13 &= 0xFFFF;
-                m.V15 = t.V15 - 0x7FFF - ((m.V14 >> 16) & 1);
-                var b = (int)((m.V15 >> 16) & 1);
-                m.V14 &= 0xFFFF;
-                Sel25519(ref t, ref m, 1 - b);
-            }
-
-            o[0] = (byte)(t.V0 & 0xFF); o[1] = (byte)(t.V0 >> 8);
-            o[2] = (byte)(t.V1 & 0xFF); o[3] = (byte)(t.V1 >> 8);
-            o[4] = (byte)(t.V2 & 0xFF); o[5] = (byte)(t.V2 >> 8);
-            o[6] = (byte)(t.V3 & 0xFF); o[7] = (byte)(t.V3 >> 8);
-            o[8] = (byte)(t.V4 & 0xFF); o[9] = (byte)(t.V4 >> 8);
-            o[10] = (byte)(t.V5 & 0xFF); o[11] = (byte)(t.V5 >> 8);
-            o[12] = (byte)(t.V6 & 0xFF); o[13] = (byte)(t.V6 >> 8);
-            o[14] = (byte)(t.V7 & 0xFF); o[15] = (byte)(t.V7 >> 8);
-            o[16] = (byte)(t.V8 & 0xFF); o[17] = (byte)(t.V8 >> 8);
-            o[18] = (byte)(t.V9 & 0xFF); o[19] = (byte)(t.V9 >> 8);
-            o[20] = (byte)(t.V10 & 0xFF); o[21] = (byte)(t.V10 >> 8);
-            o[22] = (byte)(t.V11 & 0xFF); o[23] = (byte)(t.V11 >> 8);
-            o[24] = (byte)(t.V12 & 0xFF); o[25] = (byte)(t.V12 >> 8);
-            o[26] = (byte)(t.V13 & 0xFF); o[27] = (byte)(t.V13 >> 8);
-            o[28] = (byte)(t.V14 & 0xFF); o[29] = (byte)(t.V14 >> 8);
-            o[30] = (byte)(t.V15 & 0xFF); o[31] = (byte)(t.V15 >> 8);
-        }
-        finally
-        {
-            m.Clear();
-            t.Clear();
-        }
+        ulong c = h.L0 >> 51; h.L0 &= Mask51; h.L1 += c;
+        c = h.L1 >> 51; h.L1 &= Mask51; h.L2 += c;
+        c = h.L2 >> 51; h.L2 &= Mask51; h.L3 += c;
+        c = h.L3 >> 51; h.L3 &= Mask51; h.L4 += c;
+        c = h.L4 >> 51; h.L4 &= Mask51; h.L0 += c * 19;
+        c = h.L0 >> 51; h.L0 &= Mask51; h.L1 += c;
     }
 
-    private static void Unpack25519(out Gf16 o, ReadOnlySpan<byte> n)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeMul(out Fe51 r, in Fe51 a, in Fe51 b)
     {
-        o = new Gf16(
-            (n[0] & 0xFF) + ((long)(n[1] & 0xFF) << 8),
-            (n[2] & 0xFF) + ((long)(n[3] & 0xFF) << 8),
-            (n[4] & 0xFF) + ((long)(n[5] & 0xFF) << 8),
-            (n[6] & 0xFF) + ((long)(n[7] & 0xFF) << 8),
-            (n[8] & 0xFF) + ((long)(n[9] & 0xFF) << 8),
-            (n[10] & 0xFF) + ((long)(n[11] & 0xFF) << 8),
-            (n[12] & 0xFF) + ((long)(n[13] & 0xFF) << 8),
-            (n[14] & 0xFF) + ((long)(n[15] & 0xFF) << 8),
-            (n[16] & 0xFF) + ((long)(n[17] & 0xFF) << 8),
-            (n[18] & 0xFF) + ((long)(n[19] & 0xFF) << 8),
-            (n[20] & 0xFF) + ((long)(n[21] & 0xFF) << 8),
-            (n[22] & 0xFF) + ((long)(n[23] & 0xFF) << 8),
-            (n[24] & 0xFF) + ((long)(n[25] & 0xFF) << 8),
-            (n[26] & 0xFF) + ((long)(n[27] & 0xFF) << 8),
-            (n[28] & 0xFF) + ((long)(n[29] & 0xFF) << 8),
-            ((n[30] & 0xFF) + ((long)(n[31] & 0xFF) << 8)) & 0x7FFF);
-    }
-
-    private static void A(ref Gf16 o, in Gf16 a, in Gf16 b)
-    {
-        o.V0 = a.V0 + b.V0;
-        o.V1 = a.V1 + b.V1;
-        o.V2 = a.V2 + b.V2;
-        o.V3 = a.V3 + b.V3;
-        o.V4 = a.V4 + b.V4;
-        o.V5 = a.V5 + b.V5;
-        o.V6 = a.V6 + b.V6;
-        o.V7 = a.V7 + b.V7;
-        o.V8 = a.V8 + b.V8;
-        o.V9 = a.V9 + b.V9;
-        o.V10 = a.V10 + b.V10;
-        o.V11 = a.V11 + b.V11;
-        o.V12 = a.V12 + b.V12;
-        o.V13 = a.V13 + b.V13;
-        o.V14 = a.V14 + b.V14;
-        o.V15 = a.V15 + b.V15;
-    }
-
-    private static void Z(ref Gf16 o, in Gf16 a, in Gf16 b)
-    {
-        o.V0 = a.V0 - b.V0;
-        o.V1 = a.V1 - b.V1;
-        o.V2 = a.V2 - b.V2;
-        o.V3 = a.V3 - b.V3;
-        o.V4 = a.V4 - b.V4;
-        o.V5 = a.V5 - b.V5;
-        o.V6 = a.V6 - b.V6;
-        o.V7 = a.V7 - b.V7;
-        o.V8 = a.V8 - b.V8;
-        o.V9 = a.V9 - b.V9;
-        o.V10 = a.V10 - b.V10;
-        o.V11 = a.V11 - b.V11;
-        o.V12 = a.V12 - b.V12;
-        o.V13 = a.V13 - b.V13;
-        o.V14 = a.V14 - b.V14;
-        o.V15 = a.V15 - b.V15;
-    }
-
-    private static void M(ref Gf16 o, in Gf16 a, in Gf16 b)
-    {
-        Span<long> t = stackalloc long[31];
 #if NET8_0_OR_GREATER
-        var sa = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in a.V0), 16);
-        var sb = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in b.V0), 16);
-        try
-        {
-            for (var i = 0; i < 16; i++)
-            {
-                var ai = sa[i];
-                for (var j = 0; j < 16; j++)
-                {
-                    t[i + j] += ai * sb[j];
-                }
-            }
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3, a4 = a.L4;
+        ulong b0 = b.L0, b1 = b.L1, b2 = b.L2, b3 = b.L3, b4 = b.L4;
+        ulong b1_19 = b1 * 19, b2_19 = b2 * 19, b3_19 = b3 * 19, b4_19 = b4 * 19;
 
-            for (var i = 0; i < 15; i++)
-            {
-                t[i] += 38 * t[i + 16];
-            }
+        UInt128 h0 = ((UInt128)a0 * b0) + ((UInt128)a1 * b4_19) + ((UInt128)a2 * b3_19) + ((UInt128)a3 * b2_19) + ((UInt128)a4 * b1_19);
+        UInt128 h1 = ((UInt128)a0 * b1) + ((UInt128)a1 * b0) + ((UInt128)a2 * b4_19) + ((UInt128)a3 * b3_19) + ((UInt128)a4 * b2_19);
+        UInt128 h2 = ((UInt128)a0 * b2) + ((UInt128)a1 * b1) + ((UInt128)a2 * b0) + ((UInt128)a3 * b4_19) + ((UInt128)a4 * b3_19);
+        UInt128 h3 = ((UInt128)a0 * b3) + ((UInt128)a1 * b2) + ((UInt128)a2 * b1) + ((UInt128)a3 * b0) + ((UInt128)a4 * b4_19);
+        UInt128 h4 = ((UInt128)a0 * b4) + ((UInt128)a1 * b3) + ((UInt128)a2 * b2) + ((UInt128)a3 * b1) + ((UInt128)a4 * b0);
 
-            o = new Gf16(
-                t[0], t[1], t[2], t[3],
-                t[4], t[5], t[6], t[7],
-                t[8], t[9], t[10], t[11],
-                t[12], t[13], t[14], t[15]);
+        ulong c = (ulong)(h0 >> 51); ulong r0 = (ulong)h0 & Mask51;
+        h1 += c; c = (ulong)(h1 >> 51); ulong r1 = (ulong)h1 & Mask51;
+        h2 += c; c = (ulong)(h2 >> 51); ulong r2 = (ulong)h2 & Mask51;
+        h3 += c; c = (ulong)(h3 >> 51); ulong r3 = (ulong)h3 & Mask51;
+        h4 += c; c = (ulong)(h4 >> 51); ulong r4 = (ulong)h4 & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
 
-            Car25519(ref o);
-            Car25519(ref o);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(t);
-        }
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
 #else
-        Span<long> sa = stackalloc long[16];
-        Span<long> sb = stackalloc long[16];
-        try
-        {
-            a.CopyTo(sa);
-            b.CopyTo(sb);
-            for (var i = 0; i < 16; i++)
-            {
-                var ai = sa[i];
-                for (var j = 0; j < 16; j++)
-                {
-                    t[i + j] += ai * sb[j];
-                }
-            }
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3, a4 = a.L4;
+        ulong b0 = b.L0, b1 = b.L1, b2 = b.L2, b3 = b.L3, b4 = b.L4;
+        ulong b1_19 = b1 * 19, b2_19 = b2 * 19, b3_19 = b3 * 19, b4_19 = b4 * 19;
 
-            for (var i = 0; i < 15; i++)
-            {
-                t[i] += 38 * t[i + 16];
-            }
+        U128 h0 = U128.Mul(a0, b0) + U128.Mul(a1, b4_19) + U128.Mul(a2, b3_19) + U128.Mul(a3, b2_19) + U128.Mul(a4, b1_19);
+        U128 h1 = U128.Mul(a0, b1) + U128.Mul(a1, b0) + U128.Mul(a2, b4_19) + U128.Mul(a3, b3_19) + U128.Mul(a4, b2_19);
+        U128 h2 = U128.Mul(a0, b2) + U128.Mul(a1, b1) + U128.Mul(a2, b0) + U128.Mul(a3, b4_19) + U128.Mul(a4, b3_19);
+        U128 h3 = U128.Mul(a0, b3) + U128.Mul(a1, b2) + U128.Mul(a2, b1) + U128.Mul(a3, b0) + U128.Mul(a4, b4_19);
+        U128 h4 = U128.Mul(a0, b4) + U128.Mul(a1, b3) + U128.Mul(a2, b2) + U128.Mul(a3, b1) + U128.Mul(a4, b0);
 
-            o = new Gf16(
-                t[0], t[1], t[2], t[3],
-                t[4], t[5], t[6], t[7],
-                t[8], t[9], t[10], t[11],
-                t[12], t[13], t[14], t[15]);
+        ulong c = h0.ShiftRight51(); ulong r0 = h0.Lo & Mask51;
+        h1 = h1.Add(c); c = h1.ShiftRight51(); ulong r1 = h1.Lo & Mask51;
+        h2 = h2.Add(c); c = h2.ShiftRight51(); ulong r2 = h2.Lo & Mask51;
+        h3 = h3.Add(c); c = h3.ShiftRight51(); ulong r3 = h3.Lo & Mask51;
+        h4 = h4.Add(c); c = h4.ShiftRight51(); ulong r4 = h4.Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
 
-            Car25519(ref o);
-            Car25519(ref o);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(t);
-            SecureMemoryOperations.SecureClear(sa);
-            SecureMemoryOperations.SecureClear(sb);
-        }
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
 #endif
     }
 
-    private static void S(ref Gf16 o, in Gf16 a)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeSqr(out Fe51 r, in Fe51 a)
     {
-        M(ref o, in a, in a);
+#if NET8_0_OR_GREATER
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3, a4 = a.L4;
+        ulong a0_2 = a0 * 2, a1_2 = a1 * 2;
+        ulong a1_38 = a1 * 38, a2_38 = a2 * 38, a3_38 = a3 * 38, a4_19 = a4 * 19;
+
+        UInt128 h0 = ((UInt128)a0 * a0) + ((UInt128)a1_38 * a4) + ((UInt128)a2_38 * a3);
+        UInt128 h1 = ((UInt128)a0_2 * a1) + ((UInt128)a2_38 * a4) + ((UInt128)(a3 * 19) * a3);
+        UInt128 h2 = ((UInt128)a0_2 * a2) + ((UInt128)a1 * a1) + ((UInt128)a3_38 * a4);
+        UInt128 h3 = ((UInt128)a0_2 * a3) + ((UInt128)a1_2 * a2) + ((UInt128)a4_19 * a4);
+        UInt128 h4 = ((UInt128)a0_2 * a4) + ((UInt128)a1_2 * a3) + ((UInt128)a2 * a2);
+
+        ulong c = (ulong)(h0 >> 51); ulong r0 = (ulong)h0 & Mask51;
+        h1 += c; c = (ulong)(h1 >> 51); ulong r1 = (ulong)h1 & Mask51;
+        h2 += c; c = (ulong)(h2 >> 51); ulong r2 = (ulong)h2 & Mask51;
+        h3 += c; c = (ulong)(h3 >> 51); ulong r3 = (ulong)h3 & Mask51;
+        h4 += c; c = (ulong)(h4 >> 51); ulong r4 = (ulong)h4 & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#else
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3, a4 = a.L4;
+        ulong a0_2 = a0 * 2, a1_2 = a1 * 2;
+        ulong a1_38 = a1 * 38, a2_38 = a2 * 38, a3_38 = a3 * 38, a4_19 = a4 * 19;
+
+        U128 h0 = U128.Mul(a0, a0) + U128.Mul(a1_38, a4) + U128.Mul(a2_38, a3);
+        U128 h1 = U128.Mul(a0_2, a1) + U128.Mul(a2_38, a4) + U128.Mul(a3 * 19, a3);
+        U128 h2 = U128.Mul(a0_2, a2) + U128.Mul(a1, a1) + U128.Mul(a3_38, a4);
+        U128 h3 = U128.Mul(a0_2, a3) + U128.Mul(a1_2, a2) + U128.Mul(a4_19, a4);
+        U128 h4 = U128.Mul(a0_2, a4) + U128.Mul(a1_2, a3) + U128.Mul(a2, a2);
+
+        ulong c = h0.ShiftRight51(); ulong r0 = h0.Lo & Mask51;
+        h1 = h1.Add(c); c = h1.ShiftRight51(); ulong r1 = h1.Lo & Mask51;
+        h2 = h2.Add(c); c = h2.ShiftRight51(); ulong r2 = h2.Lo & Mask51;
+        h3 = h3.Add(c); c = h3.ShiftRight51(); ulong r3 = h3.Lo & Mask51;
+        h4 = h4.Add(c); c = h4.ShiftRight51(); ulong r4 = h4.Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#endif
     }
 
-    private static void Inv25519(ref Gf16 o, in Gf16 i)
+    private static void FeSqrN(ref Fe51 a, int count)
     {
-        Gf16 c = i;
+        for (var i = 0; i < count; i++)
+        {
+            FeSqr(out a, in a);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeCSwap(ref Fe51 a, ref Fe51 b, int swap)
+    {
+        ulong mask = unchecked(0UL - (ulong)(swap & 1));
+        ulong t;
+        t = mask & (a.L0 ^ b.L0); a.L0 ^= t; b.L0 ^= t;
+        t = mask & (a.L1 ^ b.L1); a.L1 ^= t; b.L1 ^= t;
+        t = mask & (a.L2 ^ b.L2); a.L2 ^= t; b.L2 ^= t;
+        t = mask & (a.L3 ^ b.L3); a.L3 ^= t; b.L3 ^= t;
+        t = mask & (a.L4 ^ b.L4); a.L4 ^= t; b.L4 ^= t;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeCMov(ref Fe51 r, in Fe51 x, int move)
+    {
+        ulong mask = unchecked(0UL - (ulong)(move & 1));
+        r.L0 ^= mask & (r.L0 ^ x.L0);
+        r.L1 ^= mask & (r.L1 ^ x.L1);
+        r.L2 ^= mask & (r.L2 ^ x.L2);
+        r.L3 ^= mask & (r.L3 ^ x.L3);
+        r.L4 ^= mask & (r.L4 ^ x.L4);
+    }
+
+    private static void FeFromBytes(out Fe51 r, ReadOnlySpan<byte> s)
+    {
+        ulong w0 = ReadUInt64LE(s, 0);
+        ulong w1 = ReadUInt64LE(s, 6);
+        ulong w2 = ReadUInt64LE(s, 12);
+        ulong w3 = ReadUInt64LE(s, 19);
+        ulong w4 = ReadUInt64LE(s, 24);
+
+        r.L0 = w0 & Mask51;
+        r.L1 = (w1 >> 3) & Mask51;
+        r.L2 = (w2 >> 6) & Mask51;
+        r.L3 = (w3 >> 1) & Mask51;
+        r.L4 = (w4 >> 12) & Mask51;
+    }
+
+    private static void FeCanonicalize(ref Fe51 h)
+    {
+        FeCarry(ref h);
+        FeCarry(ref h);
+
+        // Compute q = (h + 19) >> 255
+        ulong q = (h.L0 + 19) >> 51;
+        q = (h.L1 + q) >> 51;
+        q = (h.L2 + q) >> 51;
+        q = (h.L3 + q) >> 51;
+        q = (h.L4 + q) >> 51;
+
+        h.L0 += 19 * q;
+        ulong c = h.L0 >> 51; h.L0 &= Mask51;
+        h.L1 += c; c = h.L1 >> 51; h.L1 &= Mask51;
+        h.L2 += c; c = h.L2 >> 51; h.L2 &= Mask51;
+        h.L3 += c; c = h.L3 >> 51; h.L3 &= Mask51;
+        h.L4 += c; h.L4 &= Mask51;
+    }
+
+    private static void FeToBytes(Span<byte> s, in Fe51 input)
+    {
+        var h = input;
+        FeCanonicalize(ref h);
+
+        ulong h0 = h.L0, h1 = h.L1, h2 = h.L2, h3 = h.L3, h4 = h.L4;
+        WriteUInt64LE(s, 0, h0 | (h1 << 51));
+        WriteUInt64LE(s, 8, (h1 >> 13) | (h2 << 38));
+        WriteUInt64LE(s, 16, (h2 >> 26) | (h3 << 25));
+        WriteUInt64LE(s, 24, (h3 >> 39) | (h4 << 12));
+    }
+
+    private static bool FeIsZero(in Fe51 input)
+    {
+        var h = input;
+        FeCanonicalize(ref h);
+        return (h.L0 | h.L1 | h.L2 | h.L3 | h.L4) == 0;
+    }
+
+    private static int FeIsNegative(in Fe51 input)
+    {
+        var h = input;
+        FeCanonicalize(ref h);
+        return (int)(h.L0 & 1);
+    }
+
+    // Optimal ref10 addition chain: 250 squarings + 10 muls -> returns z^(2^250 - 1)
+    private static void FePow250Minus1(out Fe51 t8, in Fe51 z, out Fe51 z11)
+    {
+        FeSqr(out var t0, in z);        // 2^1
+        FeSqr(out var t1a, in t0);      // 2^2
+        FeSqr(out var t1b, in t1a);     // 2^3
+        FeMul(out var t1c, in z, in t1b);   // 2^3 + 1 = 9
+        FeMul(out z11, in t0, in t1c);      // 9 + 2 = 11
+        FeSqr(out var t2a, in z11);         // 22
+        FeMul(out var t1, in t1c, in t2a);  // 2^5 - 1
+
+        var t2 = t1; FeSqrN(ref t2, 5);
+        FeMul(out t2, in t2, in t1);    // 2^10 - 1
+
+        var t3 = t2; FeSqrN(ref t3, 10);
+        FeMul(out t3, in t3, in t2);    // 2^20 - 1
+
+        var t4 = t3; FeSqrN(ref t4, 20);
+        FeMul(out t4, in t4, in t3);    // 2^40 - 1
+
+        var t5 = t4; FeSqrN(ref t5, 10);
+        FeMul(out t5, in t5, in t2);    // 2^50 - 1
+
+        var t6 = t5; FeSqrN(ref t6, 50);
+        FeMul(out t6, in t6, in t5);    // 2^100 - 1
+
+        var t7 = t6; FeSqrN(ref t7, 100);
+        FeMul(out t7, in t7, in t6);    // 2^200 - 1
+
+        t8 = t7; FeSqrN(ref t8, 50);
+        FeMul(out t8, in t8, in t5);    // 2^250 - 1
+    }
+
+    private static void FeInvert(out Fe51 r, in Fe51 z)
+    {
+        FePow250Minus1(out var t, in z, out var z11);
+        FeSqrN(ref t, 5);
+        FeMul(out r, in t, in z11);
+    }
+
+    private static void FePow2523(out Fe51 r, in Fe51 z)
+    {
+        FePow250Minus1(out var t, in z, out _);
+        FeSqrN(ref t, 2);
+        FeMul(out r, in t, in z);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Extended Twisted Edwards Coordinates (a = -1)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private static void SetIdentity(out PointExt r)
+    {
+        r.X = FeZero;
+        r.Y = FeOne;
+        r.Z = FeOne;
+        r.T = FeZero;
+    }
+
+    private static void ToPrecomp(out PointPrecomp r, in PointExt p)
+    {
+        FeInvert(out var zInv, in p.Z);
+        FeMul(out var x, in p.X, in zInv);
+        FeMul(out var y, in p.Y, in zInv);
+        FeAdd(out r.YPlusX, in y, in x);
+        FeSub(out r.YMinusX, in y, in x);
+        FeMul(out var xy, in x, in y);
+        FeMul(out r.XY2d, in xy, in ExactD2);
+    }
+
+    private static void ToCached(out PointCached r, in PointExt p)
+    {
+        FeAdd(out r.YPlusX, in p.Y, in p.X);
+        FeSub(out r.YMinusX, in p.Y, in p.X);
+        r.Z = p.Z;
+        FeMul(out r.T2d, in p.T, in ExactD2);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PointDouble(ref PointExt r)
+    {
+        FeSqr(out var a, in r.X);
+        FeSqr(out var b, in r.Y);
+        FeSqr(out var c0, in r.Z);
+        FeAdd(out var c, in c0, in c0);
+        FeNeg(out var d, in a);
+        FeAdd(out var xpy, in r.X, in r.Y);
+        FeSqr(out var e0, in xpy);
+        FeSub(out var e1, in e0, in a);
+        FeSub(out var e, in e1, in b);
+        FeAdd(out var g, in d, in b);
+        FeSub(out var f, in g, in c);
+        FeSub(out var h, in d, in b);
+
+        FeMul(out r.X, in e, in f);
+        FeMul(out r.Y, in g, in h);
+        FeMul(out r.Z, in f, in g);
+        FeMul(out r.T, in e, in h);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PointAddPrecomp(ref PointExt r, in PointPrecomp q, bool negate)
+    {
+        FeSub(out var ymx1, in r.Y, in r.X);
+        FeAdd(out var ypx1, in r.Y, in r.X);
+        Fe51 a, b, f, g;
+        FeMul(out var c, in r.T, in q.XY2d);
+        FeAdd(out var d, in r.Z, in r.Z);
+        if (negate)
+        {
+            FeMul(out a, in ymx1, in q.YPlusX);
+            FeMul(out b, in ypx1, in q.YMinusX);
+            FeAdd(out f, in d, in c);
+            FeSub(out g, in d, in c);
+        }
+        else
+        {
+            FeMul(out a, in ymx1, in q.YMinusX);
+            FeMul(out b, in ypx1, in q.YPlusX);
+            FeSub(out f, in d, in c);
+            FeAdd(out g, in d, in c);
+        }
+
+        FeSub(out var e, in b, in a);
+        FeAdd(out var h, in b, in a);
+
+        FeMul(out r.X, in e, in f);
+        FeMul(out r.Y, in g, in h);
+        FeMul(out r.Z, in f, in g);
+        FeMul(out r.T, in e, in h);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PointAddCached(ref PointExt r, in PointCached q, bool negate)
+    {
+        FeSub(out var ymx1, in r.Y, in r.X);
+        FeAdd(out var ypx1, in r.Y, in r.X);
+        Fe51 a, b, f, g;
+        FeMul(out var c, in r.T, in q.T2d);
+        FeMul(out var d0, in r.Z, in q.Z);
+        FeAdd(out var d, in d0, in d0);
+        if (negate)
+        {
+            FeMul(out a, in ymx1, in q.YPlusX);
+            FeMul(out b, in ypx1, in q.YMinusX);
+            FeAdd(out f, in d, in c);
+            FeSub(out g, in d, in c);
+        }
+        else
+        {
+            FeMul(out a, in ymx1, in q.YMinusX);
+            FeMul(out b, in ypx1, in q.YPlusX);
+            FeSub(out f, in d, in c);
+            FeAdd(out g, in d, in c);
+        }
+
+        FeSub(out var e, in b, in a);
+        FeAdd(out var h, in b, in a);
+
+        FeMul(out r.X, in e, in f);
+        FeMul(out r.Y, in g, in h);
+        FeMul(out r.Z, in f, in g);
+        FeMul(out r.T, in e, in h);
+    }
+
+    private static void PointAdd(ref PointExt r, in PointExt q)
+    {
+        ToCached(out var cached, in q);
+        PointAddCached(ref r, in cached, negate: false);
+    }
+
+    private static void PackPoint(Span<byte> r, in PointExt p)
+    {
+        FeInvert(out var zInv, in p.Z);
+        FeMul(out var x, in p.X, in zInv);
+        FeMul(out var y, in p.Y, in zInv);
+        FeToBytes(r, in y);
+        r[31] ^= (byte)(FeIsNegative(in x) << 7);
+    }
+
+    private static bool UnpackNeg(out PointExt r, ReadOnlySpan<byte> p)
+    {
+        r = default;
+        r.Z = FeOne;
+        FeFromBytes(out r.Y, p);
+
+        FeSqr(out var y2, in r.Y);
+        FeMul(out var y2d, in y2, in ExactD);
+        FeSub(out var num, in y2, in FeOne);
+        FeAdd(out var den, in FeOne, in y2d);
+
+        FeSqr(out var den2, in den);
+        FeSqr(out var den4, in den2);
+        FeMul(out var den6, in den4, in den2);
+        FeMul(out var t0, in den6, in num);
+        FeMul(out var t1, in t0, in den);
+
+        FePow2523(out var t2, in t1);
+        FeMul(out var t3, in t2, in num);
+        FeMul(out var t4, in t3, in den);
+        FeMul(out var t5, in t4, in den);
+        FeMul(out r.X, in t5, in den);
+
+        FeSqr(out var chk0, in r.X);
+        FeMul(out var chk1, in chk0, in den);
+        FeSub(out var diff, in chk1, in num);
+        if (!FeIsZero(in diff))
+        {
+            FeMul(out r.X, in r.X, in ExactSqrtM1);
+        }
+
+        FeSqr(out var chk2, in r.X);
+        FeMul(out var chk3, in chk2, in den);
+        FeSub(out diff, in chk3, in num);
+        if (!FeIsZero(in diff))
+        {
+            return false;
+        }
+
+        if (FeIsNegative(in r.X) == (p[31] >> 7))
+        {
+            FeNeg(out r.X, in r.X);
+        }
+
+        FeMul(out r.T, in r.X, in r.Y);
+        return true;
+    }
+
+    /// <summary>
+    /// Constant-time fixed-base scalar multiplication <c>[s]B</c> using the 32x8 precomputed table
+    /// (64 signed radix-16 digits -> 64 mixed adds + 4 doublings).
+    /// </summary>
+    private static void ScalarBase(out PointExt r, ReadOnlySpan<byte> s)
+    {
+        Span<int> e = stackalloc int[64];
         try
         {
-            for (var a = 253; a >= 0; a--)
+            for (var i = 0; i < 32; i++)
             {
-                S(ref c, in c);
-                if (a is not 2 and not 4)
+                e[2 * i] = s[i] & 0x0F;
+                e[(2 * i) + 1] = (s[i] >> 4) & 0x0F;
+            }
+
+            var carry = 0;
+            for (var i = 0; i < 63; i++)
+            {
+                e[i] += carry;
+                carry = (e[i] + 8) >> 4;
+                e[i] -= carry << 4;
+            }
+
+            e[63] += carry;
+            var overflowCarry = (e[63] + 8) >> 4;
+            e[63] -= overflowCarry << 4;
+
+            SetIdentity(out r);
+            PointPrecomp t;
+
+            // Odd digits (indices 1, 3, ..., 63)
+            for (var i = 1; i < 64; i += 2)
+            {
+                SelectPrecomp(out t, i >> 1, e[i]);
+                PointAddPrecomp(ref r, in t, negate: false);
+            }
+
+            // Multiply by 16
+            PointDouble(ref r);
+            PointDouble(ref r);
+            PointDouble(ref r);
+            PointDouble(ref r);
+
+            // Even digits (indices 0, 2, ..., 62)
+            for (var i = 0; i < 64; i += 2)
+            {
+                SelectPrecomp(out t, i >> 1, e[i]);
+                PointAddPrecomp(ref r, in t, negate: false);
+            }
+
+            // If bit 255 carried out (16^64 = 2^256), add 2^256 * B in constant time
+            t = PrecompIdentity;
+            CMovPrecomp(ref t, in Base2Pow256, overflowCarry & 1);
+            PointAddPrecomp(ref r, in t, negate: false);
+        }
+        finally
+        {
+            for (var i = 0; i < 64; i++)
+            {
+                e[i] = 0;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SelectPrecomp(out PointPrecomp t, int pos, int b)
+    {
+        var bnegative = (int)((uint)b >> 31);
+        var babs = b - ((-bnegative) & (b << 1));
+
+        t = PrecompIdentity;
+        var baseOffset = pos * 8;
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 0], Equal(babs, 1));
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 1], Equal(babs, 2));
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 2], Equal(babs, 3));
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 3], Equal(babs, 4));
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 4], Equal(babs, 5));
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 5], Equal(babs, 6));
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 6], Equal(babs, 7));
+        CMovPrecomp(ref t, in BaseTable[baseOffset + 7], Equal(babs, 8));
+
+        FeCSwap(ref t.YPlusX, ref t.YMinusX, bnegative);
+        FeNeg(out var negXy2d, in t.XY2d);
+        FeCMov(ref t.XY2d, in negXy2d, bnegative);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Equal(int a, int b)
+    {
+        var x = (uint)(a ^ b);
+        return (int)((x - 1) >> 31);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CMovPrecomp(ref PointPrecomp t, in PointPrecomp u, int move)
+    {
+        FeCMov(ref t.YPlusX, in u.YPlusX, move);
+        FeCMov(ref t.YMinusX, in u.YMinusX, move);
+        FeCMov(ref t.XY2d, in u.XY2d, move);
+    }
+
+    /// <summary>
+    /// Variable-time width-5/6 wNAF Strauss double-scalar multiplication <c>[s]B + [a]A</c>
+    /// for public signature verification inputs only.
+    /// </summary>
+    private static void DoubleScalarMultBaseAndPoint(
+        out PointExt r,
+        in PointExt aPoint,
+        ReadOnlySpan<byte> aScalar,
+        ReadOnlySpan<byte> bScalar)
+    {
+        Span<sbyte> aNaf = stackalloc sbyte[257];
+        Span<sbyte> bNaf = stackalloc sbyte[257];
+        ComputeWnaf(aScalar, width: 5, aNaf);
+        ComputeWnaf(bScalar, width: 6, bNaf);
+
+        // Precompute odd multiples [1]A, [3]A, ..., [15]A
+        Span<PointCached> aTable = stackalloc PointCached[8];
+        var twoA = aPoint;
+        PointDouble(ref twoA);
+        ToCached(out var twoACached, in twoA);
+        var oddA = aPoint;
+        for (var i = 0; i < 8; i++)
+        {
+            ToCached(out aTable[i], in oddA);
+            if (i < 7)
+            {
+                PointAddCached(ref oddA, in twoACached, negate: false);
+            }
+        }
+
+        var top = 256;
+        while (top > 0 && aNaf[top] == 0 && bNaf[top] == 0)
+        {
+            top--;
+        }
+
+        SetIdentity(out r);
+        for (var i = top; i >= 0; i--)
+        {
+            PointDouble(ref r);
+
+            var ad = aNaf[i];
+            if (ad > 0)
+            {
+                PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
+            }
+            else if (ad < 0)
+            {
+                PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
+            }
+
+            var bd = bNaf[i];
+            if (bd > 0)
+            {
+                PointAddPrecomp(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+            }
+            else if (bd < 0)
+            {
+                PointAddPrecomp(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+            }
+        }
+    }
+
+    private static void ComputeWnaf(ReadOnlySpan<byte> scalar32, int width, Span<sbyte> naf)
+    {
+        var half = 1 << (width - 1);
+        var window = 1 << width;
+        var mask = (ulong)(window - 1);
+
+        ulong w0 = ReadUInt64LE(scalar32, 0);
+        ulong w1 = ReadUInt64LE(scalar32, 8);
+        ulong w2 = ReadUInt64LE(scalar32, 16);
+        ulong w3 = ReadUInt64LE(scalar32, 24);
+        ulong w4 = 0;
+
+        for (var i = 0; i <= 256; i++)
+        {
+            if ((w0 & 1) != 0)
+            {
+                var d = (int)(w0 & mask);
+                if (d >= half)
                 {
-                    M(ref c, in c, in i);
+                    d -= window;
+                }
+
+                naf[i] = (sbyte)d;
+                if (d > 0)
+                {
+                    w0 -= (ulong)d;
+                }
+                else
+                {
+                    ulong add = (ulong)(-d);
+                    ulong prev = w0;
+                    w0 += add;
+                    if (w0 < prev)
+                    {
+                        if (++w1 == 0 && ++w2 == 0 && ++w3 == 0)
+                        {
+                            w4++;
+                        }
+                    }
                 }
             }
-
-            o = c;
-        }
-        finally
-        {
-            c.Clear();
-        }
-    }
-
-    private static void Pow2523(ref Gf16 o, in Gf16 i)
-    {
-        Gf16 c = i;
-        try
-        {
-            for (var a = 250; a >= 0; a--)
+            else
             {
-                S(ref c, in c);
-                if (a != 1)
-                {
-                    M(ref c, in c, in i);
-                }
+                naf[i] = 0;
             }
 
-            o = c;
-        }
-        finally
-        {
-            c.Clear();
+            w0 = (w0 >> 1) | (w1 << 63);
+            w1 = (w1 >> 1) | (w2 << 63);
+            w2 = (w2 >> 1) | (w3 << 63);
+            w3 = (w3 >> 1) | (w4 << 63);
+            w4 >>= 1;
         }
     }
 
-    private static void Pack(Span<byte> r, in Point4 p)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadUInt64LE(ReadOnlySpan<byte> s, int offset) =>
+        s[offset]
+        | ((ulong)s[offset + 1] << 8)
+        | ((ulong)s[offset + 2] << 16)
+        | ((ulong)s[offset + 3] << 24)
+        | ((ulong)s[offset + 4] << 32)
+        | ((ulong)s[offset + 5] << 40)
+        | ((ulong)s[offset + 6] << 48)
+        | ((ulong)s[offset + 7] << 56);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteUInt64LE(Span<byte> d, int offset, ulong v)
     {
-        Gf16 tx = default;
-        Gf16 ty = default;
-        Gf16 zi = default;
-        try
-        {
-            Inv25519(ref zi, in p.Z);
-            M(ref tx, in p.X, in zi);
-            M(ref ty, in p.Y, in zi);
-
-            Pack25519(r, in ty);
-            r[31] ^= (byte)(Par25519(in tx) << 7);
-        }
-        finally
-        {
-            tx.Clear();
-            ty.Clear();
-            zi.Clear();
-        }
+        d[offset] = (byte)v;
+        d[offset + 1] = (byte)(v >> 8);
+        d[offset + 2] = (byte)(v >> 16);
+        d[offset + 3] = (byte)(v >> 24);
+        d[offset + 4] = (byte)(v >> 32);
+        d[offset + 5] = (byte)(v >> 40);
+        d[offset + 6] = (byte)(v >> 48);
+        d[offset + 7] = (byte)(v >> 56);
     }
 
-    private static int Par25519(in Gf16 a)
+#if !NET8_0_OR_GREATER
+    private readonly struct U128
     {
-        Span<byte> d = stackalloc byte[32];
-        try
+        internal readonly ulong Lo;
+        internal readonly ulong Hi;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal U128(ulong lo, ulong hi)
         {
-            Pack25519(d, in a);
-            return d[0] & 1;
+            Lo = lo;
+            Hi = hi;
         }
-        finally
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static U128 Mul(ulong x, ulong y)
         {
-            SecureMemoryOperations.SecureClear(d);
+            ulong xl = (uint)x;
+            ulong xh = x >> 32;
+            ulong yl = (uint)y;
+            ulong yh = y >> 32;
+
+            ulong p0 = xl * yl;
+            ulong p1 = xl * yh;
+            ulong p2 = xh * yl;
+            ulong p3 = xh * yh;
+
+            ulong mid = (p0 >> 32) + (uint)p1 + (uint)p2;
+            ulong lo = (p0 & 0xFFFFFFFFUL) | (mid << 32);
+            ulong hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+            return new U128(lo, hi);
         }
+
+        /// <summary>Adds two 128-bit unsigned integers.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static U128 operator +(U128 a, U128 b)
+        {
+            ulong lo = a.Lo + b.Lo;
+            ulong carry = lo < a.Lo ? 1UL : 0UL;
+            return new U128(lo, a.Hi + b.Hi + carry);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal U128 Add(ulong value)
+        {
+            ulong lo = Lo + value;
+            ulong carry = lo < Lo ? 1UL : 0UL;
+            return new U128(lo, Hi + carry);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal ulong ShiftRight51() => (Lo >> 51) | (Hi << 13);
     }
-
-    private static bool Unpackneg(ref Point4 r, ReadOnlySpan<byte> p)
-    {
-        Gf16 t = default;
-        Gf16 chk = default;
-        Gf16 num = default;
-        Gf16 den = default;
-        Gf16 den2 = default;
-        Gf16 den4 = default;
-        Gf16 den6 = default;
-        try
-        {
-            r.Z = Gf1;
-            Unpack25519(out r.Y, p);
-            S(ref num, in r.Y);
-            M(ref den, in num, in GfD);
-            Z(ref num, in num, in r.Z);
-            A(ref den, in r.Z, in den);
-
-            S(ref den2, in den);
-            S(ref den4, in den2);
-            M(ref den6, in den4, in den2);
-            M(ref t, in den6, in num);
-            M(ref t, in t, in den);
-
-            Pow2523(ref t, in t);
-            M(ref t, in t, in num);
-            M(ref t, in t, in den);
-            M(ref t, in t, in den);
-            M(ref r.X, in t, in den);
-
-            S(ref chk, in r.X);
-            M(ref chk, in chk, in den);
-            if (!Neq25519(in chk, in num))
-            {
-                M(ref r.X, in r.X, in GfI);
-            }
-
-            S(ref chk, in r.X);
-            M(ref chk, in chk, in den);
-            if (!Neq25519(in chk, in num))
-            {
-                return false;
-            }
-
-            if (Par25519(in r.X) == (p[31] >> 7))
-            {
-                Z(ref r.X, in Gf0, in r.X);
-            }
-
-            M(ref r.T, in r.X, in r.Y);
-            return true;
-        }
-        finally
-        {
-            t.Clear();
-            chk.Clear();
-            num.Clear();
-            den.Clear();
-            den2.Clear();
-            den4.Clear();
-            den6.Clear();
-        }
-    }
-
-    private static bool Neq25519(in Gf16 a, in Gf16 b)
-    {
-        Span<byte> c = stackalloc byte[32];
-        Span<byte> d = stackalloc byte[32];
-        try
-        {
-            Pack25519(c, in a);
-            Pack25519(d, in b);
-            return CryptoVerify32(c, d);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(c);
-            SecureMemoryOperations.SecureClear(d);
-        }
-    }
-
-    private static void Add(ref Point4 p, in Point4 q)
-    {
-        Gf16 a = default;
-        Gf16 b = default;
-        Gf16 c = default;
-        Gf16 d = default;
-        Gf16 e = default;
-        Gf16 f = default;
-        Gf16 g = default;
-        Gf16 h = default;
-        Gf16 t = default;
-        try
-        {
-            Z(ref a, in p.Y, in p.X);
-            Z(ref t, in q.Y, in q.X);
-            M(ref a, in a, in t);
-            A(ref b, in p.X, in p.Y);
-            A(ref t, in q.X, in q.Y);
-            M(ref b, in b, in t);
-            M(ref c, in p.T, in q.T);
-            M(ref c, in c, in GfD2);
-            M(ref d, in p.Z, in q.Z);
-            A(ref d, in d, in d);
-            Z(ref e, in b, in a);
-            Z(ref f, in d, in c);
-            A(ref g, in d, in c);
-            A(ref h, in b, in a);
-
-            M(ref p.X, in e, in f);
-            M(ref p.Y, in h, in g);
-            M(ref p.Z, in g, in f);
-            M(ref p.T, in e, in h);
-        }
-        finally
-        {
-            a.Clear();
-            b.Clear();
-            c.Clear();
-            d.Clear();
-            e.Clear();
-            f.Clear();
-            g.Clear();
-            h.Clear();
-            t.Clear();
-        }
-    }
-
-    private static void Cswap(ref Point4 p, ref Point4 q, int b)
-    {
-        Sel25519(ref p.X, ref q.X, b);
-        Sel25519(ref p.Y, ref q.Y, b);
-        Sel25519(ref p.Z, ref q.Z, b);
-        Sel25519(ref p.T, ref q.T, b);
-    }
-
-    private static void Scalarbase(ref Point4 p, ReadOnlySpan<byte> s)
-    {
-        Point4 q = default;
-        try
-        {
-            q.X = GfX;
-            q.Y = GfY;
-            q.Z = Gf1;
-            M(ref q.T, in GfX, in GfY);
-
-            Scalarmult(ref p, ref q, s);
-        }
-        finally
-        {
-            q.Clear();
-        }
-    }
-
-    private static void Scalarmult(ref Point4 p, ref Point4 q, ReadOnlySpan<byte> s)
-    {
-        p.X = Gf0;
-        p.Y = Gf1;
-        p.Z = Gf1;
-        p.T = Gf0;
-
-        for (var i = 255; i >= 0; i--)
-        {
-            var b = (s[i / 8] >> (i & 7)) & 1;
-            Cswap(ref p, ref q, b);
-            Add(ref q, in p);
-            Add(ref p, in p);
-            Cswap(ref p, ref q, b);
-        }
-    }
+#endif
 
     private static void ModL(Span<byte> r, int roff, Span<long> x)
     {
@@ -1456,6 +1666,7 @@ internal sealed partial class Ed25519Impl
                 carry = (x[j] + 128) >> 8;
                 x[j] -= carry << 8;
             }
+
             x[i - 12] += carry;
             x[i] = 0;
         }
@@ -1489,6 +1700,7 @@ internal sealed partial class Ed25519Impl
             {
                 x[i] = r[i];
             }
+
             r.Clear();
             ModL(r, 0, x);
         }
@@ -1496,15 +1708,6 @@ internal sealed partial class Ed25519Impl
         {
             SecureMemoryOperations.SecureClear(x);
         }
-    }
-
-    /// <summary>
-    /// Performs constant-time comparison of two 32-byte spans.
-    /// Uses SecureMemoryOperations.ConstantTimeEquals for timing attack resistance.
-    /// </summary>
-    private static bool CryptoVerify32(ReadOnlySpan<byte> x, ReadOnlySpan<byte> y)
-    {
-        return SecureMemoryOperations.ConstantTimeEquals(x[..32], y[..32]);
     }
 
     private static void Sha512(ReadOnlySpan<byte> data, Span<byte> destination)
@@ -1538,6 +1741,7 @@ internal sealed partial class Ed25519Impl
             {
                 SecureMemoryOperations.SecureClear(buffer);
             }
+
             return;
         }
 
@@ -1556,6 +1760,7 @@ internal sealed partial class Ed25519Impl
                 SecureMemoryOperations.SecureClear(rented.AsSpan(0, totalLength));
                 ArrayPool<byte>.Shared.Return(rented);
             }
+
             return;
         }
 #endif
@@ -1564,10 +1769,6 @@ internal sealed partial class Ed25519Impl
         AppendSpan(hasher, part1);
         AppendSpan(hasher, part2);
         FinishHash(hasher, destination);
-#elif NETSTANDARD2_1
-        hasher.AppendData(part1);
-        hasher.AppendData(part2);
-        hasher.TryGetHashAndReset(destination, out _);
 #else
         hasher.AppendData(part1);
         hasher.AppendData(part2);
@@ -1597,6 +1798,7 @@ internal sealed partial class Ed25519Impl
             {
                 SecureMemoryOperations.SecureClear(buffer);
             }
+
             return;
         }
 
@@ -1616,6 +1818,7 @@ internal sealed partial class Ed25519Impl
                 SecureMemoryOperations.SecureClear(rented.AsSpan(0, totalLength));
                 ArrayPool<byte>.Shared.Return(rented);
             }
+
             return;
         }
 #endif
@@ -1625,11 +1828,6 @@ internal sealed partial class Ed25519Impl
         AppendSpan(hasher, part2);
         AppendSpan(hasher, part3);
         FinishHash(hasher, destination);
-#elif NETSTANDARD2_1
-        hasher.AppendData(part1);
-        hasher.AppendData(part2);
-        hasher.AppendData(part3);
-        hasher.TryGetHashAndReset(destination, out _);
 #else
         hasher.AppendData(part1);
         hasher.AppendData(part2);
@@ -1666,6 +1864,7 @@ internal sealed partial class Ed25519Impl
             {
                 SecureMemoryOperations.SecureClear(buffer);
             }
+
             return;
         }
 
@@ -1690,6 +1889,7 @@ internal sealed partial class Ed25519Impl
                 SecureMemoryOperations.SecureClear(rented.AsSpan(0, totalLength));
                 ArrayPool<byte>.Shared.Return(rented);
             }
+
             return;
         }
 #endif

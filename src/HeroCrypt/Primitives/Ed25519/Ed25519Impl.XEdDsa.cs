@@ -15,12 +15,12 @@ internal sealed partial class Ed25519Impl
         Span<byte> nonce = stackalloc byte[64];
         Span<byte> challenge = stackalloc byte[64];
         Span<long> work = stackalloc long[64];
-        Point4 point = default;
+        PointExt point = default;
         try
         {
             clampedPrivateKey.CopyTo(scalar);
-            Scalarbase(ref point, scalar);
-            Pack(publicKey, in point);
+            ScalarBase(out point, scalar);
+            PackPoint(publicKey, in point);
             var sign = publicKey[31] >> 7;
             for (var i = 0; i < 32; i++) work[i] = -scalar[i];
             ModL(negative, 0, work);
@@ -34,9 +34,9 @@ internal sealed partial class Ed25519Impl
             Sha512(prefix, scalar, message, randomness, nonce);
             Reduce(nonce);
 
-            Scalarbase(ref point, nonce);
+            ScalarBase(out point, nonce[..32]);
             var signature = new byte[64];
-            Pack(signature, in point);
+            PackPoint(signature, in point);
 
             Sha512(signature.AsSpan(0, 32), publicKey, message, challenge);
             Reduce(challenge);
@@ -57,7 +57,6 @@ internal sealed partial class Ed25519Impl
             SecureMemoryOperations.SecureClear(nonce);
             SecureMemoryOperations.SecureClear(challenge);
             SecureMemoryOperations.SecureClear(work);
-            point.Clear();
         }
     }
 
@@ -73,41 +72,26 @@ internal sealed partial class Ed25519Impl
         foreach (var key in XEdLowOrder)
             if (SecureMemoryOperations.ConstantTimeEquals(key, montgomeryPublicKey)) return false;
 
-        Gf16 u = default;
-        Gf16 numerator = default;
-        Gf16 denominator = default;
-        Gf16 inverse = default;
         Span<byte> ed = stackalloc byte[32];
-        Span<byte> x = stackalloc byte[32];
-        Point4 publicPoint = default;
-        Point4 rPoint = default;
         try
         {
-            Unpack25519(out u, montgomeryPublicKey);
-            Z(ref numerator, in u, in Gf1);
-            A(ref denominator, in u, in Gf1);
-            Inv25519(ref inverse, in denominator);
-            M(ref numerator, in numerator, in inverse);
-            Pack25519(ed, in numerator);
+            FeFromBytes(out var u, montgomeryPublicKey);
+            FeSub(out var numerator, in u, in FeOne);
+            FeAdd(out var denominator, in u, in FeOne);
+            FeInvert(out var inverse, in denominator);
+            FeMul(out numerator, in numerator, in inverse);
+            FeToBytes(ed, in numerator);
 
-            if (!Unpackneg(ref publicPoint, ed) || !Unpackneg(ref rPoint, signature[..32]))
+            if (!UnpackNeg(out _, ed) || !UnpackNeg(out var rPoint, signature[..32]))
                 return false;
             // Reject the noncanonical sign-one encoding of a point whose x is zero.
-            Pack25519(x, in rPoint.X);
-            if ((signature[31] & 128) != 0 && IsAllZero32(x))
+            if ((signature[31] & 128) != 0 && FeIsZero(in rPoint.X))
                 return false;
             return Verify(message, signature, ed);
         }
         finally
         {
-            u.Clear();
-            numerator.Clear();
-            denominator.Clear();
-            inverse.Clear();
             SecureMemoryOperations.SecureClear(ed);
-            SecureMemoryOperations.SecureClear(x);
-            publicPoint.Clear();
-            rPoint.Clear();
         }
     }
 

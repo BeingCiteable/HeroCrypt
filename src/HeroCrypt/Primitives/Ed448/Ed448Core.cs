@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using HeroCrypt.Operations;
 using HeroCrypt.Primitives.Sha;
 using HeroCrypt.Security;
@@ -17,8 +16,9 @@ namespace HeroCrypt.Primitives.Ed448;
 /// zero-allocation managed <see cref="KeccakCore"/> SHAKE256 sponge across all target frameworks.
 /// </para>
 /// <para>
-/// Supports 57-byte raw private seeds, 114-byte expanded private keys, 57-byte raw public keys,
-/// and canonical RFC 8410 DER PKCS#8 / SPKI encodings (OID <c>1.3.101.113</c>).
+/// Uses radix-2^56 Goldilocks field arithmetic with Karatsuba multiplication, a constant-time
+/// 4x16 affine sub-comb table for signing/keygen, and width-5 wNAF Strauss double-scalar
+/// multiplication for verification with zero heap allocations.
 /// </para>
 /// </remarks>
 internal sealed class Ed448Core
@@ -72,10 +72,7 @@ internal sealed class Ed448Core
     // OID 1.3.101.113 (id-Ed448) content bytes
     private static readonly byte[] Ed448OidBytes = [0x2B, 0x65, 0x71];
 
-    /// <summary>
-    /// Generates a new Ed448 key pair.
-    /// </summary>
-    /// <returns>A tuple containing the 57-byte private key seed and the 57-byte public key.</returns>
+    /// <summary>Generates a new Ed448 key pair.</summary>
     public (byte[] privateKey, byte[] publicKey) GenerateKeyPair()
     {
         policy.ValidateSignature("ED448");
@@ -86,27 +83,21 @@ internal sealed class Ed448Core
         return (privateKey, publicKey);
     }
 
-    /// <summary>
-    /// Derives the 57-byte public key from a private key (57-byte seed, 114-byte expanded key, or RFC 8410 DER PKCS#8).
-    /// </summary>
+    /// <summary>Derives the 57-byte public key from a private key (57-byte seed, 114-byte expanded key, or RFC 8410 DER PKCS#8).</summary>
     public byte[] DerivePublicKey(ReadOnlySpan<byte> privateKey)
     {
         policy.ValidateSignature("ED448");
         return DerivePublicKeyCore(privateKey);
     }
 
-    /// <summary>
-    /// Statelessly derives the public key from a private key using the current security policy.
-    /// </summary>
+    /// <summary>Statelessly derives the public key from a private key using the current security policy.</summary>
     internal static byte[] DerivePublicKeyStateless(ReadOnlySpan<byte> privateKey)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED448");
         return DerivePublicKeyCore(privateKey);
     }
 
-    /// <summary>
-    /// Statelessly derives the 57-byte Ed448 public key into a caller-provided buffer without heap allocations.
-    /// </summary>
+    /// <summary>Statelessly derives the 57-byte Ed448 public key into a caller-provided buffer with zero heap allocations.</summary>
     internal static bool TryDerivePublicKey(ReadOnlySpan<byte> privateKey, Span<byte> publicKey)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED448");
@@ -128,27 +119,21 @@ internal sealed class Ed448Core
         }
     }
 
-    /// <summary>
-    /// Signs a message using the private key and optional context (0–255 bytes).
-    /// </summary>
+    /// <summary>Signs a message using the private key and optional context (0–255 bytes).</summary>
     public byte[] Sign(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> context = default)
     {
         policy.ValidateSignature("ED448");
         return SignCore(message, privateKey, context);
     }
 
-    /// <summary>
-    /// Statelessly signs a message using the current security policy.
-    /// </summary>
+    /// <summary>Statelessly signs a message using the current security policy.</summary>
     internal static byte[] SignStateless(ReadOnlySpan<byte> message, ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> context = default)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED448");
         return SignCore(message, privateKey, context);
     }
 
-    /// <summary>
-    /// Statelessly signs a message into a caller-provided 114-byte buffer without heap allocations.
-    /// </summary>
+    /// <summary>Statelessly signs a message into a caller-provided 114-byte buffer with zero heap allocations.</summary>
     internal static bool TrySign(
         ReadOnlySpan<byte> message,
         ReadOnlySpan<byte> privateKey,
@@ -176,9 +161,7 @@ internal sealed class Ed448Core
         }
     }
 
-    /// <summary>
-    /// Verifies an Ed448 signature against a message, optional context, and public key (57-byte raw or 69-byte RFC 8410 DER SPKI).
-    /// </summary>
+    /// <summary>Verifies an Ed448 signature against a message, optional context, and public key (57-byte raw or 69-byte RFC 8410 DER SPKI).</summary>
     public bool Verify(
         ReadOnlySpan<byte> message,
         ReadOnlySpan<byte> signature,
@@ -189,9 +172,7 @@ internal sealed class Ed448Core
         return VerifyCore(message, signature, publicKey, context);
     }
 
-    /// <summary>
-    /// Statelessly verifies an Ed448 signature using the current security policy.
-    /// </summary>
+    /// <summary>Statelessly verifies an Ed448 signature using the current security policy.</summary>
     internal static bool VerifyStateless(
         ReadOnlySpan<byte> message,
         ReadOnlySpan<byte> signature,
@@ -202,9 +183,7 @@ internal sealed class Ed448Core
         return VerifyCore(message, signature, publicKey, context);
     }
 
-    /// <summary>
-    /// Validates an Ed448 public key format and canonical point encoding using the current security policy.
-    /// </summary>
+    /// <summary>Validates an Ed448 public key format and canonical point encoding using the current security policy.</summary>
     internal static void ValidatePublicKeyStateless(ReadOnlySpan<byte> publicKey)
     {
         SecurityPolicy.CurrentPolicy.ValidateSignature("ED448");
@@ -225,9 +204,7 @@ internal sealed class Ed448Core
         }
     }
 
-    /// <summary>
-    /// Exports an Ed448 private key in canonical 73-byte RFC 8410 DER PKCS#8 format.
-    /// </summary>
+    /// <summary>Exports an Ed448 private key in canonical 73-byte RFC 8410 DER PKCS#8 format.</summary>
     public static byte[] ExportPkcs8PrivateKey(ReadOnlySpan<byte> privateKey)
     {
         Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
@@ -245,9 +222,7 @@ internal sealed class Ed448Core
         }
     }
 
-    /// <summary>
-    /// Exports an Ed448 private key in 114-byte expanded format (<c>seed || publicKey</c>).
-    /// </summary>
+    /// <summary>Exports an Ed448 private key in 114-byte expanded format (<c>seed || publicKey</c>).</summary>
     public static byte[] ExportExpandedPrivateKey(ReadOnlySpan<byte> privateKey)
     {
         Span<byte> seed = stackalloc byte[PRIVATE_KEY_SIZE];
@@ -268,9 +243,7 @@ internal sealed class Ed448Core
         }
     }
 
-    /// <summary>
-    /// Exports an Ed448 public key in canonical 69-byte RFC 8410 DER SubjectPublicKeyInfo format.
-    /// </summary>
+    /// <summary>Exports an Ed448 public key in canonical 69-byte RFC 8410 DER SubjectPublicKeyInfo format.</summary>
     public static byte[] ExportSubjectPublicKeyInfo(ReadOnlySpan<byte> publicKey)
     {
         Span<byte> raw = stackalloc byte[PUBLIC_KEY_SIZE];
@@ -295,10 +268,6 @@ internal sealed class Ed448Core
         }
     }
 
-    /// <summary>
-    /// Strictly extracts the 57-byte Ed448 seed from a 57-byte raw seed, 114-byte expanded key,
-    /// or canonical RFC 8410 DER PKCS#8 <c>PrivateKeyInfo</c>.
-    /// </summary>
     internal static void ExtractSeed(ReadOnlySpan<byte> privateKey, Span<byte> seedDestination)
     {
         if (seedDestination.Length != PRIVATE_KEY_SIZE)
@@ -314,7 +283,6 @@ internal sealed class Ed448Core
 
         if (privateKey.Length == EXPANDED_PRIVATE_KEY_SIZE)
         {
-            // SECURITY: Always derive exclusively from the first 57 bytes (seed).
             privateKey[..PRIVATE_KEY_SIZE].CopyTo(seedDestination);
             return;
         }
@@ -330,10 +298,6 @@ internal sealed class Ed448Core
             nameof(privateKey));
     }
 
-    /// <summary>
-    /// Strictly extracts the 57-byte raw Ed448 public key from a 57-byte raw key or
-    /// canonical 69-byte RFC 8410 DER <c>SubjectPublicKeyInfo</c>.
-    /// </summary>
     internal static void ExtractPublicKey(ReadOnlySpan<byte> publicKey, Span<byte> rawDestination)
     {
         if (rawDestination.Length != PUBLIC_KEY_SIZE)
@@ -567,12 +531,14 @@ internal sealed class Ed448Core
 }
 
 /// <summary>
-/// Pure-managed RFC 8032 §5.2 Ed448 arithmetic over Edwards448-Goldilocks (<c>p = 2^448 - 2^224 - 1</c>)
-/// using 16 x 28-bit field limbs and 14 x 32-bit scalar limbs with zero heap allocations.
+/// High-performance, pure-managed RFC 8032 §5.2 Ed448 arithmetic over Edwards448-Goldilocks
+/// (<c>p = 2^448 - 2^224 - 1</c>) using 8x56-bit Karatsuba field limbs, a constant-time 4x16
+/// affine sub-comb table for signing, and width-5 wNAF Strauss double-scalar multiplication
+/// for verification with zero heap allocations.
 /// </summary>
 internal sealed class Ed448Impl
 {
-    private const ulong Mask28 = 0x0FFFFFFFUL;
+    private const ulong Mask56 = 0x00FF_FFFF_FFFF_FFFFUL;
     private const ulong AbsD = 39081UL;
 
     // ASCII "SigEd448" prefix for dom4(0, context)
@@ -587,7 +553,7 @@ internal sealed class Ed448Impl
         0xffffffffU, 0x3fffffffU
     ];
 
-    // ell = 2^446 - L = 0x8335dc163bb124b65129c96fde933d8d723a70aadc873d6d54a7bb0d (7 little-endian uint32s)
+    // ell = 2^446 - L (7 little-endian uint32s)
     private static readonly uint[] ScalarEll =
     [
         0x54a7bb0dU, 0xdc873d6dU, 0x723a70aaU, 0xde933d8dU,
@@ -597,107 +563,127 @@ internal sealed class Ed448Impl
     // Field prime p = 2^448 - 2^224 - 1 as 56 little-endian bytes
     private static readonly byte[] PrimeBytes = CreatePrimeBytes();
 
-    // Base point B = (Bx, By) in 16 x 28-bit limbs (RFC 8032 §5.2)
-    private static readonly Fe448 BaseX = new(
-        0x70cc05eUL, 0x26a82bcUL, 0x0938e26UL, 0x80e18b0UL,
-        0x511433bUL, 0xf72ab66UL, 0x412ae1aUL, 0xa3d3a46UL,
-        0xa6de324UL, 0x0f1767eUL, 0x4657047UL, 0x36da9e1UL,
-        0x5a622bfUL, 0xed221d1UL, 0x66bed0dUL, 0x4f1970cUL);
+    // Base point B = (Bx, By) in 8x56-bit limbs (RFC 8032 §5.2)
+    private static readonly Fe56 BaseX = new(
+        0x26a82bc70cc05eUL, 0x80e18b00938e26UL,
+        0xf72ab66511433bUL, 0xa3d3a46412ae1aUL,
+        0x0f1767ea6de324UL, 0x36da9e14657047UL,
+        0xed221d15a622bfUL, 0x4f1970c66bed0dUL);
 
-    private static readonly Fe448 BaseY = new(
-        0x230fa14UL, 0x08795bfUL, 0x7c8ad98UL, 0x132c4edUL,
-        0x9c4fdbdUL, 0x1ce67c3UL, 0x73ad3ffUL, 0x05a0c2dUL,
-        0x7789c1eUL, 0xa398408UL, 0xa73736cUL, 0xc7624beUL,
-        0x03756c9UL, 0x2488762UL, 0x16eb6bcUL, 0x693f467UL);
+    private static readonly Fe56 BaseY = new(
+        0x08795bf230fa14UL, 0x132c4ed7c8ad98UL,
+        0x1ce67c39c4fdbdUL, 0x05a0c2d73ad3ffUL,
+        0xa3984087789c1eUL, 0xc7624bea73736cUL,
+        0x248876203756c9UL, 0x693f46716eb6bcUL);
 
-    private static readonly Fe448 FeZero = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly Fe448 FeOne = new(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly Fe56 FeZero = new(0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly Fe56 FeOne = new(1, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly PointAffine AffineIdentity = new() { X = FeZero, Y = FeOne };
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Fe448
+    // Constant-time 4-subcomb affine table (4 sub-combs x 16 entries, teeth spaced by 28 bits)
+    private static readonly PointAffine[] CombTable;
+
+    // Width-5 wNAF verification table: BaseOddTable[k] = (2k + 1) * B for k in 0..7 (1, 3, ..., 15)
+    private static readonly PointAffine[] BaseOddTable;
+
+    private struct Fe56
     {
-        internal ulong V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15;
+        internal ulong L0, L1, L2, L3, L4, L5, L6, L7;
 
-        internal Fe448(
-            ulong v0, ulong v1, ulong v2, ulong v3,
-            ulong v4, ulong v5, ulong v6, ulong v7,
-            ulong v8, ulong v9, ulong v10, ulong v11,
-            ulong v12, ulong v13, ulong v14, ulong v15)
+        internal Fe56(ulong l0, ulong l1, ulong l2, ulong l3, ulong l4, ulong l5, ulong l6, ulong l7)
         {
-            V0 = v0; V1 = v1; V2 = v2; V3 = v3;
-            V4 = v4; V5 = v5; V6 = v6; V7 = v7;
-            V8 = v8; V9 = v9; V10 = v10; V11 = v11;
-            V12 = v12; V13 = v13; V14 = v14; V15 = v15;
-        }
-
-        internal readonly void CopyTo(Span<ulong> destination)
-        {
-            destination[0] = V0; destination[1] = V1; destination[2] = V2; destination[3] = V3;
-            destination[4] = V4; destination[5] = V5; destination[6] = V6; destination[7] = V7;
-            destination[8] = V8; destination[9] = V9; destination[10] = V10; destination[11] = V11;
-            destination[12] = V12; destination[13] = V13; destination[14] = V14; destination[15] = V15;
-        }
-
-        internal static Fe448 FromSpan(ReadOnlySpan<ulong> s) => new(
-            s[0], s[1], s[2], s[3],
-            s[4], s[5], s[6], s[7],
-            s[8], s[9], s[10], s[11],
-            s[12], s[13], s[14], s[15]);
-
-        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-        internal void Clear()
-        {
-            Volatile.Write(ref V0, 0); Volatile.Write(ref V1, 0); Volatile.Write(ref V2, 0); Volatile.Write(ref V3, 0);
-            Volatile.Write(ref V4, 0); Volatile.Write(ref V5, 0); Volatile.Write(ref V6, 0); Volatile.Write(ref V7, 0);
-            Volatile.Write(ref V8, 0); Volatile.Write(ref V9, 0); Volatile.Write(ref V10, 0); Volatile.Write(ref V11, 0);
-            Volatile.Write(ref V12, 0); Volatile.Write(ref V13, 0); Volatile.Write(ref V14, 0); Volatile.Write(ref V15, 0);
-            Thread.MemoryBarrier();
+            L0 = l0; L1 = l1; L2 = l2; L3 = l3;
+            L4 = l4; L5 = l5; L6 = l6; L7 = l7;
         }
     }
 
     private struct Point3
     {
-        internal Fe448 X;
-        internal Fe448 Y;
-        internal Fe448 Z;
+        internal Fe56 X, Y, Z;
+    }
 
-        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-        internal void Clear()
+    private struct PointAffine
+    {
+        internal Fe56 X, Y;
+    }
+
+    static Ed448Impl()
+    {
+        var basePt = new Point3 { X = BaseX, Y = BaseY, Z = FeOne };
+
+        // Precompute tooth bases: tooth[i] = 2^(28*i) * B for i in 0..15
+        var teeth = new Point3[16];
+        var cur = basePt;
+        for (var i = 0; i < 16; i++)
         {
-            X.Clear();
-            Y.Clear();
-            Z.Clear();
+            teeth[i] = cur;
+            if (i < 15)
+            {
+                for (var d = 0; d < 28; d++)
+                {
+                    PointDouble(ref cur);
+                }
+            }
+        }
+
+        // Build 4 sub-combs x 16 affine entries
+        CombTable = new PointAffine[4 * 16];
+        for (var g = 0; g < 4; g++)
+        {
+            var baseTooth = g * 4;
+            CombTable[g * 16] = AffineIdentity;
+            for (var mask = 1; mask < 16; mask++)
+            {
+                var acc = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
+                for (var t = 0; t < 4; t++)
+                {
+                    if (((mask >> t) & 1) != 0)
+                    {
+                        PointAdd(ref acc, in teeth[baseTooth + t]);
+                    }
+                }
+
+                ToAffine(out CombTable[(g * 16) + mask], in acc);
+            }
+        }
+
+        // Build odd multiples [1]B, [3]B, ..., [15]B for verification wNAF
+        BaseOddTable = new PointAffine[8];
+        var twoB = basePt;
+        PointDouble(ref twoB);
+        var odd = basePt;
+        for (var i = 0; i < 8; i++)
+        {
+            ToAffine(out BaseOddTable[i], in odd);
+            if (i < 7)
+            {
+                PointAdd(ref odd, in twoB);
+            }
         }
     }
 
-    /// <summary>
-    /// Derives the 57-byte Ed448 public key from a 57-byte seed.
-    /// </summary>
+    /// <summary>Derives the 57-byte Ed448 public key from a 57-byte seed.</summary>
     public void DerivePublicKey(ReadOnlySpan<byte> seed, Span<byte> publicKey)
     {
         Span<byte> h = stackalloc byte[114];
         Span<uint> sScalar = stackalloc uint[14];
-        Point3 pub = default;
         try
         {
             KeccakCore.Shake256(seed, h);
             ClampSecretScalar(h[..57]);
             BytesToScalar14(h[..57], sScalar);
 
-            ScalarMultBase(out pub, sScalar);
+            ScalarMultBase(out var pub, sScalar);
             EncodePoint(in pub, publicKey);
         }
         finally
         {
             SecureMemoryOperations.SecureClear(h);
             SecureMemoryOperations.SecureClear(sScalar);
-            pub.Clear();
         }
     }
 
-    /// <summary>
-    /// Signs a message using Ed448 (RFC 8032 §5.2.6) into a 114-byte signature buffer.
-    /// </summary>
+    /// <summary>Signs a message using Ed448 (RFC 8032 §5.2.6) into a 114-byte signature buffer.</summary>
     public void Sign(ReadOnlySpan<byte> message, ReadOnlySpan<byte> seed, ReadOnlySpan<byte> context, Span<byte> signature)
     {
         Span<byte> h = stackalloc byte[114];
@@ -710,20 +696,16 @@ internal sealed class Ed448Impl
         Span<uint> sigS = stackalloc uint[14];
         Span<uint> prod = stackalloc uint[29];
         Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
-        Point3 point = default;
 
         try
         {
-            // 1. h = SHAKE256(seed, 114), clamp first 57 bytes -> s, second 57 bytes -> prefix
             KeccakCore.Shake256(seed, h);
             ClampSecretScalar(h[..57]);
             BytesToScalar14(h[..57], sScalar);
 
-            // Derive public key A = [s]B
-            ScalarMultBase(out point, sScalar);
-            EncodePoint(in point, pk);
+            ScalarMultBase(out var pubPoint, sScalar);
+            EncodePoint(in pubPoint, pk);
 
-            // 2. r = SHAKE256(dom4(0, context) || prefix || M, 114) mod L
             var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
             AbsorbDom4(ref sponge, context);
             sponge.Absorb(h.Slice(57, 57));
@@ -733,11 +715,9 @@ internal sealed class Ed448Impl
 
             ReduceDigest114ModL(rDigest, rScalar);
 
-            // 3. R = [r]B, encode into sig[0..57]
-            ScalarMultBase(out point, rScalar);
-            EncodePoint(in point, signature[..57]);
+            ScalarMultBase(out var rPoint, rScalar);
+            EncodePoint(in rPoint, signature[..57]);
 
-            // 4. k = SHAKE256(dom4(0, context) || enc(R) || enc(A) || M, 114) mod L
             sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
             AbsorbDom4(ref sponge, context);
             sponge.Absorb(signature[..57]);
@@ -748,7 +728,6 @@ internal sealed class Ed448Impl
 
             ReduceDigest114ModL(kDigest, kScalar);
 
-            // 5. S = (r + k * s) mod L
             MultiplyAdd14(kScalar, sScalar, rScalar, prod);
             Reduce29ModL(prod, sigS);
 
@@ -766,83 +745,39 @@ internal sealed class Ed448Impl
             SecureMemoryOperations.SecureClear(sigS);
             SecureMemoryOperations.SecureClear(prod);
             SecureMemoryOperations.SecureClear(spongeState);
-            point.Clear();
         }
     }
 
-    /// <summary>
-    /// Validates that a 57-byte Ed448 public key is canonically encoded (<c>y &lt; p</c>,
-    /// unused bits in byte 56 are zero, lies on curve, and rejects non-canonical <c>x == 0</c> with sign bit 1).
-    /// </summary>
-    public bool IsCanonicalPublicKey(ReadOnlySpan<byte> pk)
-    {
-        Point3 p = default;
-        try
-        {
-            return DecodePoint(pk, out p);
-        }
-        finally
-        {
-            p.Clear();
-        }
-    }
+    /// <summary>Validates that a 57-byte Ed448 public key is canonically encoded.</summary>
+    public bool IsCanonicalPublicKey(ReadOnlySpan<byte> pk) => DecodePoint(pk, out _);
 
-    /// <summary>
-    /// Verifies an Ed448 signature with strict RFC 8032 §5.2.7 canonical point decoding
-    /// (decoding the public key once, throwing <see cref="KeyFormatException"/> if non-canonical,
-    /// <see cref="ArgumentException"/> if signature length is wrong),
-    /// <c>0 &lt;= S &lt; L</c> anti-malleability, and small-order point rejection.
-    /// </summary>
+    /// <summary>Verifies an Ed448 signature with strict RFC 8032 §5.2.7 checks.</summary>
     public bool VerifyStrict(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> pk, ReadOnlySpan<byte> context)
     {
-        Point3 pointA = default;
-        try
+        if (pk.Length != Ed448Core.PUBLIC_KEY_SIZE || !DecodePoint(pk, out var pointA))
         {
-            if (pk.Length != Ed448Core.PUBLIC_KEY_SIZE || !DecodePoint(pk, out pointA))
-            {
-                throw new KeyFormatException(
-                    KeyValidationFailureReason.NonCanonicalPoint,
-                    "Ed448 public key is not a canonical point encoding.");
-            }
-
-            if (signature.Length != Ed448Core.SIGNATURE_SIZE)
-            {
-                throw new ArgumentException($"Signature must be {Ed448Core.SIGNATURE_SIZE} bytes", nameof(signature));
-            }
-
-            return VerifyDecoded(message, signature, pk, in pointA, context);
+            throw new KeyFormatException(
+                KeyValidationFailureReason.NonCanonicalPoint,
+                "Ed448 public key is not a canonical point encoding.");
         }
-        finally
+
+        if (signature.Length != Ed448Core.SIGNATURE_SIZE)
         {
-            pointA.Clear();
+            throw new ArgumentException($"Signature must be {Ed448Core.SIGNATURE_SIZE} bytes", nameof(signature));
         }
+
+        return VerifyDecoded(message, signature, pk, in pointA, context);
     }
 
-    /// <summary>
-    /// Verifies an Ed448 signature with strict RFC 8032 §5.2.7 canonical point decoding,
-    /// <c>0 &lt;= S &lt; L</c> anti-malleability, and small-order point rejection.
-    /// </summary>
+    /// <summary>Verifies an Ed448 signature with strict RFC 8032 §5.2.7 checks (returning false on invalid key).</summary>
     public bool Verify(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> pk, ReadOnlySpan<byte> context)
     {
-        if (pk.Length != 57 || signature.Length != 114)
+        if (pk.Length != 57 || signature.Length != 114 || !DecodePoint(pk, out var pointA))
         {
             return false;
         }
 
-        Point3 pointA = default;
-        try
-        {
-            if (!DecodePoint(pk, out pointA))
-            {
-                return false;
-            }
-
-            return VerifyDecoded(message, signature, pk, in pointA, context);
-        }
-        finally
-        {
-            pointA.Clear();
-        }
+        return VerifyDecoded(message, signature, pk, in pointA, context);
     }
 
     private static bool VerifyDecoded(
@@ -855,8 +790,17 @@ internal sealed class Ed448Impl
         var rSpan = signature[..57];
         var sSpan = signature.Slice(57, 57);
 
-        // Enforce canonical 0 <= S < L (anti-malleability)
         if (!IsCanonicalScalar(sSpan))
+        {
+            return false;
+        }
+
+        if (!DecodePoint(rSpan, out var pointR))
+        {
+            return false;
+        }
+
+        if (IsSmallOrder(in pointA) || IsSmallOrder(in pointR))
         {
             return false;
         }
@@ -866,63 +810,30 @@ internal sealed class Ed448Impl
         Span<uint> sScalar = stackalloc uint[14];
         Span<uint> kScalar = stackalloc uint[14];
         Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
-        Point3 pointR = default;
-        Point3 negA = default;
-        Point3 sb = default;
-        Point3 kNegA = default;
 
-        try
-        {
-            if (!DecodePoint(rSpan, out pointR))
-            {
-                return false;
-            }
+        var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+        AbsorbDom4(ref sponge, context);
+        sponge.Absorb(rSpan);
+        sponge.Absorb(pk);
+        sponge.Absorb(message);
+        sponge.Squeeze(kDigest);
+        sponge.Clear();
 
-            // Reject small-order public key A and signature point R (4*P == O)
-            if (IsSmallOrder(in pointA) || IsSmallOrder(in pointR))
-            {
-                return false;
-            }
+        ReduceDigest114ModL(kDigest, kScalar);
+        BytesToScalar14(sSpan, sScalar);
 
-            // k = SHAKE256(dom4(0, context) || R || A || M, 114) mod L
-            var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
-            AbsorbDom4(ref sponge, context);
-            sponge.Absorb(rSpan);
-            sponge.Absorb(pk);
-            sponge.Absorb(message);
-            sponge.Squeeze(kDigest);
-            sponge.Clear();
+        // Check [S]B + [k](-A) == R using width-5 wNAF Strauss joint scalar multiplication
+        NegatePoint(in pointA, out var negA);
+        DoubleScalarMultBaseAndPoint(out var result, in negA, kScalar, sScalar);
+        EncodePoint(in result, checkR);
 
-            ReduceDigest114ModL(kDigest, kScalar);
-            BytesToScalar14(sSpan, sScalar);
-
-            // Check [S]B + [k](-A) == R
-            NegatePoint(in pointA, out negA);
-            ScalarMultBase(out sb, sScalar);
-            ScalarMult(out kNegA, in negA, kScalar);
-            PointAdd(ref sb, in kNegA);
-            EncodePoint(in sb, checkR);
-
-            return SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(kDigest);
-            SecureMemoryOperations.SecureClear(checkR);
-            SecureMemoryOperations.SecureClear(sScalar);
-            SecureMemoryOperations.SecureClear(kScalar);
-            SecureMemoryOperations.SecureClear(spongeState);
-            pointR.Clear();
-            negA.Clear();
-            sb.Clear();
-            kNegA.Clear();
-        }
+        return SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR);
     }
 
     private static void AbsorbDom4(ref KeccakCore.KeccakStackSponge sponge, ReadOnlySpan<byte> context)
     {
         sponge.Absorb(Dom4Prefix);
-        sponge.AbsorbByte(0x00); // phflag = 0 for pure Ed448
+        sponge.AbsorbByte(0x00);
         sponge.AbsorbByte((byte)context.Length);
         if (!context.IsEmpty)
         {
@@ -939,24 +850,15 @@ internal sealed class Ed448Impl
 
     private static bool IsSmallOrder(in Point3 point)
     {
-        Point3 doubled = point;
-        Fe448 diff = default;
-        try
-        {
-            // Ed448 cofactor is 4: compute 4*P; if affine (0, 1) (X == 0 and Y == Z), P has small order.
-            PointDouble(ref doubled);
-            PointDouble(ref doubled);
+        var doubled = point;
+        PointDouble(ref doubled);
+        PointDouble(ref doubled);
 
-            FeSub(out diff, in doubled.Y, in doubled.Z);
-            return FeIsZero(in doubled.X) && FeIsZero(in diff);
-        }
-        finally
-        {
-            doubled.Clear();
-            diff.Clear();
-        }
+        FeSub(out var diff, in doubled.Y, in doubled.Z);
+        return FeIsZero(in doubled.X) && FeIsZero(in diff);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void NegatePoint(in Point3 p, out Point3 neg)
     {
         FeSub(out neg.X, in FeZero, in p.X);
@@ -964,400 +866,658 @@ internal sealed class Ed448Impl
         neg.Z = p.Z;
     }
 
+    private static void ToAffine(out PointAffine affine, in Point3 p)
+    {
+        FeInvert(out var zInv, in p.Z);
+        FeMul(out affine.X, in p.X, in zInv);
+        FeMul(out affine.Y, in p.Y, in zInv);
+    }
+
     private static void EncodePoint(in Point3 p, Span<byte> output)
     {
-        Fe448 zInv = default;
-        Fe448 x = default;
-        Fe448 y = default;
-        Span<byte> xBytes = stackalloc byte[56];
-        try
-        {
-            FeInvert(out zInv, in p.Z);
-            FeMul(out x, in p.X, in zInv);
-            FeMul(out y, in p.Y, in zInv);
+        FeInvert(out var zInv, in p.Z);
+        FeMul(out var x, in p.X, in zInv);
+        FeMul(out var y, in p.Y, in zInv);
 
-            FeToBytes(in y, output[..56]);
-            FeToBytes(in x, xBytes);
-            output[56] = (byte)((xBytes[0] & 1) << 7);
-        }
-        finally
-        {
-            zInv.Clear();
-            x.Clear();
-            y.Clear();
-            SecureMemoryOperations.SecureClear(xBytes);
-        }
+        FeToBytes(in y, output[..56]);
+        FeCanonicalize(ref x);
+        output[56] = (byte)((x.L0 & 1) << 7);
     }
 
     private static bool DecodePoint(ReadOnlySpan<byte> encoded, out Point3 point)
     {
         point = default;
-        if (encoded.Length != 57)
-        {
-            return false;
-        }
-
-        // Bits 0..6 of byte 56 must be zero
-        if ((encoded[56] & 0x7F) != 0)
-        {
-            return false;
-        }
-
-        // Enforce strict canonical y < p
-        if (!IsCanonicalFieldBytes(encoded[..56]))
+        if (encoded.Length != 57 || (encoded[56] & 0x7F) != 0 || !IsCanonicalFieldBytes(encoded[..56]))
         {
             return false;
         }
 
         var xSign = (encoded[56] >> 7) & 1;
 
-        Fe448 y = default;
-        Fe448 y2 = default;
-        Fe448 u = default;
-        Fe448 dy2 = default;
-        Fe448 v = default;
-        Fe448 uv = default;
-        Fe448 v2 = default;
-        Fe448 uv3 = default;
-        Fe448 pow = default;
-        Fe448 x = default;
-        Fe448 x2 = default;
-        Fe448 vx2 = default;
-        Fe448 check = default;
-        Span<byte> xBytes = stackalloc byte[56];
+        FeFromBytes(encoded[..56], out var y);
+        FeSqr(out var y2, in y);
+        FeSub(out var u, in FeOne, in y2);
+        FeMul39081(out var dy2, in y2);
+        FeAdd(out var v, in dy2, in FeOne);
 
-        try
+        FeMul(out var uv, in u, in v);
+        FeSqr(out var v2, in v);
+        FeMul(out var uv3, in uv, in v2);
+        FePowPMinus3Div4(out var pow, in uv3);
+        FeMul(out var x, in uv, in pow);
+
+        FeSqr(out var x2, in x);
+        FeMul(out var vx2, in v, in x2);
+        FeSub(out var check, in vx2, in u);
+        if (!FeIsZero(in check))
         {
-            FeFromBytes(encoded[..56], out y);
-
-            // Curve: x^2 + y^2 = 1 + d*x^2*y^2  =>  x^2 = (y^2 - 1) / (d*y^2 - 1)
-            // With d = -39081: u = y^2 - 1, v = -39081*y^2 - 1 = -(39081*y^2 + 1)
-            // Using equivalent negation: u = 1 - y^2, v = 39081*y^2 + 1 (same ratio u/v!)
-            FeSqr(out y2, in y);
-            FeSub(out u, in FeOne, in y2);
-            FeMul39081(out dy2, in y2);
-            FeAdd(out v, in dy2, in FeOne);
-
-            // Candidate square root for p = 3 (mod 4): x = (u * v) * (u * v^3)^((p - 3) / 4)
-            FeMul(out uv, in u, in v);
-            FeSqr(out v2, in v);
-            FeMul(out uv3, in uv, in v2);
-            FePowPMinus3Div4(out pow, in uv3);
-            FeMul(out x, in uv, in pow);
-
-            // Verify v * x^2 == u (mod p)
-            FeSqr(out x2, in x);
-            FeMul(out vx2, in v, in x2);
-            FeSub(out check, in vx2, in u);
-            if (!FeIsZero(in check))
-            {
-                return false;
-            }
-
-            FeToBytes(in x, xBytes);
-            var isZeroX = IsAllZero(xBytes);
-
-            // RFC 8032 §5.2.3: if x == 0 and sign bit == 1, decoding MUST fail
-            if (isZeroX && xSign == 1)
-            {
-                return false;
-            }
-
-            if ((xBytes[0] & 1) != xSign)
-            {
-                FeSub(out x, in FeZero, in x);
-            }
-
-            point.X = x;
-            point.Y = y;
-            point.Z = FeOne;
-            return true;
+            return false;
         }
-        finally
-        {
-            y.Clear(); y2.Clear(); u.Clear(); dy2.Clear(); v.Clear();
-            uv.Clear(); v2.Clear(); uv3.Clear(); pow.Clear();
-            x.Clear(); x2.Clear(); vx2.Clear(); check.Clear();
-            SecureMemoryOperations.SecureClear(xBytes);
-        }
-    }
 
-    private static void ScalarMultBase(out Point3 result, ReadOnlySpan<uint> scalar14)
-    {
-        Point3 basePoint = new()
+        FeCanonicalize(ref x);
+        var isZeroX = (x.L0 | x.L1 | x.L2 | x.L3 | x.L4 | x.L5 | x.L6 | x.L7) == 0;
+        if (isZeroX && xSign == 1)
         {
-            X = BaseX,
-            Y = BaseY,
-            Z = FeOne
-        };
-        try
-        {
-            ScalarMult(out result, in basePoint, scalar14);
+            return false;
         }
-        finally
+
+        if ((int)(x.L0 & 1) != xSign)
         {
-            basePoint.Clear();
+            FeSub(out x, in FeZero, in x);
         }
+
+        point.X = x;
+        point.Y = y;
+        point.Z = FeOne;
+        return true;
     }
 
     /// <summary>
-    /// Constant-time 448-bit Montgomery-ladder-style scalar multiplication on untwisted Edwards448.
+    /// Constant-time 4-subcomb fixed-base scalar multiplication <c>[s]B</c>
+    /// (27 doublings + 112 mixed affine additions).
     /// </summary>
-    private static void ScalarMult(out Point3 r0, in Point3 point, ReadOnlySpan<uint> scalar14)
+    private static void ScalarMultBase(out Point3 r, ReadOnlySpan<uint> scalar14)
     {
-        r0 = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
-        Point3 r1 = point;
-        try
+        r = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
+
+        for (var step = 27; step >= 0; step--)
         {
-            for (var i = 447; i >= 0; i--)
+            if (step < 27)
             {
-                var bit = (int)((scalar14[i >> 5] >> (i & 31)) & 1U);
-                PointCswap(ref r0, ref r1, bit);
-                PointAdd(ref r1, in r0);
-                PointDouble(ref r0);
-                PointCswap(ref r0, ref r1, bit);
-            }
-        }
-        finally
-        {
-            r1.Clear();
-        }
-    }
-
-    /// <summary>
-    /// Unified complete projective point addition on untwisted Edwards curve (<c>a = 1, d = -39081</c>, RFC 8032 §5.2.4).
-    /// </summary>
-    private static void PointAdd(ref Point3 p, in Point3 q)
-    {
-        Fe448 a = default;
-        Fe448 b = default;
-        Fe448 c = default;
-        Fe448 d = default;
-        Fe448 cd = default;
-        Fe448 negE = default;
-        Fe448 f = default;
-        Fe448 g = default;
-        Fe448 pxpy = default;
-        Fe448 qxqy = default;
-        Fe448 h = default;
-        Fe448 t1 = default;
-        Fe448 t2 = default;
-        Fe448 af = default;
-        Fe448 ag = default;
-
-        try
-        {
-            FeMul(out a, in p.Z, in q.Z);
-            FeSqr(out b, in a);
-            FeMul(out c, in p.X, in q.X);
-            FeMul(out d, in p.Y, in q.Y);
-            FeMul(out cd, in c, in d);
-            // E = d * C * D = -39081 * C * D => negE = -E = 39081 * C * D
-            FeMul39081(out negE, in cd);
-            // F = B - E = B + negE, G = B + E = B - negE
-            FeAdd(out f, in b, in negE);
-            FeSub(out g, in b, in negE);
-
-            FeAdd(out pxpy, in p.X, in p.Y);
-            FeAdd(out qxqy, in q.X, in q.Y);
-            FeMul(out h, in pxpy, in qxqy);
-
-            // H - C - D
-            FeSub(out t1, in h, in c);
-            FeSub(out t1, in t1, in d);
-            // D - C
-            FeSub(out t2, in d, in c);
-
-            FeMul(out af, in a, in f);
-            FeMul(out ag, in a, in g);
-
-            FeMul(out p.X, in af, in t1);
-            FeMul(out p.Y, in ag, in t2);
-            FeMul(out p.Z, in f, in g);
-        }
-        finally
-        {
-            a.Clear(); b.Clear(); c.Clear(); d.Clear(); cd.Clear();
-            negE.Clear(); f.Clear(); g.Clear(); pxpy.Clear(); qxqy.Clear();
-            h.Clear(); t1.Clear(); t2.Clear(); af.Clear(); ag.Clear();
-        }
-    }
-
-    /// <summary>
-    /// Projective point doubling on untwisted Edwards curve (<c>a = 1</c>, RFC 8032 §5.2.4).
-    /// </summary>
-    private static void PointDouble(ref Point3 p)
-    {
-        Fe448 xpy = default;
-        Fe448 b = default;
-        Fe448 c = default;
-        Fe448 d = default;
-        Fe448 e = default;
-        Fe448 h = default;
-        Fe448 h2 = default;
-        Fe448 j = default;
-        Fe448 bMinusE = default;
-        Fe448 cMinusD = default;
-
-        try
-        {
-            FeAdd(out xpy, in p.X, in p.Y);
-            FeSqr(out b, in xpy);
-            FeSqr(out c, in p.X);
-            FeSqr(out d, in p.Y);
-            FeAdd(out e, in c, in d);
-            FeSqr(out h, in p.Z);
-            FeAdd(out h2, in h, in h);
-            FeSub(out j, in e, in h2);
-
-            FeSub(out bMinusE, in b, in e);
-            FeSub(out cMinusD, in c, in d);
-
-            FeMul(out p.X, in bMinusE, in j);
-            FeMul(out p.Y, in e, in cMinusD);
-            FeMul(out p.Z, in e, in j);
-        }
-        finally
-        {
-            xpy.Clear(); b.Clear(); c.Clear(); d.Clear(); e.Clear();
-            h.Clear(); h2.Clear(); j.Clear(); bMinusE.Clear(); cMinusD.Clear();
-        }
-    }
-
-    private static void PointCswap(ref Point3 p, ref Point3 q, int swap)
-    {
-        var mask = unchecked(0UL - (ulong)(swap & 1));
-        FeCswap(ref p.X, ref q.X, mask);
-        FeCswap(ref p.Y, ref q.Y, mask);
-        FeCswap(ref p.Z, ref q.Z, mask);
-    }
-
-    private static void FeCswap(ref Fe448 a, ref Fe448 b, ulong mask)
-    {
-        ulong t;
-        t = mask & (a.V0 ^ b.V0); a.V0 ^= t; b.V0 ^= t;
-        t = mask & (a.V1 ^ b.V1); a.V1 ^= t; b.V1 ^= t;
-        t = mask & (a.V2 ^ b.V2); a.V2 ^= t; b.V2 ^= t;
-        t = mask & (a.V3 ^ b.V3); a.V3 ^= t; b.V3 ^= t;
-        t = mask & (a.V4 ^ b.V4); a.V4 ^= t; b.V4 ^= t;
-        t = mask & (a.V5 ^ b.V5); a.V5 ^= t; b.V5 ^= t;
-        t = mask & (a.V6 ^ b.V6); a.V6 ^= t; b.V6 ^= t;
-        t = mask & (a.V7 ^ b.V7); a.V7 ^= t; b.V7 ^= t;
-        t = mask & (a.V8 ^ b.V8); a.V8 ^= t; b.V8 ^= t;
-        t = mask & (a.V9 ^ b.V9); a.V9 ^= t; b.V9 ^= t;
-        t = mask & (a.V10 ^ b.V10); a.V10 ^= t; b.V10 ^= t;
-        t = mask & (a.V11 ^ b.V11); a.V11 ^= t; b.V11 ^= t;
-        t = mask & (a.V12 ^ b.V12); a.V12 ^= t; b.V12 ^= t;
-        t = mask & (a.V13 ^ b.V13); a.V13 ^= t; b.V13 ^= t;
-        t = mask & (a.V14 ^ b.V14); a.V14 ^= t; b.V14 ^= t;
-        t = mask & (a.V15 ^ b.V15); a.V15 ^= t; b.V15 ^= t;
-    }
-
-    // =========================================================================
-    // Goldilocks Field Arithmetic mod p = 2^448 - 2^224 - 1 (16 x 28-bit limbs)
-    // =========================================================================
-
-    private static void FeAdd(out Fe448 r, in Fe448 a, in Fe448 b)
-    {
-        r = new Fe448(
-            a.V0 + b.V0, a.V1 + b.V1, a.V2 + b.V2, a.V3 + b.V3,
-            a.V4 + b.V4, a.V5 + b.V5, a.V6 + b.V6, a.V7 + b.V7,
-            a.V8 + b.V8, a.V9 + b.V9, a.V10 + b.V10, a.V11 + b.V11,
-            a.V12 + b.V12, a.V13 + b.V13, a.V14 + b.V14, a.V15 + b.V15);
-        FeReduce(ref r);
-    }
-
-    private static void FeSub(out Fe448 r, in Fe448 a, in Fe448 b)
-    {
-        // Add 2*p so every limb remains non-negative even if b is slightly unreduced
-        const ulong twoP = 0x1FFFFFFEUL;
-        const ulong twoP8 = 0x1FFFFFFCUL;
-        r = new Fe448(
-            a.V0 + twoP - b.V0, a.V1 + twoP - b.V1, a.V2 + twoP - b.V2, a.V3 + twoP - b.V3,
-            a.V4 + twoP - b.V4, a.V5 + twoP - b.V5, a.V6 + twoP - b.V6, a.V7 + twoP - b.V7,
-            a.V8 + twoP8 - b.V8, a.V9 + twoP - b.V9, a.V10 + twoP - b.V10, a.V11 + twoP - b.V11,
-            a.V12 + twoP - b.V12, a.V13 + twoP - b.V13, a.V14 + twoP - b.V14, a.V15 + twoP - b.V15);
-        FeReduce(ref r);
-    }
-
-    private static void FeMul39081(out Fe448 r, in Fe448 a)
-    {
-        r = new Fe448(
-            a.V0 * AbsD, a.V1 * AbsD, a.V2 * AbsD, a.V3 * AbsD,
-            a.V4 * AbsD, a.V5 * AbsD, a.V6 * AbsD, a.V7 * AbsD,
-            a.V8 * AbsD, a.V9 * AbsD, a.V10 * AbsD, a.V11 * AbsD,
-            a.V12 * AbsD, a.V13 * AbsD, a.V14 * AbsD, a.V15 * AbsD);
-        FeReduce(ref r);
-    }
-
-    private static void FeMul(out Fe448 r, in Fe448 a, in Fe448 b)
-    {
-        Span<ulong> sa = stackalloc ulong[16];
-        Span<ulong> sb = stackalloc ulong[16];
-        Span<ulong> sumA = stackalloc ulong[8];
-        Span<ulong> sumB = stackalloc ulong[8];
-        Span<ulong> c0 = stackalloc ulong[15];
-        Span<ulong> c1 = stackalloc ulong[15];
-        Span<ulong> c2 = stackalloc ulong[15];
-        Span<ulong> res = stackalloc ulong[16];
-
-        try
-        {
-            a.CopyTo(sa);
-            b.CopyTo(sb);
-
-            for (var i = 0; i < 8; i++)
-            {
-                sumA[i] = sa[i] + sa[i + 8];
-                sumB[i] = sb[i] + sb[i + 8];
+                PointDouble(ref r);
             }
 
-            // Karatsuba over 224-bit halves: phi = 2^224, phi^2 = phi + 1 (mod p)
-            for (var i = 0; i < 8; i++)
+            for (var g = 0; g < 4; g++)
             {
-                var a0 = sa[i];
-                var a1 = sa[i + 8];
-                var aS = sumA[i];
-                for (var j = 0; j < 8; j++)
-                {
-                    c0[i + j] += a0 * sb[j];
-                    c1[i + j] += a1 * sb[j + 8];
-                    c2[i + j] += aS * sumB[j];
-                }
+                var baseBit = (g * 112) + step;
+                var b0 = (int)((scalar14[baseBit >> 5] >> (baseBit & 31)) & 1U);
+                var b1 = (int)((scalar14[(baseBit + 28) >> 5] >> ((baseBit + 28) & 31)) & 1U);
+                var b2 = (int)((scalar14[(baseBit + 56) >> 5] >> ((baseBit + 56) & 31)) & 1U);
+                var b3 = (int)((scalar14[(baseBit + 84) >> 5] >> ((baseBit + 84) & 31)) & 1U);
+                var mask = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3);
+
+                SelectComb(out var q, g, mask);
+                PointAddAffine(ref r, in q, negate: false);
             }
-
-            // h[k] = c2[k] - c0[k] = a0*b1 + a1*b0 + a1*b1 >= 0
-            for (var i = 0; i < 7; i++)
-            {
-                var hLo = c2[i] - c0[i];
-                var hHi = c2[i + 8] - c0[i + 8];
-                res[i] = c0[i] + c1[i] + hHi;
-                res[i + 8] = c0[i + 8] + c1[i + 8] + hLo + hHi;
-            }
-
-            res[7] = c0[7] + c1[7];
-            res[15] = c2[7] - c0[7];
-
-            r = Fe448.FromSpan(res);
-            FeReduce(ref r);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(sa);
-            SecureMemoryOperations.SecureClear(sb);
-            SecureMemoryOperations.SecureClear(sumA);
-            SecureMemoryOperations.SecureClear(sumB);
-            SecureMemoryOperations.SecureClear(c0);
-            SecureMemoryOperations.SecureClear(c1);
-            SecureMemoryOperations.SecureClear(c2);
-            SecureMemoryOperations.SecureClear(res);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void FeSqr(out Fe448 r, in Fe448 a) => FeMul(out r, in a, in a);
+    private static void SelectComb(out PointAffine r, int group, int mask)
+    {
+        var baseOffset = group * 16;
+        r = CombTable[baseOffset];
+        for (var i = 1; i < 16; i++)
+        {
+            var move = Equal(mask, i);
+            FeCMov(ref r.X, in CombTable[baseOffset + i].X, move);
+            FeCMov(ref r.Y, in CombTable[baseOffset + i].Y, move);
+        }
+    }
 
-    private static void FeSqrN(ref Fe448 a, int count)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Equal(int a, int b)
+    {
+        var x = (uint)(a ^ b);
+        return (int)((x - 1) >> 31);
+    }
+
+    /// <summary>
+    /// Variable-time width-5 wNAF Strauss double-scalar multiplication <c>[s]B + [a]A</c>
+    /// for public signature verification inputs only.
+    /// </summary>
+    private static void DoubleScalarMultBaseAndPoint(
+        out Point3 r,
+        in Point3 aPoint,
+        ReadOnlySpan<uint> aScalar14,
+        ReadOnlySpan<uint> bScalar14)
+    {
+        Span<sbyte> aNaf = stackalloc sbyte[449];
+        Span<sbyte> bNaf = stackalloc sbyte[449];
+        ComputeWnaf14(aScalar14, width: 5, aNaf);
+        ComputeWnaf14(bScalar14, width: 5, bNaf);
+
+        // Precompute odd multiples [1]A, [3]A, ..., [15]A
+        Span<Point3> aTable = stackalloc Point3[8];
+        var twoA = aPoint;
+        PointDouble(ref twoA);
+        var oddA = aPoint;
+        for (var i = 0; i < 8; i++)
+        {
+            aTable[i] = oddA;
+            if (i < 7)
+            {
+                PointAdd(ref oddA, in twoA);
+            }
+        }
+
+        var top = 448;
+        while (top > 0 && aNaf[top] == 0 && bNaf[top] == 0)
+        {
+            top--;
+        }
+
+        r = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
+        for (var i = top; i >= 0; i--)
+        {
+            PointDouble(ref r);
+
+            var ad = aNaf[i];
+            if (ad > 0)
+            {
+                PointAdd(ref r, in aTable[(ad - 1) >> 1]);
+            }
+            else if (ad < 0)
+            {
+                NegatePoint(in aTable[(-ad - 1) >> 1], out var negPt);
+                PointAdd(ref r, in negPt);
+            }
+
+            var bd = bNaf[i];
+            if (bd > 0)
+            {
+                PointAddAffine(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+            }
+            else if (bd < 0)
+            {
+                PointAddAffine(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+            }
+        }
+    }
+
+    private static void ComputeWnaf14(ReadOnlySpan<uint> scalar14, int width, Span<sbyte> naf)
+    {
+        Span<uint> w = stackalloc uint[15];
+        scalar14.CopyTo(w);
+        w[14] = 0;
+
+        var half = 1 << (width - 1);
+        var window = 1 << width;
+        var mask = (uint)(window - 1);
+
+        for (var i = 0; i <= 448; i++)
+        {
+            if ((w[0] & 1U) != 0)
+            {
+                var d = (int)(w[0] & mask);
+                if (d >= half)
+                {
+                    d -= window;
+                }
+
+                naf[i] = (sbyte)d;
+                if (d > 0)
+                {
+                    w[0] -= (uint)d;
+                }
+                else
+                {
+                    ulong carry = (ulong)(-d);
+                    for (var j = 0; j < 15 && carry != 0; j++)
+                    {
+                        var sum = w[j] + carry;
+                        w[j] = (uint)sum;
+                        carry = sum >> 32;
+                    }
+                }
+            }
+            else
+            {
+                naf[i] = 0;
+            }
+
+            for (var j = 0; j < 14; j++)
+            {
+                w[j] = (w[j] >> 1) | (w[j + 1] << 31);
+            }
+
+            w[14] >>= 1;
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Untwisted Edwards Point Arithmetic (a = 1, d = -39081)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PointAdd(ref Point3 p, in Point3 q)
+    {
+        FeMul(out var a, in p.Z, in q.Z);
+        FeSqr(out var b, in a);
+        FeMul(out var c, in p.X, in q.X);
+        FeMul(out var d, in p.Y, in q.Y);
+        FeMul(out var cd, in c, in d);
+        FeMul39081(out var negE, in cd);
+        FeAdd(out var f, in b, in negE);
+        FeSub(out var g, in b, in negE);
+
+        FeAdd(out var pxpy, in p.X, in p.Y);
+        FeAdd(out var qxqy, in q.X, in q.Y);
+        FeMul(out var h, in pxpy, in qxqy);
+
+        FeSub(out var t0, in h, in c);
+        FeSub(out var t1, in t0, in d);
+        FeSub(out var t2, in d, in c);
+
+        FeMul(out var af, in a, in f);
+        FeMul(out var ag, in a, in g);
+
+        FeMul(out p.X, in af, in t1);
+        FeMul(out p.Y, in ag, in t2);
+        FeMul(out p.Z, in f, in g);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PointAddAffine(ref Point3 p, in PointAffine q, bool negate)
+    {
+        Fe56 qx = q.X;
+        if (negate)
+        {
+            FeSub(out qx, in FeZero, in qx);
+        }
+
+        FeSqr(out var b, in p.Z);
+        FeMul(out var c, in p.X, in qx);
+        FeMul(out var d, in p.Y, in q.Y);
+        FeMul(out var cd, in c, in d);
+        FeMul39081(out var negE, in cd);
+        FeAdd(out var f, in b, in negE);
+        FeSub(out var g, in b, in negE);
+
+        FeAdd(out var pxpy, in p.X, in p.Y);
+        FeAdd(out var qxqy, in qx, in q.Y);
+        FeMul(out var h, in pxpy, in qxqy);
+
+        FeSub(out var t0, in h, in c);
+        FeSub(out var t1, in t0, in d);
+        FeSub(out var t2, in d, in c);
+
+        FeMul(out var af, in p.Z, in f);
+        FeMul(out var ag, in p.Z, in g);
+
+        FeMul(out p.X, in af, in t1);
+        FeMul(out p.Y, in ag, in t2);
+        FeMul(out p.Z, in f, in g);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PointDouble(ref Point3 p)
+    {
+        FeAdd(out var xpy, in p.X, in p.Y);
+        FeSqr(out var b, in xpy);
+        FeSqr(out var c, in p.X);
+        FeSqr(out var d, in p.Y);
+        FeAdd(out var e, in c, in d);
+        FeSqr(out var h, in p.Z);
+        FeAdd(out var h2, in h, in h);
+        FeSub(out var j, in e, in h2);
+
+        FeSub(out var bMinusE, in b, in e);
+        FeSub(out var cMinusD, in c, in d);
+
+        FeMul(out p.X, in bMinusE, in j);
+        FeMul(out p.Y, in e, in cMinusD);
+        FeMul(out p.Z, in e, in j);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Goldilocks Field Arithmetic mod p = 2^448 - 2^224 - 1 (8x56-bit Karatsuba)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeAdd(out Fe56 r, in Fe56 a, in Fe56 b)
+    {
+        r.L0 = a.L0 + b.L0;
+        r.L1 = a.L1 + b.L1;
+        r.L2 = a.L2 + b.L2;
+        r.L3 = a.L3 + b.L3;
+        r.L4 = a.L4 + b.L4;
+        r.L5 = a.L5 + b.L5;
+        r.L6 = a.L6 + b.L6;
+        r.L7 = a.L7 + b.L7;
+        FeCarry(ref r);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeSub(out Fe56 r, in Fe56 a, in Fe56 b)
+    {
+        // Add 4*p so inputs < 4*p never underflow
+        const ulong fourP = 0x03FF_FFFF_FFFF_FFFCUL;
+        const ulong fourP4 = 0x03FF_FFFF_FFFF_FFF8UL;
+        r.L0 = a.L0 + fourP - b.L0;
+        r.L1 = a.L1 + fourP - b.L1;
+        r.L2 = a.L2 + fourP - b.L2;
+        r.L3 = a.L3 + fourP - b.L3;
+        r.L4 = a.L4 + fourP4 - b.L4;
+        r.L5 = a.L5 + fourP - b.L5;
+        r.L6 = a.L6 + fourP - b.L6;
+        r.L7 = a.L7 + fourP - b.L7;
+        FeCarry(ref r);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeMul39081(out Fe56 r, in Fe56 a)
+    {
+#if NET8_0_OR_GREATER
+        UInt128 h0 = (UInt128)a.L0 * AbsD;
+        UInt128 h1 = (UInt128)a.L1 * AbsD;
+        UInt128 h2 = (UInt128)a.L2 * AbsD;
+        UInt128 h3 = (UInt128)a.L3 * AbsD;
+        UInt128 h4 = (UInt128)a.L4 * AbsD;
+        UInt128 h5 = (UInt128)a.L5 * AbsD;
+        UInt128 h6 = (UInt128)a.L6 * AbsD;
+        UInt128 h7 = (UInt128)a.L7 * AbsD;
+        ReduceU128(out r, h0, h1, h2, h3, h4, h5, h6, h7);
+#else
+        U128 h0 = U128.Mul(a.L0, AbsD);
+        U128 h1 = U128.Mul(a.L1, AbsD);
+        U128 h2 = U128.Mul(a.L2, AbsD);
+        U128 h3 = U128.Mul(a.L3, AbsD);
+        U128 h4 = U128.Mul(a.L4, AbsD);
+        U128 h5 = U128.Mul(a.L5, AbsD);
+        U128 h6 = U128.Mul(a.L6, AbsD);
+        U128 h7 = U128.Mul(a.L7, AbsD);
+        ReduceU128(out r, h0, h1, h2, h3, h4, h5, h6, h7);
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeMul(out Fe56 r, in Fe56 a, in Fe56 b)
+    {
+#if NET8_0_OR_GREATER
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3;
+        ulong a4 = a.L4, a5 = a.L5, a6 = a.L6, a7 = a.L7;
+        ulong b0 = b.L0, b1 = b.L1, b2 = b.L2, b3 = b.L3;
+        ulong b4 = b.L4, b5 = b.L5, b6 = b.L6, b7 = b.L7;
+
+        ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
+        ulong bs0 = b0 + b4, bs1 = b1 + b5, bs2 = b2 + b6, bs3 = b3 + b7;
+
+        UInt128 c00 = (UInt128)a0 * b0;
+        UInt128 c01 = ((UInt128)a0 * b1) + ((UInt128)a1 * b0);
+        UInt128 c02 = ((UInt128)a0 * b2) + ((UInt128)a1 * b1) + ((UInt128)a2 * b0);
+        UInt128 c03 = ((UInt128)a0 * b3) + ((UInt128)a1 * b2) + ((UInt128)a2 * b1) + ((UInt128)a3 * b0);
+        UInt128 c04 = ((UInt128)a1 * b3) + ((UInt128)a2 * b2) + ((UInt128)a3 * b1);
+        UInt128 c05 = ((UInt128)a2 * b3) + ((UInt128)a3 * b2);
+        UInt128 c06 = (UInt128)a3 * b3;
+
+        UInt128 c10 = (UInt128)a4 * b4;
+        UInt128 c11 = ((UInt128)a4 * b5) + ((UInt128)a5 * b4);
+        UInt128 c12 = ((UInt128)a4 * b6) + ((UInt128)a5 * b5) + ((UInt128)a6 * b4);
+        UInt128 c13 = ((UInt128)a4 * b7) + ((UInt128)a5 * b6) + ((UInt128)a6 * b5) + ((UInt128)a7 * b4);
+        UInt128 c14 = ((UInt128)a5 * b7) + ((UInt128)a6 * b6) + ((UInt128)a7 * b5);
+        UInt128 c15 = ((UInt128)a6 * b7) + ((UInt128)a7 * b6);
+        UInt128 c16 = (UInt128)a7 * b7;
+
+        UInt128 c20 = (UInt128)as0 * bs0;
+        UInt128 c21 = ((UInt128)as0 * bs1) + ((UInt128)as1 * bs0);
+        UInt128 c22 = ((UInt128)as0 * bs2) + ((UInt128)as1 * bs1) + ((UInt128)as2 * bs0);
+        UInt128 c23 = ((UInt128)as0 * bs3) + ((UInt128)as1 * bs2) + ((UInt128)as2 * bs1) + ((UInt128)as3 * bs0);
+        UInt128 c24 = ((UInt128)as1 * bs3) + ((UInt128)as2 * bs2) + ((UInt128)as3 * bs1);
+        UInt128 c25 = ((UInt128)as2 * bs3) + ((UInt128)as3 * bs2);
+        UInt128 c26 = (UInt128)as3 * bs3;
+
+        UInt128 h0 = c20 - c00;
+        UInt128 h1 = c21 - c01;
+        UInt128 h2 = c22 - c02;
+        UInt128 h3 = c23 - c03;
+        UInt128 h4 = c24 - c04;
+        UInt128 h5 = c25 - c05;
+        UInt128 h6 = c26 - c06;
+
+        ReduceU128(
+            out r,
+            c00 + c10 + h4,
+            c01 + c11 + h5,
+            c02 + c12 + h6,
+            c03 + c13,
+            c04 + c14 + h0 + h4,
+            c05 + c15 + h1 + h5,
+            c06 + c16 + h2 + h6,
+            h3);
+#else
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3;
+        ulong a4 = a.L4, a5 = a.L5, a6 = a.L6, a7 = a.L7;
+        ulong b0 = b.L0, b1 = b.L1, b2 = b.L2, b3 = b.L3;
+        ulong b4 = b.L4, b5 = b.L5, b6 = b.L6, b7 = b.L7;
+
+        ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
+        ulong bs0 = b0 + b4, bs1 = b1 + b5, bs2 = b2 + b6, bs3 = b3 + b7;
+
+        U128 c00 = U128.Mul(a0, b0);
+        U128 c01 = U128.Mul(a0, b1) + U128.Mul(a1, b0);
+        U128 c02 = U128.Mul(a0, b2) + U128.Mul(a1, b1) + U128.Mul(a2, b0);
+        U128 c03 = U128.Mul(a0, b3) + U128.Mul(a1, b2) + U128.Mul(a2, b1) + U128.Mul(a3, b0);
+        U128 c04 = U128.Mul(a1, b3) + U128.Mul(a2, b2) + U128.Mul(a3, b1);
+        U128 c05 = U128.Mul(a2, b3) + U128.Mul(a3, b2);
+        U128 c06 = U128.Mul(a3, b3);
+
+        U128 c10 = U128.Mul(a4, b4);
+        U128 c11 = U128.Mul(a4, b5) + U128.Mul(a5, b4);
+        U128 c12 = U128.Mul(a4, b6) + U128.Mul(a5, b5) + U128.Mul(a6, b4);
+        U128 c13 = U128.Mul(a4, b7) + U128.Mul(a5, b6) + U128.Mul(a6, b5) + U128.Mul(a7, b4);
+        U128 c14 = U128.Mul(a5, b7) + U128.Mul(a6, b6) + U128.Mul(a7, b5);
+        U128 c15 = U128.Mul(a6, b7) + U128.Mul(a7, b6);
+        U128 c16 = U128.Mul(a7, b7);
+
+        U128 c20 = U128.Mul(as0, bs0);
+        U128 c21 = U128.Mul(as0, bs1) + U128.Mul(as1, bs0);
+        U128 c22 = U128.Mul(as0, bs2) + U128.Mul(as1, bs1) + U128.Mul(as2, bs0);
+        U128 c23 = U128.Mul(as0, bs3) + U128.Mul(as1, bs2) + U128.Mul(as2, bs1) + U128.Mul(as3, bs0);
+        U128 c24 = U128.Mul(as1, bs3) + U128.Mul(as2, bs2) + U128.Mul(as3, bs1);
+        U128 c25 = U128.Mul(as2, bs3) + U128.Mul(as3, bs2);
+        U128 c26 = U128.Mul(as3, bs3);
+
+        U128 h0 = c20 - c00;
+        U128 h1 = c21 - c01;
+        U128 h2 = c22 - c02;
+        U128 h3 = c23 - c03;
+        U128 h4 = c24 - c04;
+        U128 h5 = c25 - c05;
+        U128 h6 = c26 - c06;
+
+        ReduceU128(
+            out r,
+            c00 + c10 + h4,
+            c01 + c11 + h5,
+            c02 + c12 + h6,
+            c03 + c13,
+            c04 + c14 + h0 + h4,
+            c05 + c15 + h1 + h5,
+            c06 + c16 + h2 + h6,
+            h3);
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeSqr(out Fe56 r, in Fe56 a)
+    {
+#if NET8_0_OR_GREATER
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3;
+        ulong a4 = a.L4, a5 = a.L5, a6 = a.L6, a7 = a.L7;
+
+        ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
+
+        UInt128 c00 = (UInt128)a0 * a0;
+        UInt128 c01 = (UInt128)(a0 << 1) * a1;
+        UInt128 c02 = ((UInt128)(a0 << 1) * a2) + ((UInt128)a1 * a1);
+        UInt128 c03 = ((UInt128)(a0 << 1) * a3) + ((UInt128)(a1 << 1) * a2);
+        UInt128 c04 = ((UInt128)(a1 << 1) * a3) + ((UInt128)a2 * a2);
+        UInt128 c05 = (UInt128)(a2 << 1) * a3;
+        UInt128 c06 = (UInt128)a3 * a3;
+
+        UInt128 c10 = (UInt128)a4 * a4;
+        UInt128 c11 = (UInt128)(a4 << 1) * a5;
+        UInt128 c12 = ((UInt128)(a4 << 1) * a6) + ((UInt128)a5 * a5);
+        UInt128 c13 = ((UInt128)(a4 << 1) * a7) + ((UInt128)(a5 << 1) * a6);
+        UInt128 c14 = ((UInt128)(a5 << 1) * a7) + ((UInt128)a6 * a6);
+        UInt128 c15 = (UInt128)(a6 << 1) * a7;
+        UInt128 c16 = (UInt128)a7 * a7;
+
+        UInt128 c20 = (UInt128)as0 * as0;
+        UInt128 c21 = (UInt128)(as0 << 1) * as1;
+        UInt128 c22 = ((UInt128)(as0 << 1) * as2) + ((UInt128)as1 * as1);
+        UInt128 c23 = ((UInt128)(as0 << 1) * as3) + ((UInt128)(as1 << 1) * as2);
+        UInt128 c24 = ((UInt128)(as1 << 1) * as3) + ((UInt128)as2 * as2);
+        UInt128 c25 = (UInt128)(as2 << 1) * as3;
+        UInt128 c26 = (UInt128)as3 * as3;
+
+        UInt128 h0 = c20 - c00;
+        UInt128 h1 = c21 - c01;
+        UInt128 h2 = c22 - c02;
+        UInt128 h3 = c23 - c03;
+        UInt128 h4 = c24 - c04;
+        UInt128 h5 = c25 - c05;
+        UInt128 h6 = c26 - c06;
+
+        ReduceU128(
+            out r,
+            c00 + c10 + h4,
+            c01 + c11 + h5,
+            c02 + c12 + h6,
+            c03 + c13,
+            c04 + c14 + h0 + h4,
+            c05 + c15 + h1 + h5,
+            c06 + c16 + h2 + h6,
+            h3);
+#else
+        FeMul(out r, in a, in a);
+#endif
+    }
+
+#if NET8_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReduceU128(
+        out Fe56 r,
+        UInt128 h0, UInt128 h1, UInt128 h2, UInt128 h3,
+        UInt128 h4, UInt128 h5, UInt128 h6, UInt128 h7)
+    {
+        ulong c = (ulong)(h0 >> 56); ulong r0 = (ulong)h0 & Mask56;
+        h1 += c; c = (ulong)(h1 >> 56); ulong r1 = (ulong)h1 & Mask56;
+        h2 += c; c = (ulong)(h2 >> 56); ulong r2 = (ulong)h2 & Mask56;
+        h3 += c; c = (ulong)(h3 >> 56); ulong r3 = (ulong)h3 & Mask56;
+        h4 += c; c = (ulong)(h4 >> 56); ulong r4 = (ulong)h4 & Mask56;
+        h5 += c; c = (ulong)(h5 >> 56); ulong r5 = (ulong)h5 & Mask56;
+        h6 += c; c = (ulong)(h6 >> 56); ulong r6 = (ulong)h6 & Mask56;
+        h7 += c; c = (ulong)(h7 >> 56); ulong r7 = (ulong)h7 & Mask56;
+
+        r0 += c; r4 += c;
+        c = r0 >> 56; r0 &= Mask56; r1 += c;
+        c = r4 >> 56; r4 &= Mask56; r5 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3;
+        r.L4 = r4; r.L5 = r5; r.L6 = r6; r.L7 = r7;
+    }
+#else
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReduceU128(
+        out Fe56 r,
+        U128 h0, U128 h1, U128 h2, U128 h3,
+        U128 h4, U128 h5, U128 h6, U128 h7)
+    {
+        ulong c = h0.ShiftRight56(); ulong r0 = h0.Lo & Mask56;
+        h1 = h1.Add(c); c = h1.ShiftRight56(); ulong r1 = h1.Lo & Mask56;
+        h2 = h2.Add(c); c = h2.ShiftRight56(); ulong r2 = h2.Lo & Mask56;
+        h3 = h3.Add(c); c = h3.ShiftRight56(); ulong r3 = h3.Lo & Mask56;
+        h4 = h4.Add(c); c = h4.ShiftRight56(); ulong r4 = h4.Lo & Mask56;
+        h5 = h5.Add(c); c = h5.ShiftRight56(); ulong r5 = h5.Lo & Mask56;
+        h6 = h6.Add(c); c = h6.ShiftRight56(); ulong r6 = h6.Lo & Mask56;
+        h7 = h7.Add(c); c = h7.ShiftRight56(); ulong r7 = h7.Lo & Mask56;
+
+        r0 += c; r4 += c;
+        c = r0 >> 56; r0 &= Mask56; r1 += c;
+        c = r4 >> 56; r4 &= Mask56; r5 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3;
+        r.L4 = r4; r.L5 = r5; r.L6 = r6; r.L7 = r7;
+    }
+#endif
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeCarry(ref Fe56 a)
+    {
+        ulong c;
+        c = a.L0 >> 56; a.L0 &= Mask56; a.L1 += c;
+        c = a.L1 >> 56; a.L1 &= Mask56; a.L2 += c;
+        c = a.L2 >> 56; a.L2 &= Mask56; a.L3 += c;
+        c = a.L3 >> 56; a.L3 &= Mask56; a.L4 += c;
+        c = a.L4 >> 56; a.L4 &= Mask56; a.L5 += c;
+        c = a.L5 >> 56; a.L5 &= Mask56; a.L6 += c;
+        c = a.L6 >> 56; a.L6 &= Mask56; a.L7 += c;
+        c = a.L7 >> 56; a.L7 &= Mask56; a.L0 += c; a.L4 += c;
+    }
+
+    private static void FeCanonicalize(ref Fe56 a)
+    {
+        FeCarry(ref a);
+        FeCarry(ref a);
+        FeCarry(ref a);
+
+        // Compute sub = a - p in constant time (p = all 0x00FF_FFFF_FFFF_FFFF except L4 ends in E)
+        long borrow = 0;
+        long d0 = (long)a.L0 - (long)Mask56 - borrow; ulong s0 = (ulong)d0 & Mask56; borrow = (d0 >> 63) & 1;
+        long d1 = (long)a.L1 - (long)Mask56 - borrow; ulong s1 = (ulong)d1 & Mask56; borrow = (d1 >> 63) & 1;
+        long d2 = (long)a.L2 - (long)Mask56 - borrow; ulong s2 = (ulong)d2 & Mask56; borrow = (d2 >> 63) & 1;
+        long d3 = (long)a.L3 - (long)Mask56 - borrow; ulong s3 = (ulong)d3 & Mask56; borrow = (d3 >> 63) & 1;
+        long d4 = (long)a.L4 - (long)(Mask56 - 1) - borrow; ulong s4 = (ulong)d4 & Mask56; borrow = (d4 >> 63) & 1;
+        long d5 = (long)a.L5 - (long)Mask56 - borrow; ulong s5 = (ulong)d5 & Mask56; borrow = (d5 >> 63) & 1;
+        long d6 = (long)a.L6 - (long)Mask56 - borrow; ulong s6 = (ulong)d6 & Mask56; borrow = (d6 >> 63) & 1;
+        long d7 = (long)a.L7 - (long)Mask56 - borrow; ulong s7 = (ulong)d7 & Mask56; borrow = (d7 >> 63) & 1;
+
+        var mask = unchecked((ulong)(borrow - 1));
+        a.L0 ^= mask & (a.L0 ^ s0);
+        a.L1 ^= mask & (a.L1 ^ s1);
+        a.L2 ^= mask & (a.L2 ^ s2);
+        a.L3 ^= mask & (a.L3 ^ s3);
+        a.L4 ^= mask & (a.L4 ^ s4);
+        a.L5 ^= mask & (a.L5 ^ s5);
+        a.L6 ^= mask & (a.L6 ^ s6);
+        a.L7 ^= mask & (a.L7 ^ s7);
+    }
+
+    private static bool FeIsZero(in Fe56 a)
+    {
+        var canonical = a;
+        FeCanonicalize(ref canonical);
+        return (canonical.L0 | canonical.L1 | canonical.L2 | canonical.L3
+            | canonical.L4 | canonical.L5 | canonical.L6 | canonical.L7) == 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeCMov(ref Fe56 r, in Fe56 x, int move)
+    {
+        var mask = unchecked(0UL - (ulong)(move & 1));
+        r.L0 ^= mask & (r.L0 ^ x.L0);
+        r.L1 ^= mask & (r.L1 ^ x.L1);
+        r.L2 ^= mask & (r.L2 ^ x.L2);
+        r.L3 ^= mask & (r.L3 ^ x.L3);
+        r.L4 ^= mask & (r.L4 ^ x.L4);
+        r.L5 ^= mask & (r.L5 ^ x.L5);
+        r.L6 ^= mask & (r.L6 ^ x.L6);
+        r.L7 ^= mask & (r.L7 ^ x.L7);
+    }
+
+    private static void FeSqrN(ref Fe56 a, int count)
     {
         for (var i = 0; i < count; i++)
         {
@@ -1365,268 +1525,142 @@ internal sealed class Ed448Impl
         }
     }
 
-    private static void FeReduce(ref Fe448 a)
+    private static void FePowPMinus3Div4(out Fe56 result, in Fe56 z)
     {
-        // Pass 1: propagate carries across all 16 limbs and fold 2^448 -> 2^224 + 1
-        ulong c;
-        c = a.V0 >> 28; a.V0 &= Mask28; a.V1 += c;
-        c = a.V1 >> 28; a.V1 &= Mask28; a.V2 += c;
-        c = a.V2 >> 28; a.V2 &= Mask28; a.V3 += c;
-        c = a.V3 >> 28; a.V3 &= Mask28; a.V4 += c;
-        c = a.V4 >> 28; a.V4 &= Mask28; a.V5 += c;
-        c = a.V5 >> 28; a.V5 &= Mask28; a.V6 += c;
-        c = a.V6 >> 28; a.V6 &= Mask28; a.V7 += c;
-        c = a.V7 >> 28; a.V7 &= Mask28; a.V8 += c;
-        c = a.V8 >> 28; a.V8 &= Mask28; a.V9 += c;
-        c = a.V9 >> 28; a.V9 &= Mask28; a.V10 += c;
-        c = a.V10 >> 28; a.V10 &= Mask28; a.V11 += c;
-        c = a.V11 >> 28; a.V11 &= Mask28; a.V12 += c;
-        c = a.V12 >> 28; a.V12 &= Mask28; a.V13 += c;
-        c = a.V13 >> 28; a.V13 &= Mask28; a.V14 += c;
-        c = a.V14 >> 28; a.V14 &= Mask28; a.V15 += c;
-        c = a.V15 >> 28; a.V15 &= Mask28; a.V0 += c; a.V8 += c;
-
-        // Pass 2
-        c = a.V0 >> 28; a.V0 &= Mask28; a.V1 += c;
-        c = a.V1 >> 28; a.V1 &= Mask28; a.V2 += c;
-        c = a.V2 >> 28; a.V2 &= Mask28; a.V3 += c;
-        c = a.V3 >> 28; a.V3 &= Mask28; a.V4 += c;
-        c = a.V4 >> 28; a.V4 &= Mask28; a.V5 += c;
-        c = a.V5 >> 28; a.V5 &= Mask28; a.V6 += c;
-        c = a.V6 >> 28; a.V6 &= Mask28; a.V7 += c;
-        c = a.V7 >> 28; a.V7 &= Mask28; a.V8 += c;
-        c = a.V8 >> 28; a.V8 &= Mask28; a.V9 += c;
-        c = a.V9 >> 28; a.V9 &= Mask28; a.V10 += c;
-        c = a.V10 >> 28; a.V10 &= Mask28; a.V11 += c;
-        c = a.V11 >> 28; a.V11 &= Mask28; a.V12 += c;
-        c = a.V12 >> 28; a.V12 &= Mask28; a.V13 += c;
-        c = a.V13 >> 28; a.V13 &= Mask28; a.V14 += c;
-        c = a.V14 >> 28; a.V14 &= Mask28; a.V15 += c;
-        c = a.V15 >> 28; a.V15 &= Mask28; a.V0 += c; a.V8 += c;
-
-        // Pass 3 (guaranteed no wrap out of V15 after this pass)
-        c = a.V0 >> 28; a.V0 &= Mask28; a.V1 += c;
-        c = a.V1 >> 28; a.V1 &= Mask28; a.V2 += c;
-        c = a.V2 >> 28; a.V2 &= Mask28; a.V3 += c;
-        c = a.V3 >> 28; a.V3 &= Mask28; a.V4 += c;
-        c = a.V4 >> 28; a.V4 &= Mask28; a.V5 += c;
-        c = a.V5 >> 28; a.V5 &= Mask28; a.V6 += c;
-        c = a.V6 >> 28; a.V6 &= Mask28; a.V7 += c;
-        c = a.V7 >> 28; a.V7 &= Mask28; a.V8 += c;
-        c = a.V8 >> 28; a.V8 &= Mask28; a.V9 += c;
-        c = a.V9 >> 28; a.V9 &= Mask28; a.V10 += c;
-        c = a.V10 >> 28; a.V10 &= Mask28; a.V11 += c;
-        c = a.V11 >> 28; a.V11 &= Mask28; a.V12 += c;
-        c = a.V12 >> 28; a.V12 &= Mask28; a.V13 += c;
-        c = a.V13 >> 28; a.V13 &= Mask28; a.V14 += c;
-        c = a.V14 >> 28; a.V14 &= Mask28; a.V15 += c;
-        c = a.V15 >> 28; a.V15 &= Mask28; a.V0 += c; a.V8 += c;
+        FeSqr(out var t, in z);
+        FeMul(out var z2, in t, in z);
+        FeSqr(out t, in z2);
+        FeMul(out var z3, in t, in z);
+        t = z3; FeSqrN(ref t, 3); FeMul(out var z6, in t, in z3);
+        t = z6; FeSqrN(ref t, 3); FeMul(out var z9, in t, in z3);
+        t = z9; FeSqrN(ref t, 9); FeMul(out var z18, in t, in z9);
+        t = z18; FeSqrN(ref t, 18); FeMul(out var z36, in t, in z18);
+        FeSqr(out t, in z36); FeMul(out var z37, in t, in z);
+        t = z37; FeSqrN(ref t, 37); FeMul(out var z74, in t, in z37);
+        t = z74; FeSqrN(ref t, 37); FeMul(out var z111, in t, in z37);
+        t = z111; FeSqrN(ref t, 111); FeMul(out var z222, in t, in z111);
+        FeSqr(out t, in z222); FeMul(out var z223, in t, in z);
+        t = z223; FeSqrN(ref t, 223); FeMul(out result, in t, in z222);
     }
 
-    private static void FeCanonicalize(ref Fe448 a)
+    private static void FeInvert(out Fe56 result, in Fe56 z)
     {
-        FeReduce(ref a);
-
-        Span<ulong> limbs = stackalloc ulong[16];
-        Span<ulong> sub = stackalloc ulong[16];
-        try
-        {
-            a.CopyTo(limbs);
-
-            // Compute sub = a - p in constant time
-            long borrow = 0;
-            for (var i = 0; i < 16; i++)
-            {
-                var pi = i == 8 ? 0x0FFFFFFEUL : 0x0FFFFFFFUL;
-                var diff = (long)limbs[i] - (long)pi - borrow;
-                sub[i] = (ulong)diff & Mask28;
-                borrow = (diff >> 63) & 1;
-            }
-
-            // If borrow == 0 (a >= p), select sub; else keep limbs
-            var mask = unchecked((ulong)(borrow - 1));
-            for (var i = 0; i < 16; i++)
-            {
-                limbs[i] ^= mask & (limbs[i] ^ sub[i]);
-            }
-
-            a = Fe448.FromSpan(limbs);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(limbs);
-            SecureMemoryOperations.SecureClear(sub);
-        }
+        FePowPMinus3Div4(out var t0, in z);
+        FeSqr(out var t1, in t0);
+        FeSqr(out var t2, in t1);
+        FeMul(out result, in t2, in z);
     }
 
-    private static bool FeIsZero(in Fe448 a)
+    private static void FeFromBytes(ReadOnlySpan<byte> b, out Fe56 fe)
     {
-        Fe448 canonical = a;
-        try
-        {
-            FeCanonicalize(ref canonical);
-            var acc = canonical.V0 | canonical.V1 | canonical.V2 | canonical.V3
-                | canonical.V4 | canonical.V5 | canonical.V6 | canonical.V7
-                | canonical.V8 | canonical.V9 | canonical.V10 | canonical.V11
-                | canonical.V12 | canonical.V13 | canonical.V14 | canonical.V15;
-            return acc == 0;
-        }
-        finally
-        {
-            canonical.Clear();
-        }
+        fe.L0 = ReadUInt56LE(b, 0);
+        fe.L1 = ReadUInt56LE(b, 7);
+        fe.L2 = ReadUInt56LE(b, 14);
+        fe.L3 = ReadUInt56LE(b, 21);
+        fe.L4 = ReadUInt56LE(b, 28);
+        fe.L5 = ReadUInt56LE(b, 35);
+        fe.L6 = ReadUInt56LE(b, 42);
+        fe.L7 = ReadUInt56LE(b, 49);
     }
 
-    /// <summary>
-    /// Computes <c>z^((p - 3) / 4) mod p</c> using an optimal addition chain
-    /// (<c>(p - 3) / 4 = 2^446 - 2^222 - 1</c>: 223 ones, one zero, 222 ones).
-    /// </summary>
-    private static void FePowPMinus3Div4(out Fe448 result, in Fe448 z)
+    private static void FeToBytes(in Fe56 fe, Span<byte> b)
     {
-        Fe448 z2 = default;
-        Fe448 z3 = default;
-        Fe448 z6 = default;
-        Fe448 z9 = default;
-        Fe448 z18 = default;
-        Fe448 z36 = default;
-        Fe448 z37 = default;
-        Fe448 z74 = default;
-        Fe448 z111 = default;
-        Fe448 z222 = default;
-        Fe448 z223 = default;
-        Fe448 t = default;
-
-        try
-        {
-            FeSqr(out t, in z);
-            FeMul(out z2, in t, in z);       // 2^2 - 1
-
-            FeSqr(out t, in z2);
-            FeMul(out z3, in t, in z);       // 2^3 - 1
-
-            t = z3;
-            FeSqrN(ref t, 3);
-            FeMul(out z6, in t, in z3);      // 2^6 - 1
-
-            t = z6;
-            FeSqrN(ref t, 3);
-            FeMul(out z9, in t, in z3);      // 2^9 - 1
-
-            t = z9;
-            FeSqrN(ref t, 9);
-            FeMul(out z18, in t, in z9);     // 2^18 - 1
-
-            t = z18;
-            FeSqrN(ref t, 18);
-            FeMul(out z36, in t, in z18);    // 2^36 - 1
-
-            FeSqr(out t, in z36);
-            FeMul(out z37, in t, in z);      // 2^37 - 1
-
-            t = z37;
-            FeSqrN(ref t, 37);
-            FeMul(out z74, in t, in z37);    // 2^74 - 1
-
-            t = z74;
-            FeSqrN(ref t, 37);
-            FeMul(out z111, in t, in z37);   // 2^111 - 1
-
-            t = z111;
-            FeSqrN(ref t, 111);
-            FeMul(out z222, in t, in z111);  // 2^222 - 1
-
-            FeSqr(out t, in z222);
-            FeMul(out z223, in t, in z);     // 2^223 - 1
-
-            t = z223;
-            FeSqrN(ref t, 223);
-            FeMul(out result, in t, in z222); // (2^223 - 1)*2^223 + (2^222 - 1) = (p - 3) / 4
-        }
-        finally
-        {
-            z2.Clear(); z3.Clear(); z6.Clear(); z9.Clear();
-            z18.Clear(); z36.Clear(); z37.Clear(); z74.Clear();
-            z111.Clear(); z222.Clear(); z223.Clear(); t.Clear();
-        }
+        var c = fe;
+        FeCanonicalize(ref c);
+        WriteUInt56LE(b, 0, c.L0);
+        WriteUInt56LE(b, 7, c.L1);
+        WriteUInt56LE(b, 14, c.L2);
+        WriteUInt56LE(b, 21, c.L3);
+        WriteUInt56LE(b, 28, c.L4);
+        WriteUInt56LE(b, 35, c.L5);
+        WriteUInt56LE(b, 42, c.L6);
+        WriteUInt56LE(b, 49, c.L7);
     }
 
-    /// <summary>
-    /// Computes <c>z^(p - 2) = z^(-1) mod p</c> via <c>(z^((p - 3) / 4))^4 * z</c>.
-    /// </summary>
-    private static void FeInvert(out Fe448 result, in Fe448 z)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadUInt56LE(ReadOnlySpan<byte> b, int off) =>
+        b[off]
+        | ((ulong)b[off + 1] << 8)
+        | ((ulong)b[off + 2] << 16)
+        | ((ulong)b[off + 3] << 24)
+        | ((ulong)b[off + 4] << 32)
+        | ((ulong)b[off + 5] << 40)
+        | ((ulong)b[off + 6] << 48);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteUInt56LE(Span<byte> b, int off, ulong v)
     {
-        Fe448 t = default;
-        try
-        {
-            FePowPMinus3Div4(out t, in z);
-            FeSqr(out t, in t);
-            FeSqr(out t, in t);
-            FeMul(out result, in t, in z);
-        }
-        finally
-        {
-            t.Clear();
-        }
+        b[off] = (byte)v;
+        b[off + 1] = (byte)(v >> 8);
+        b[off + 2] = (byte)(v >> 16);
+        b[off + 3] = (byte)(v >> 24);
+        b[off + 4] = (byte)(v >> 32);
+        b[off + 5] = (byte)(v >> 40);
+        b[off + 6] = (byte)(v >> 48);
     }
 
-    private static void FeFromBytes(ReadOnlySpan<byte> bytes56, out Fe448 fe)
+#if !NET8_0_OR_GREATER
+    private readonly struct U128
     {
-        Span<ulong> limbs = stackalloc ulong[16];
-        try
-        {
-            for (var i = 0; i < 8; i++)
-            {
-                var off = i * 7;
-                ulong b0 = bytes56[off];
-                ulong b1 = bytes56[off + 1];
-                ulong b2 = bytes56[off + 2];
-                ulong b3 = bytes56[off + 3];
-                ulong b4 = bytes56[off + 4];
-                ulong b5 = bytes56[off + 5];
-                ulong b6 = bytes56[off + 6];
+        internal readonly ulong Lo;
+        internal readonly ulong Hi;
 
-                limbs[2 * i] = b0 | (b1 << 8) | (b2 << 16) | ((b3 & 0x0FUL) << 24);
-                limbs[(2 * i) + 1] = (b3 >> 4) | (b4 << 4) | (b5 << 12) | (b6 << 20);
-            }
-
-            fe = Fe448.FromSpan(limbs);
-        }
-        finally
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal U128(ulong lo, ulong hi)
         {
-            SecureMemoryOperations.SecureClear(limbs);
+            Lo = lo;
+            Hi = hi;
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static U128 Mul(ulong x, ulong y)
+        {
+            ulong xl = (uint)x;
+            ulong xh = x >> 32;
+            ulong yl = (uint)y;
+            ulong yh = y >> 32;
+
+            ulong p0 = xl * yl;
+            ulong p1 = xl * yh;
+            ulong p2 = xh * yl;
+            ulong p3 = xh * yh;
+
+            ulong mid = (p0 >> 32) + (uint)p1 + (uint)p2;
+            ulong lo = (p0 & 0xFFFFFFFFUL) | (mid << 32);
+            ulong hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+            return new U128(lo, hi);
+        }
+
+        /// <summary>Adds two 128-bit unsigned integers.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static U128 operator +(U128 a, U128 b)
+        {
+            ulong lo = a.Lo + b.Lo;
+            ulong carry = lo < a.Lo ? 1UL : 0UL;
+            return new U128(lo, a.Hi + b.Hi + carry);
+        }
+
+        /// <summary>Subtracts one 128-bit unsigned integer from another.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static U128 operator -(U128 a, U128 b)
+        {
+            ulong lo = a.Lo - b.Lo;
+            ulong borrow = a.Lo < b.Lo ? 1UL : 0UL;
+            return new U128(lo, a.Hi - b.Hi - borrow);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal U128 Add(ulong value)
+        {
+            ulong lo = Lo + value;
+            ulong carry = lo < Lo ? 1UL : 0UL;
+            return new U128(lo, Hi + carry);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal ulong ShiftRight56() => (Lo >> 56) | (Hi << 8);
     }
-
-    private static void FeToBytes(in Fe448 fe, Span<byte> bytes56)
-    {
-        Fe448 canonical = fe;
-        Span<ulong> limbs = stackalloc ulong[16];
-        try
-        {
-            FeCanonicalize(ref canonical);
-            canonical.CopyTo(limbs);
-
-            for (var i = 0; i < 8; i++)
-            {
-                var lo = limbs[2 * i];
-                var hi = limbs[(2 * i) + 1];
-                var off = i * 7;
-
-                bytes56[off] = (byte)lo;
-                bytes56[off + 1] = (byte)(lo >> 8);
-                bytes56[off + 2] = (byte)(lo >> 16);
-                bytes56[off + 3] = (byte)((lo >> 24) | ((hi & 0x0FUL) << 4));
-                bytes56[off + 4] = (byte)(hi >> 4);
-                bytes56[off + 5] = (byte)(hi >> 12);
-                bytes56[off + 6] = (byte)(hi >> 20);
-            }
-        }
-        finally
-        {
-            canonical.Clear();
-            SecureMemoryOperations.SecureClear(limbs);
-        }
-    }
+#endif
 
     private static bool IsCanonicalFieldBytes(ReadOnlySpan<byte> bytes56)
     {
@@ -1643,23 +1677,12 @@ internal sealed class Ed448Impl
             }
         }
 
-        return false; // Equal to p is non-canonical
+        return false;
     }
 
-    private static bool IsAllZero(ReadOnlySpan<byte> bytes)
-    {
-        var acc = 0;
-        for (var i = 0; i < bytes.Length; i++)
-        {
-            acc |= bytes[i];
-        }
-
-        return acc == 0;
-    }
-
-    // =========================================================================
+    // ─────────────────────────────────────────────────────────────────────────
     // Scalar Arithmetic mod L = 2^446 - ell (14 x 32-bit limbs)
-    // =========================================================================
+    // ─────────────────────────────────────────────────────────────────────────
 
     private static bool IsCanonicalScalar(ReadOnlySpan<byte> scalar57)
     {
@@ -1669,28 +1692,21 @@ internal sealed class Ed448Impl
         }
 
         Span<uint> s = stackalloc uint[14];
-        try
+        BytesToScalar14(scalar57, s);
+        for (var i = 13; i >= 0; i--)
         {
-            BytesToScalar14(scalar57, s);
-            for (var i = 13; i >= 0; i--)
+            if (s[i] < ScalarL[i])
             {
-                if (s[i] < ScalarL[i])
-                {
-                    return true;
-                }
-
-                if (s[i] > ScalarL[i])
-                {
-                    return false;
-                }
+                return true;
             }
 
-            return false; // S == L is non-canonical
+            if (s[i] > ScalarL[i])
+            {
+                return false;
+            }
         }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(s);
-        }
+
+        return false;
     }
 
     private static void BytesToScalar14(ReadOnlySpan<byte> bytes57, Span<uint> limbs14)
@@ -1714,25 +1730,15 @@ internal sealed class Ed448Impl
     private static void ReduceDigest114ModL(ReadOnlySpan<byte> digest114, Span<uint> output14)
     {
         Span<uint> words = stackalloc uint[29];
-        try
+        for (var i = 0; i < 28; i++)
         {
-            for (var i = 0; i < 28; i++)
-            {
-                words[i] = BinaryPrimitives.ReadUInt32LittleEndian(digest114.Slice(i * 4, 4));
-            }
+            words[i] = BinaryPrimitives.ReadUInt32LittleEndian(digest114.Slice(i * 4, 4));
+        }
 
-            words[28] = (uint)(digest114[112] | (digest114[113] << 8));
-            Reduce29ModL(words, output14);
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(words);
-        }
+        words[28] = (uint)(digest114[112] | (digest114[113] << 8));
+        Reduce29ModL(words, output14);
     }
 
-    /// <summary>
-    /// Computes <c>prod29 = a14 * b14 + c14</c> in 29 little-endian 32-bit limbs.
-    /// </summary>
     private static void MultiplyAdd14(
         ReadOnlySpan<uint> a14,
         ReadOnlySpan<uint> b14,
@@ -1767,9 +1773,6 @@ internal sealed class Ed448Impl
         }
     }
 
-    /// <summary>
-    /// Reduces a 29-limb unsigned integer (up to 912 bits) modulo <c>L = 2^446 - ell</c> in constant time.
-    /// </summary>
     private static void Reduce29ModL(ReadOnlySpan<uint> input29, Span<uint> output14)
     {
         Span<uint> hi1 = stackalloc uint[15];
@@ -1778,53 +1781,37 @@ internal sealed class Ed448Impl
         Span<uint> acc2 = stackalloc uint[15];
         Span<uint> sub = stackalloc uint[14];
 
-        try
+        SplitAt446(input29, acc1[..14], hi1);
+        MulEllAndAdd(hi1, acc1);
+
+        SplitAt446(acc1, acc2[..14], hi2);
+        MulEllAndAdd(hi2, acc2);
+
+        var hi3 = (acc2[13] >> 30) | (acc2[14] << 2);
+        for (var i = 0; i < 13; i++)
         {
-            // Round 1: split input29 (<= 912 bits) at bit 446 -> lo (14 limbs) + hi1 (15 limbs, <= 466 bits)
-            SplitAt446(input29, acc1[..14], hi1);
-            MulEllAndAdd(hi1, acc1); // acc1 <= 2^691 (fits in 22 limbs = 704 bits)
-
-            // Round 2: split acc1 (22 limbs) at bit 446 -> lo (14 limbs) + hi2 (8 limbs, <= 245 bits)
-            SplitAt446(acc1, acc2[..14], hi2);
-            MulEllAndAdd(hi2, acc2); // acc2 <= 2^470 (fits in 15 limbs = 480 bits)
-
-            // Round 3: split acc2 (15 limbs) at bit 446 -> lo (14 limbs) + hi3 (<= 24 bits)
-            var hi3 = (acc2[13] >> 30) | (acc2[14] << 2);
-            for (var i = 0; i < 13; i++)
-            {
-                output14[i] = acc2[i];
-            }
-
-            output14[13] = acc2[13] & 0x3FFFFFFFU;
-
-            // Add hi3 * ell to output14 (hi3 * ell < 2^248, so result < 2^446 + 2^248 < 2*L < 2^447)
-            ulong carry = 0;
-            for (var i = 0; i < 7; i++)
-            {
-                var sum = ((ulong)hi3 * ScalarEll[i]) + output14[i] + carry;
-                output14[i] = (uint)sum;
-                carry = sum >> 32;
-            }
-
-            for (var i = 7; i < 14; i++)
-            {
-                var sum = output14[i] + carry;
-                output14[i] = (uint)sum;
-                carry = sum >> 32;
-            }
-
-            // Two constant-time conditional subtractions of L guarantee 0 <= output14 < L
-            ConditionalSubtractL(output14, sub);
-            ConditionalSubtractL(output14, sub);
+            output14[i] = acc2[i];
         }
-        finally
+
+        output14[13] = acc2[13] & 0x3FFFFFFFU;
+
+        ulong carry = 0;
+        for (var i = 0; i < 7; i++)
         {
-            SecureMemoryOperations.SecureClear(hi1);
-            SecureMemoryOperations.SecureClear(acc1);
-            SecureMemoryOperations.SecureClear(hi2);
-            SecureMemoryOperations.SecureClear(acc2);
-            SecureMemoryOperations.SecureClear(sub);
+            var sum = ((ulong)hi3 * ScalarEll[i]) + output14[i] + carry;
+            output14[i] = (uint)sum;
+            carry = sum >> 32;
         }
+
+        for (var i = 7; i < 14; i++)
+        {
+            var sum = output14[i] + carry;
+            output14[i] = (uint)sum;
+            carry = sum >> 32;
+        }
+
+        ConditionalSubtractL(output14, sub);
+        ConditionalSubtractL(output14, sub);
     }
 
     private static void SplitAt446(ReadOnlySpan<uint> src, Span<uint> lo14, Span<uint> hi)
@@ -1879,7 +1866,6 @@ internal sealed class Ed448Impl
             borrow = (diff >> 63) & 1;
         }
 
-        // If borrow == 0 (x >= L), select sub14; else keep x14
         var mask = unchecked((uint)(borrow - 1));
         for (var i = 0; i < 14; i++)
         {

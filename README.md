@@ -275,14 +275,19 @@ Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJI
 | `ML-KEM-768` Decapsulate | **57.6 μs** (`0 B`) | BouncyCastle `175.4 μs` (`23,841 B`) | **3.0× faster, 0 B** |
 | `ML-KEM-768` Encapsulate | **90.5 μs** (`73 B`) | BouncyCastle `137.5 μs` (`18,681 B`) | **1.5× faster, 256× less alloc** |
 | `ML-DSA-65` Verify (`MLDsaKeyHandle`, `256 B`) | **168.9 μs** (`0 B`) | BouncyCastle `318.8 μs` (`95,034 B`) | **1.9× faster, 0 B** |
+| `ChaCha20-Poly1305` Encrypt (`1024 B`) | **2.10 μs** (`0 B`) | BCL `3.34 μs` (`0 B`) · BouncyCastle `4.13 μs` (`288 B`) | **1.6× faster than BCL (14.9× vs v1.6.0)** |
+| `ChaCha20-Poly1305` Decrypt (`1024 B`) | **2.35 μs** (`0 B`) | BCL `3.47 μs` (`0 B`) · BouncyCastle `5.72 μs` (`368 B`) | **1.5× faster than BCL (13.9× vs v1.6.0)** |
+| `BLAKE2b` (`1024 B`) | **1.97 μs** (`0 B`) | BouncyCastle `2.05 μs` (`0 B`) | **Faster than BC (12.3× vs v1.6.0)** |
 | `AES-256-GCM` Encrypt (`1024 B`) | **2.40 μs** (`80 B`) | BouncyCastle `12.99 μs` (`1,768 B`) · BCL `0.64 μs` (`0 B`) | **5.4× faster than BC** |
 | `AES-256-GCM` Decrypt (`1024 B`) | **2.21 μs** (`40 B`) | BouncyCastle `14.46 μs` (`1,784 B`) · BCL `0.70 μs` (`0 B`) | **6.5× faster than BC** |
 | `SHA-256` (`1024 B`) | **1.69 μs** (`0 B`) | BouncyCastle `9.94 μs` (`0 B`) · BCL `1.56 μs` (`0 B`) | **5.9× faster than BC** |
+| `Ed25519` Sign / Verify (`256 B`) | **248.9 / 597.1 μs** (`0 B`) | BouncyCastle `62.5 / 113.9 μs` (`1,977 / 5,537 B`) | **22.6× / 9.4× faster vs v1.6.0** |
+| `Ed448` Sign / Verify (`256 B`) | **2.33 / 3.94 ms** (`0 B`) | BouncyCastle `0.36 / 0.82 ms` (`10,371 / 8,845 B`) | **5.4× / 3.4× faster vs v1.6.0** |
 | `RSA-2048` Verify (`256 B`) | **33.0 μs** (`0 B`) | BCL `33.5 μs` (`56 B`) | **Parity, 0 B** |
 | `ECDSA P-256` Verify (`256 B`) | **328.0 μs** (`209 B`) | BCL `361.3 μs` (`266 B`) | **Parity, 21% less alloc** |
 | `Ascon-128a` Encrypt (`1024 B`) | **5.40 μs** (`0 B`) | — | **`64 B` in `0.86 μs` (`0 B`)** |
 
-> **Transparency:** The same baseline also surfaced latency gaps in `Ed25519` (41–75×), `Ed448` (18–35×), `BLAKE2b` (8.6×), and `ChaCha20-Poly1305` (4.9–7.8×), all queued for follow-up optimization — see [Known Optimization Targets](docs/benchmarks.md#optimization-targets-queued-for-follow-up-pr).
+> **Transparency:** Recent optimizations delivered **3.4×–22.6×** speedups across `ChaCha20-Poly1305`, `BLAKE2b`, `Ed25519`, and `Ed448` while keeping `0 B/op`. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
 
 ## Security Policy Levels
 

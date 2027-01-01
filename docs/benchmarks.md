@@ -89,12 +89,12 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `AesGcmDecrypt_HeroCrypt` | 2,209.8 ns | 3,016.1 ns | 165.32 ns | 0.0038 | 40 B | 6.5× faster & 45× less alloc than BC; one-shot wrapper |
 | `AesGcmDecrypt_Bcl` | 696.8 ns | 1,275.1 ns | 69.89 ns | - | - | Pre-instantiated `AesGcm` |
 | `AesGcmDecrypt_BouncyCastle` | 14,459.8 ns | 15,030.0 ns | 823.84 ns | 0.1984 | 1,784 B | Pure-managed `GcmBlockCipher` |
-| `ChaCha20Poly1305Encrypt_HeroCrypt` | 31,305.5 ns | 49,487.7 ns | 2,712.59 ns | - | - | 0 B; optimization target (7.0× vs BCL, 7.3× vs BC) |
-| `ChaCha20Poly1305Encrypt_Bcl` | 4,490.6 ns | 3,015.2 ns | 165.27 ns | - | - | Pre-instantiated `ChaCha20Poly1305` |
-| `ChaCha20Poly1305Encrypt_BouncyCastle` | 4,311.0 ns | 3,577.0 ns | 196.10 ns | 0.0305 | 288 B | Alternating nonce (`nonce12` / `nonce12Alt`) |
-| `ChaCha20Poly1305Decrypt_HeroCrypt` | 32,652.4 ns | 25,781.1 ns | 1,413.15 ns | - | - | 0 B; optimization target (7.8× vs BCL, 4.9× vs BC) |
-| `ChaCha20Poly1305Decrypt_Bcl` | 4,190.8 ns | 5,206.0 ns | 285.36 ns | - | - | Pre-instantiated `ChaCha20Poly1305` |
-| `ChaCha20Poly1305Decrypt_BouncyCastle` | 6,698.0 ns | 2,331.3 ns | 127.79 ns | 0.0381 | 368 B | Pure-managed `ChaCha20Poly1305` |
+| `ChaCha20Poly1305Encrypt_HeroCrypt` | 2,096.0 ns | 2,026.7 ns | 111.10 ns | - | - | 0 B; **1.60× faster than BCL**, **1.97× faster than BC** (was 31.3 μs) |
+| `ChaCha20Poly1305Encrypt_Bcl` | 3,344.0 ns | 946.2 ns | 51.90 ns | - | - | Pre-instantiated `ChaCha20Poly1305` |
+| `ChaCha20Poly1305Encrypt_BouncyCastle` | 4,126.0 ns | 6,133.0 ns | 336.20 ns | 0.0305 | 288 B | Alternating nonce (`nonce12` / `nonce12Alt`) |
+| `ChaCha20Poly1305Decrypt_HeroCrypt` | 2,347.0 ns | 549.7 ns | 30.10 ns | - | - | 0 B; **1.48× faster than BCL**, **2.44× faster than BC** (was 32.7 μs) |
+| `ChaCha20Poly1305Decrypt_Bcl` | 3,474.0 ns | 3,100.8 ns | 170.00 ns | - | - | Pre-instantiated `ChaCha20Poly1305` |
+| `ChaCha20Poly1305Decrypt_BouncyCastle` | 5,722.0 ns | 5,356.3 ns | 293.60 ns | 0.0381 | 368 B | Pure-managed `ChaCha20Poly1305` |
 
 #### Hashing (`1024 B` payload)
 
@@ -103,8 +103,8 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `Sha256_HeroCrypt` | 1,691.0 ns | 1,717.1 ns | 94.12 ns | - | - | 5.9× faster than BC; parity with BCL |
 | `Sha256_Bcl` | 1,557.5 ns | 1,349.4 ns | 73.97 ns | - | - | Native `SHA256.TryHashData` |
 | `Sha256_BouncyCastle` | 9,940.3 ns | 13,243.4 ns | 725.91 ns | - | - | Pure-managed `Sha256Digest` |
-| `Blake2b_HeroCrypt` | 24,252.8 ns | 19,355.8 ns | 1,060.96 ns | - | - | 0 B; optimization target (8.6× vs BC) |
-| `Blake2b_BouncyCastle` | 2,815.1 ns | 2,058.9 ns | 112.86 ns | - | - | `Blake2bDigest(512)` |
+| `Blake2b_HeroCrypt` | 1,971.0 ns | 1,198.4 ns | 65.70 ns | - | - | 0 B; **faster than BC** (was 24.3 μs, **12.3× speedup**) |
+| `Blake2b_BouncyCastle` | 2,049.0 ns | 1,025.3 ns | 56.20 ns | - | - | `Blake2bDigest(512)` |
 | `Sha3_256_HeroCrypt` | 6,994.5 ns | 5,580.9 ns | 305.91 ns | - | - | 0 B; parity with BC |
 | `Sha3_256_BouncyCastle` | 6,840.1 ns | 3,020.8 ns | 165.58 ns | - | - | `Sha3Digest(256)` |
 
@@ -112,14 +112,14 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Gen0 | Gen1 | Allocated | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `Ed25519Sign_HeroCrypt` | 5,633,547.9 ns | 6,876,169.4 ns | 376,906.05 ns | - | - | - | 0 B; optimization target (75× vs BC) |
-| `Ed25519Sign_BouncyCastle` | 75,201.8 ns | 71,014.9 ns | 3,892.56 ns | 0.1221 | - | 1,977 B | `Ed25519Signer` |
-| `Ed25519Verify_HeroCrypt` | 5,586,536.8 ns | 12,782,793.4 ns | 700,668.04 ns | - | - | - | 0 B; optimization target (41× vs BC) |
-| `Ed25519Verify_BouncyCastle` | 135,890.3 ns | 182,999.6 ns | 10,030.83 ns | 0.4883 | - | 5,537 B | `Ed25519Signer` |
-| `Ed448Sign_HeroCrypt` | 12,494,334.4 ns | 11,175,216.3 ns | 612,551.32 ns | - | - | - | 0 B; optimization target (35× vs BC) |
-| `Ed448Sign_BouncyCastle` | 356,409.2 ns | 348,031.9 ns | 19,076.80 ns | 0.9766 | - | 10,370 B | `Ed448Signer` |
-| `Ed448Verify_HeroCrypt` | 13,343,746.9 ns | 9,615,168.1 ns | 527,039.81 ns | - | - | - | 0 B; optimization target (18× vs BC) |
-| `Ed448Verify_BouncyCastle` | 740,548.2 ns | 1,444,827.2 ns | 79,195.85 ns | 0.9766 | - | 8,843 B | `Ed448Signer` |
+| `Ed25519Sign_HeroCrypt` | 248,885.0 ns | 276,681.2 ns | 15,165.80 ns | - | - | - | 0 B; **22.6× faster** than v1.6.0 (4.0× vs BC) |
+| `Ed25519Sign_BouncyCastle` | 62,464.0 ns | 37,213.0 ns | 2,039.80 ns | 0.1221 | - | 1,977 B | `Ed25519Signer` |
+| `Ed25519Verify_HeroCrypt` | 597,111.0 ns | 170,928.2 ns | 9,369.20 ns | - | - | - | 0 B; **9.4× faster** than v1.6.0 (5.2× vs BC) |
+| `Ed25519Verify_BouncyCastle` | 113,922.0 ns | 129,429.1 ns | 7,094.40 ns | 0.6104 | - | 5,537 B | `Ed25519Signer` |
+| `Ed448Sign_HeroCrypt` | 2,330,183.0 ns | 1,898,710.6 ns | 104,074.70 ns | - | - | - | 0 B; **5.4× faster** than v1.6.0 (6.5× vs BC) |
+| `Ed448Sign_BouncyCastle` | 360,697.0 ns | 374,913.8 ns | 20,550.30 ns | 0.9766 | - | 10,371 B | `Ed448Signer` |
+| `Ed448Verify_HeroCrypt` | 3,940,380.0 ns | 349,909.5 ns | 19,179.70 ns | - | - | - | 0 B; **3.4× faster** than v1.6.0 (4.8× vs BC) |
+| `Ed448Verify_BouncyCastle` | 821,163.0 ns | 668,408.9 ns | 36,637.70 ns | 0.9766 | - | 8,845 B | `Ed448Signer` |
 | `EcdsaP256Sign_HeroCrypt` | 418,817.7 ns | 438,490.8 ns | 24,035.16 ns | - | - | 210 B | Parity, 21% less alloc than BCL |
 | `EcdsaP256Sign_Bcl` | 410,105.7 ns | 290,207.1 ns | 15,907.23 ns | - | - | 266 B | Pre-imported `ECDsa` |
 | `EcdsaP256Verify_HeroCrypt` | 327,995.8 ns | 288,872.7 ns | 15,834.09 ns | - | - | 209 B | Parity, 21% less alloc than BCL |
@@ -150,10 +150,10 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `AesGcmEncrypt` | 64 | 2,145.3 ns | 2,552.0 ns | 139.88 ns | 0.0076 | 80 B |
 | `AesGcmDecrypt` | 64 | 1,628.9 ns | 1,769.8 ns | 97.01 ns | 0.0038 | 40 B |
-| `ChaCha20Poly1305Encrypt` | 64 | 3,935.8 ns | 2,407.6 ns | 131.97 ns | - | - |
-| `ChaCha20Poly1305Decrypt` | 64 | 4,332.2 ns | 8,225.2 ns | 450.85 ns | - | - |
-| `XChaCha20Poly1305Encrypt` | 64 | 5,996.0 ns | 2,220.2 ns | 121.70 ns | - | - |
-| `XChaCha20Poly1305Decrypt` | 64 | 7,413.4 ns | 13,563.6 ns | 743.47 ns | - | - |
+| `ChaCha20Poly1305Encrypt` | 64 | 1,062.2 ns | 503.9 ns | 27.62 ns | - | - |
+| `ChaCha20Poly1305Decrypt` | 64 | 994.7 ns | 1,334.3 ns | 73.14 ns | - | - |
+| `XChaCha20Poly1305Encrypt` | 64 | 1,193.4 ns | 1,038.3 ns | 56.91 ns | - | - |
+| `XChaCha20Poly1305Decrypt` | 64 | 1,299.0 ns | 2,602.8 ns | 142.67 ns | - | - |
 | `AesGcmSivEncrypt` | 64 | 7,288.8 ns | 7,986.9 ns | 437.79 ns | 0.0839 | 728 B |
 | `AesGcmSivDecrypt` | 64 | 7,726.8 ns | 5,539.2 ns | 303.62 ns | 0.0763 | 728 B |
 | `AesEaxEncrypt` | 64 | 4,734.7 ns | 16,738.3 ns | 917.48 ns | 0.0534 | 456 B |
@@ -168,10 +168,10 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `Ascon128aDecrypt` | 64 | 1,194.3 ns | 1,519.0 ns | 83.26 ns | - | - |
 | `AesGcmEncrypt` | 1024 | 2,434.8 ns | 836.6 ns | 45.86 ns | 0.0076 | 80 B |
 | `AesGcmDecrypt` | 1024 | 2,346.8 ns | 5,972.7 ns | 327.38 ns | 0.0038 | 40 B |
-| `ChaCha20Poly1305Encrypt` | 1024 | 32,015.8 ns | 26,406.5 ns | 1,447.43 ns | - | - |
-| `ChaCha20Poly1305Decrypt` | 1024 | 33,279.4 ns | 29,665.4 ns | 1,626.06 ns | - | - |
-| `XChaCha20Poly1305Encrypt` | 1024 | 34,977.4 ns | 106,154.2 ns | 5,818.67 ns | - | - |
-| `XChaCha20Poly1305Decrypt` | 1024 | 37,206.2 ns | 47,801.0 ns | 2,620.13 ns | - | - |
+| `ChaCha20Poly1305Encrypt` | 1024 | 2,044.7 ns | 278.0 ns | 15.24 ns | - | - |
+| `ChaCha20Poly1305Decrypt` | 1024 | 2,121.4 ns | 562.1 ns | 30.81 ns | - | - |
+| `XChaCha20Poly1305Encrypt` | 1024 | 2,425.5 ns | 3,021.9 ns | 165.64 ns | - | - |
+| `XChaCha20Poly1305Decrypt` | 1024 | 2,469.6 ns | 2,451.0 ns | 134.35 ns | - | - |
 | `AesGcmSivEncrypt` | 1024 | 33,695.9 ns | 33,950.9 ns | 1,860.96 ns | 0.0610 | 728 B |
 | `AesGcmSivDecrypt` | 1024 | 33,803.7 ns | 24,893.8 ns | 1,364.52 ns | 0.0610 | 728 B |
 | `AesEaxEncrypt` | 1024 | 23,031.9 ns | 10,006.5 ns | 548.49 ns | 0.0305 | 456 B |
@@ -190,13 +190,13 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | Method | PayloadSize | Mean | Error | StdDev | Gen0 | Allocated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `Sha256` | 64 | 669.5 ns | 1,643.4 ns | 90.08 ns | - | - |
-| `Blake2b` | 64 | 3,861.2 ns | 7,355.4 ns | 403.17 ns | - | - |
+| `Blake2b` | 64 | 381.9 ns | 240.77 ns | 13.20 ns | - | - |
 | `Blake3` | 64 | 2,601.1 ns | 8,314.0 ns | 455.72 ns | - | - |
 | `Sha3_256` | 64 | 1,266.9 ns | 2,765.6 ns | 151.59 ns | - | - |
 | `HmacSha256` | 64 | 760.4 ns | 783.9 ns | 42.97 ns | - | - |
 | `HkdfSha256` | 64 | 2,433.2 ns | 3,619.5 ns | 198.40 ns | 0.0038 | 32 B |
 | `Sha256` | 1024 | 1,908.6 ns | 757.0 ns | 41.49 ns | - | - |
-| `Blake2b` | 1024 | 30,698.0 ns | 9,660.7 ns | 529.53 ns | - | - |
+| `Blake2b` | 1024 | 2,096.3 ns | 40.12 ns | 2.20 ns | - | - |
 | `Blake3` | 1024 | 40,670.8 ns | 3,792.5 ns | 207.88 ns | - | - |
 | `Sha3_256` | 1024 | 8,161.1 ns | 2,574.7 ns | 141.13 ns | - | - |
 | `HmacSha256` | 1024 | 1,973.0 ns | 2,431.9 ns | 133.30 ns | - | - |
@@ -206,10 +206,10 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Allocated |
 | --- | ---: | ---: | ---: | ---: |
-| `Ed25519Sign` | 6,865.34 μs | 20,423.92 μs | 1,119.504 μs | - |
-| `Ed25519Verify` | 6,221.76 μs | 11,068.04 μs | 606.677 μs | - |
-| `Ed448Sign` | 11,010.00 μs | 10,012.33 μs | 548.809 μs | - |
-| `Ed448Verify` | 13,216.94 μs | 29,035.39 μs | 1,591.528 μs | - |
+| `Ed25519Sign` | 305.3 μs | 141.0 μs | 7.73 μs | - |
+| `Ed25519Verify` | 704.1 μs | 125.2 μs | 6.86 μs | - |
+| `Ed448Sign` | 1,820.1 μs | 1,521.2 μs | 83.38 μs | - |
+| `Ed448Verify` | 2,998.4 μs | 662.8 μs | 36.33 μs | - |
 | `EcdsaP256Sign` | 390.76 μs | 138.45 μs | 7.589 μs | 210 B |
 | `EcdsaP256Verify` | 334.19 μs | 437.86 μs | 24.001 μs | 210 B |
 | `Rsa2048Sign` | 1,010.99 μs | 1,619.84 μs | 88.789 μs | - |
@@ -240,11 +240,33 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 - **Classical BCL parity with fewer allocations:** `RSA-2048` sign/verify match `.NET BCL` latency at **`0 B`** (vs `64 B` / `56 B`), `ECDSA P-256` matches BCL latency with **21% lower allocation** (`209–210 B` vs `266 B`), and `SHA-256` matches BCL at **`0 B`** (**5.9× faster** than BouncyCastle).
 - **Lightweight AEAD & SHA-3:** `Ascon-128a` encrypts `1024 B` in **5.40 μs at `0 B`** (`64 B` in **0.86 μs**), and `SHA3-256` matches BouncyCastle at **`0 B`**.
 
-### Optimization Targets (Queued for Follow-Up PR)
+### Optimization Results (`v1.6.0` → Post-Baseline `main`, `--job short`)
 
-1. **`Ed25519` (41–75× slower than BouncyCastle, `0 B/op`):** `5.63 ms` sign / `5.59 ms` verify vs BouncyCastle `75.2 μs` / `135.9 μs` (`1,977–5,537 B`). Likely caused by scalar field/point arithmetic without precomputed basepoint tables or radix-2^25.5 / AVX2 optimizations.
-2. **`Ed448` (18–35× slower than BouncyCastle, `0 B/op`):** `12.49 ms` sign / `13.34 ms` verify vs BouncyCastle `356.4 μs` / `740.5 μs` (`8,843–10,370 B`).
-3. **`BLAKE2b` (8.6× slower than BouncyCastle, `0 B/op`):** `24.25 μs` (`1024 B`) vs BouncyCastle `2.82 μs`. `BLAKE3` (`40.67 μs` for `1024 B`) warrants a matching inner-loop audit.
-4. **`ChaCha20-Poly1305` (4.9–7.8× slower than BCL / BouncyCastle, `0 B/op`):** `31.31 / 32.65 μs` (`1024 B`) vs `.NET BCL` `4.49 / 4.19 μs` and BouncyCastle `4.31 / 6.70 μs`.
-5. **`ML-DSA-65` Sign (3.1× slower than BouncyCastle, `0 B` vs `126 KB`):** `1,541.1 μs` vs `494.1 μs` — investigate whether the cost is native OS provider overhead or rejection-sampling / NTT loop tuning.
-6. **One-shot `AES-GCM` & `AesOcb`/`AesCcm`/`AesSiv`:** Explore reusable `AesGcmHandle` / pooled `Aes` cipher state to drop the remaining `40–80 B` on `Crypto.TryEncryptAesGcm` / `TryDecryptAesGcm` and `456–736 B` on the `1.6.0` AEAD Span APIs.
+Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.15.8`, `.NET 11.0.0`, X64 RyuJIT `x86-64-v4`, AMD Ryzen AI 9 HX PRO 370, Windows 11):
+
+| Operation (`ComparisonBenchmarks` / Suite) | Before (`v1.6.0`) | After (`main`) | Speedup | vs `.NET BCL` / `BouncyCastle 2.7.0` | Allocated |
+| --- | ---: | ---: | ---: | --- | ---: |
+| `ChaCha20Poly1305Encrypt` (`1024 B`) | 31.31 μs | **2.10 μs** | **14.9×** | **1.60× faster than BCL** (`3.34 μs`) · **1.97× faster than BC** (`4.13 μs`) | **- (`0 B`)** |
+| `ChaCha20Poly1305Decrypt` (`1024 B`) | 32.65 μs | **2.35 μs** | **13.9×** | **1.48× faster than BCL** (`3.47 μs`) · **2.44× faster than BC** (`5.72 μs`) | **- (`0 B`)** |
+| `XChaCha20Poly1305Encrypt` (`1024 B`) | 34.98 μs | **2.43 μs** | **14.4×** | `64 B`: 6.00 μs → **1.19 μs** (5.0×) | **- (`0 B`)** |
+| `XChaCha20Poly1305Decrypt` (`1024 B`) | 37.21 μs | **2.47 μs** | **15.1×** | `64 B`: 7.41 μs → **1.30 μs** (5.7×) | **- (`0 B`)** |
+| `Blake2b` (`1024 B`) | 24.25 μs | **1.97 μs** | **12.3×** | **Faster than BC** (`2.05 μs`) | **- (`0 B`)** |
+| `Blake2b` (`64 B`) | 3.86 μs | **0.38 μs** | **10.1×** | — | **- (`0 B`)** |
+| `Ed25519Sign` (`256 B`) | 5,633.5 μs | **248.9 μs** | **22.6×** | BC `62.5 μs` (`1,977 B`) — gap cut 75× → **4.0×** | **- (`0 B`)** |
+| `Ed25519Verify` (`256 B`) | 5,586.5 μs | **597.1 μs** | **9.4×** | BC `113.9 μs` (`5,537 B`) — gap cut 41× → **5.2×** | **- (`0 B`)** |
+| `Ed448Sign` (`256 B`) | 12,494.3 μs | **2,330.2 μs** | **5.4×** | BC `360.7 μs` (`10,371 B`) — gap cut 35× → **6.5×** | **- (`0 B`)** |
+| `Ed448Verify` (`256 B`) | 13,343.7 μs | **3,940.4 μs** | **3.4×** | BC `821.2 μs` (`8,845 B`) — gap cut 18× → **4.8×** | **- (`0 B`)** |
+
+**What changed:**
+- **`SecureMemoryOperations.SecureClear`:** Uses `CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(...))` on `.NET 5+` / `.NET Standard 2.1+` instead of per-element `Volatile.Write` + `Thread.MemoryBarrier()`.
+- **`BLAKE2b`:** Register-local, fully unrolled 12-round compression with compile-time IV constants and unaligned little-endian loads on `.NET 8+`; zero-allocation `Blake2bAvx2.HashStream` fallback.
+- **`ChaCha20-Poly1305` / `XChaCha20-Poly1305`:** AVX2 8-block parallel + SSE2/SSSE3 1-block ChaCha20 kernels, fused block-0 Poly1305 key derivation + blocks 1..7 encryption in a single AVX2 pass, and 64-bit radix-2^44 (`poly1305-donna-64`, `UInt128`) `Poly1305Accumulator` on `.NET 8+`.
+- **`Ed25519`:** Radix-2^51 (`Fe51`) field arithmetic, constant-time 32×8 precomputed fixed-base table for signing/keygen, width-5/6 wNAF Strauss double-scalar multiplication for verification, and fused single-decode `VerifyStrict`.
+- **`Ed448`:** Radix-2^56 Goldilocks (`Fe56`) Karatsuba field arithmetic, constant-time 4×16 affine sub-comb table for signing/keygen, and width-5 wNAF Strauss double-scalar multiplication for verification.
+
+### Optimization Targets (Remaining)
+
+1. **`Ed25519` / `Ed448` further gap vs BouncyCastle (4.0–6.5×, `0 B/op`):** Remaining gap is pure-managed field multiplication overhead vs BouncyCastle's specialized radix-2^25.5 / comb-window generators (and can be narrowed further with signed-window wNAF / batch-inversion or AVX2/IFMA multi-limb kernels).
+2. **`BLAKE3` (`40.67 μs` for `1024 B`, `0 B/op`):** Warrants the same register-unrolled compression treatment applied to `BLAKE2b`.
+3. **`ML-DSA-65` Sign (`1,541.1 μs` vs BouncyCastle `494.1 μs`, `0 B` vs `126 KB`):** Investigate native OS provider overhead vs rejection-sampling / NTT loop tuning.
+4. **One-shot `AES-GCM` & `AesOcb`/`AesCcm`/`AesSiv`:** Explore reusable `AesGcmHandle` / pooled `Aes` cipher state to drop the remaining `40–80 B` on `Crypto.TryEncryptAesGcm` / `TryDecryptAesGcm` and `456–736 B` on the `1.6.0` AEAD Span APIs.

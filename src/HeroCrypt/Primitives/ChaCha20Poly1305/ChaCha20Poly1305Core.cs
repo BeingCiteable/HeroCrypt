@@ -156,15 +156,11 @@ internal sealed class ChaCha20Poly1305Core
         var ciphertextOut = ciphertext[..plaintext.Length];
         var tagOut = tag[..TAG_SIZE];
 
-        // Derive the RFC 8439 Poly1305 one-time key from ChaCha20 block 0 (first 32 bytes of 64-byte block).
-        Span<byte> poly1305KeyBlock = stackalloc byte[ChaCha20Core.BLOCK_SIZE];
+        // Derive the RFC 8439 Poly1305 one-time key from block 0 and encrypt from block 1 in one fused pass.
+        Span<byte> poly1305Key = stackalloc byte[Poly1305Core.KEY_SIZE];
         try
         {
-            ChaCha20Core.GenerateBlock(poly1305KeyBlock, key, nonce, counter: 0);
-            var poly1305Key = poly1305KeyBlock[..Poly1305Core.KEY_SIZE];
-
-            // Encrypt plaintext using ChaCha20 with counter = 1.
-            ChaCha20Core.TransformStatic(ciphertextOut, plaintext, key, nonce, counter: 1);
+            ChaCha20Core.GeneratePolyKeyAndTransform(poly1305Key, ciphertextOut, plaintext, key, nonce);
 
             // Compute authentication tag using streaming Poly1305Accumulator (zero heap allocation).
             ComputeTagStatic(tagOut, associatedData, ciphertextOut, poly1305Key, effectivePolicy);
@@ -172,7 +168,7 @@ internal sealed class ChaCha20Poly1305Core
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(poly1305KeyBlock);
+            SecureMemoryOperations.SecureClear(poly1305Key);
         }
     }
 

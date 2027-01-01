@@ -71,19 +71,38 @@ internal static class ChaChaUtils
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void DoubleRound(Span<uint> state)
     {
+        uint x0 = state[0], x1 = state[1], x2 = state[2], x3 = state[3];
+        uint x4 = state[4], x5 = state[5], x6 = state[6], x7 = state[7];
+        uint x8 = state[8], x9 = state[9], x10 = state[10], x11 = state[11];
+        uint x12 = state[12], x13 = state[13], x14 = state[14], x15 = state[15];
+
         for (int i = 0; i < 10; i++)
         {
             // Odd round - column rounds
-            QuarterRound(state, 0, 4, 8, 12);
-            QuarterRound(state, 1, 5, 9, 13);
-            QuarterRound(state, 2, 6, 10, 14);
-            QuarterRound(state, 3, 7, 11, 15);
+            QuarterRound(ref x0, ref x4, ref x8, ref x12);
+            QuarterRound(ref x1, ref x5, ref x9, ref x13);
+            QuarterRound(ref x2, ref x6, ref x10, ref x14);
+            QuarterRound(ref x3, ref x7, ref x11, ref x15);
 
             // Even round - diagonal rounds
-            QuarterRound(state, 0, 5, 10, 15);
-            QuarterRound(state, 1, 6, 11, 12);
-            QuarterRound(state, 2, 7, 8, 13);
-            QuarterRound(state, 3, 4, 9, 14);
+            QuarterRound(ref x0, ref x5, ref x10, ref x15);
+            QuarterRound(ref x1, ref x6, ref x11, ref x12);
+            QuarterRound(ref x2, ref x7, ref x8, ref x13);
+            QuarterRound(ref x3, ref x4, ref x9, ref x14);
         }
+
+        state[0] = x0; state[1] = x1; state[2] = x2; state[3] = x3;
+        state[4] = x4; state[5] = x5; state[6] = x6; state[7] = x7;
+        state[8] = x8; state[9] = x9; state[10] = x10; state[11] = x11;
+        state[12] = x12; state[13] = x13; state[14] = x14; state[15] = x15;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void QuarterRound(ref uint a, ref uint b, ref uint c, ref uint d)
+    {
+        a += b; d = BitOperations.RotateLeft(d ^ a, 16);
+        c += d; b = BitOperations.RotateLeft(b ^ c, 12);
+        a += b; d = BitOperations.RotateLeft(d ^ a, 8);
+        c += d; b = BitOperations.RotateLeft(b ^ c, 7);
     }
 }
