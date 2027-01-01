@@ -1,5 +1,5 @@
-using System.Security.Cryptography;
 using HeroCrypt.Polyfills;
+using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.AesCfb;
@@ -85,12 +85,7 @@ internal sealed class AesCfbCore
             throw new ArgumentException($"IV must be {BlockSize} bytes.", nameof(iv));
         }
 
-        using var aes = Aes.Create();
-        aes.Key = key;
-        aes.Mode = CipherMode.ECB; // We implement CFB manually
-        aes.Padding = PaddingMode.None;
-
-        return EncryptCore(plaintext, aes, iv);
+        return ProcessCore(plaintext, key, iv, encrypting: true);
     }
 
     /// <summary>
@@ -107,12 +102,15 @@ internal sealed class AesCfbCore
             throw new ArgumentException($"IV must be {BlockSize} bytes.", nameof(iv));
         }
 
-        using var aes = Aes.Create();
-        aes.Key = key.ToArray();
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
-        return EncryptCore(plaintext, aes, iv);
+        var keyArray = key.ToArray();
+        try
+        {
+            return ProcessCore(plaintext, keyArray, iv, encrypting: true);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+        }
     }
 
     /// <summary>
@@ -135,12 +133,7 @@ internal sealed class AesCfbCore
             throw new ArgumentException($"IV must be {BlockSize} bytes.", nameof(iv));
         }
 
-        using var aes = Aes.Create();
-        aes.Key = key;
-        aes.Mode = CipherMode.ECB; // We implement CFB manually
-        aes.Padding = PaddingMode.None;
-
-        return DecryptCore(ciphertext, aes, iv);
+        return ProcessCore(ciphertext, key, iv, encrypting: false);
     }
 
     /// <summary>
@@ -157,42 +150,37 @@ internal sealed class AesCfbCore
             throw new ArgumentException($"IV must be {BlockSize} bytes.", nameof(iv));
         }
 
-        using var aes = Aes.Create();
-        aes.Key = key.ToArray();
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
-        return DecryptCore(ciphertext, aes, iv);
+        var keyArray = key.ToArray();
+        try
+        {
+            return ProcessCore(ciphertext, keyArray, iv, encrypting: false);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(keyArray);
+        }
     }
 
-    private static byte[] EncryptCore(ReadOnlySpan<byte> plaintext, Aes aes, ReadOnlySpan<byte> iv)
-    {
-        return ProcessCore(plaintext, aes, iv, encrypting: true);
-    }
-
-    private static byte[] DecryptCore(ReadOnlySpan<byte> ciphertext, Aes aes, ReadOnlySpan<byte> iv)
-    {
-        return ProcessCore(ciphertext, aes, iv, encrypting: false);
-    }
-
-    private static byte[] ProcessCore(ReadOnlySpan<byte> input, Aes aes, ReadOnlySpan<byte> iv, bool encrypting)
+    private static byte[] ProcessCore(ReadOnlySpan<byte> input, byte[] key, ReadOnlySpan<byte> iv, bool encrypting)
     {
         byte[] output = new byte[input.Length];
-        byte[] fr = new byte[BlockSize]; // Feedback register
-        byte[] fre = new byte[BlockSize]; // Encrypted feedback register
+        Span<byte> fr = stackalloc byte[BlockSize]; // Feedback register
+        Span<byte> fre = stackalloc byte[BlockSize]; // Encrypted feedback register
+        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
 
         try
         {
             // Initialize FR with IV
             iv.CopyTo(fr);
 
-            using var encryptor = aes.CreateEncryptor(); // CFB always uses encrypt operation
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(key, SingleBlockCipher.ZeroIv16); // CFB always uses encrypt operation
 
             int pos = 0;
             while (pos < input.Length)
             {
                 // Encrypt the feedback register
-                encryptor.TransformBlock(fr, 0, BlockSize, fre, 0);
+                SingleBlockCipher.EncryptSingleBlock16(encryptor, fr, fre, blockScratch);
 
                 // XOR input with encrypted FR
                 int bytesToProcess = Math.Min(BlockSize, input.Length - pos);
@@ -205,7 +193,7 @@ internal sealed class AesCfbCore
                 // When encrypting, the output IS the ciphertext; when decrypting, the input IS the ciphertext
                 if (encrypting)
                 {
-                    Array.Copy(output, pos, fr, 0, bytesToProcess);
+                    output.AsSpan(pos, bytesToProcess).CopyTo(fr);
                 }
                 else
                 {
@@ -214,7 +202,7 @@ internal sealed class AesCfbCore
 
                 if (bytesToProcess < BlockSize)
                 {
-                    Array.Clear(fr, bytesToProcess, BlockSize - bytesToProcess);
+                    fr[bytesToProcess..].Clear();
                 }
 
                 pos += bytesToProcess;
@@ -227,6 +215,7 @@ internal sealed class AesCfbCore
             // Clear sensitive intermediate state to prevent memory recovery attacks
             SecureMemoryOperations.SecureClear(fr);
             SecureMemoryOperations.SecureClear(fre);
+            SecureMemoryOperations.SecureClear(blockScratch);
         }
     }
 }

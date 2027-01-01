@@ -237,11 +237,9 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> plaintext,
         ReadOnlySpan<byte> nonce)
     {
-        // Reuse a single AES encryptor, CMAC subkeys, and block buffers across all S2V CMAC calls.
+        // Reuse a single AES encryptor, CMAC subkeys, and stateful scratch buffer across all S2V CMAC calls.
         var keyArray = key.ToArray();
-        var macArray = new byte[BLOCK_SIZE];
-        var blockArray = new byte[BLOCK_SIZE];
-        var prevCiphertext = new byte[BLOCK_SIZE];
+        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
 
         Span<byte> cmacK1 = stackalloc byte[BLOCK_SIZE];
         Span<byte> cmacK2 = stackalloc byte[BLOCK_SIZE];
@@ -253,25 +251,18 @@ internal sealed class AesSivCore
 
         try
         {
-            using var aes = Aes.Create();
-            aes.Key = keyArray;
-            // Use CBC with a zero IV and compensate for previous ciphertext to emulate
-            // single-block AES without introducing CipherMode.ECB (avoiding CodeQL flags).
-            aes.Mode = CipherMode.CBC;
-            aes.Padding = PaddingMode.None;
-            aes.IV = new byte[BLOCK_SIZE];
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
 
-            using var encryptor = aes.CreateEncryptor();
-
-            GenerateCmacSubkeys(cmacK1, cmacK2, encryptor, blockArray, macArray, prevCiphertext);
+            GenerateCmacSubkeys(cmacK1, cmacK2, encryptor, blockScratch);
 
             // D = AES-CMAC(K, <zero>)
-            ComputeCmac(d, zero, cmacK1, cmacK2, encryptor, macArray, prevCiphertext);
+            ComputeCmac(d, zero, cmacK1, cmacK2, encryptor, blockScratch);
 
             // Process associated data if present
             if (associatedData.Length > 0)
             {
-                ComputeCmac(cmac, associatedData, cmacK1, cmacK2, encryptor, macArray, prevCiphertext);
+                ComputeCmac(cmac, associatedData, cmacK1, cmacK2, encryptor, blockScratch);
                 Dbl(d);
                 XorBlock(d, cmac);
             }
@@ -279,7 +270,7 @@ internal sealed class AesSivCore
             // Process nonce if present
             if (nonce.Length > 0)
             {
-                ComputeCmac(cmac, nonce, cmacK1, cmacK2, encryptor, macArray, prevCiphertext);
+                ComputeCmac(cmac, nonce, cmacK1, cmacK2, encryptor, blockScratch);
                 Dbl(d);
                 XorBlock(d, cmac);
             }
@@ -302,7 +293,7 @@ internal sealed class AesSivCore
                     plaintext[..xorLen].CopyTo(combined);
                     t.CopyTo(combined.AsSpan(xorLen, BLOCK_SIZE));
 
-                    ComputeCmac(output, combined.AsSpan(0, combinedLength), cmacK1, cmacK2, encryptor, macArray, prevCiphertext);
+                    ComputeCmac(output, combined.AsSpan(0, combinedLength), cmacK1, cmacK2, encryptor, blockScratch);
                 }
                 finally
                 {
@@ -324,7 +315,7 @@ internal sealed class AesSivCore
                 }
 
                 XorBlock(t, d);
-                ComputeCmac(output, t, cmacK1, cmacK2, encryptor, macArray, prevCiphertext);
+                ComputeCmac(output, t, cmacK1, cmacK2, encryptor, blockScratch);
             }
         }
         finally
@@ -336,50 +327,24 @@ internal sealed class AesSivCore
             SecureMemoryOperations.SecureClear(t);
             SecureMemoryOperations.SecureClear(zero);
             SecureMemoryOperations.SecureClear(keyArray);
-            SecureMemoryOperations.SecureClear(macArray);
-            SecureMemoryOperations.SecureClear(blockArray);
-            SecureMemoryOperations.SecureClear(prevCiphertext);
+            SecureMemoryOperations.SecureClear(blockScratch);
         }
     }
 
     /// <summary>
-    /// Encrypts a single 16-byte block using a stateful CBC encryptor by XORing out the prior ciphertext block.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EncryptSingleBlockCbc(
-        ICryptoTransform encryptor,
-        ReadOnlySpan<byte> input,
-        Span<byte> output,
-        byte[] workBuffer,
-        byte[] prevCiphertext)
-    {
-        for (var i = 0; i < BLOCK_SIZE; i++)
-        {
-            workBuffer[i] = (byte)(input[i] ^ prevCiphertext[i]);
-        }
-
-        encryptor.TransformBlock(workBuffer, 0, BLOCK_SIZE, prevCiphertext, 0);
-        prevCiphertext.AsSpan(0, BLOCK_SIZE).CopyTo(output);
-    }
-
-    /// <summary>
-    /// Generates CMAC subkeys K1 and K2 (RFC 4493 Section 2.3) using a reusable encryptor and scratch buffers.
+    /// Generates CMAC subkeys K1 and K2 (RFC 4493 Section 2.3) using a reusable encryptor and scratch buffer.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void GenerateCmacSubkeys(
         Span<byte> k1,
         Span<byte> k2,
         ICryptoTransform encryptor,
-        byte[] zeroBuffer,
-        byte[] lBuffer,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         Span<byte> zeros = stackalloc byte[BLOCK_SIZE];
         zeros.Clear();
-        EncryptSingleBlockCbc(encryptor, zeros, lBuffer, zeroBuffer, prevCiphertext);
+        SingleBlockCipher.EncryptSingleBlock16(encryptor, zeros, k1, blockScratch);
 
-        Span<byte> l = lBuffer.AsSpan(0, BLOCK_SIZE);
-        l.CopyTo(k1);
         Dbl(k1);
         k1.CopyTo(k2);
         Dbl(k2);
@@ -395,8 +360,7 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> k1,
         ReadOnlySpan<byte> k2,
         ICryptoTransform encryptor,
-        byte[] macArray,
-        byte[] prevCiphertext)
+        byte[] blockScratch)
     {
         var n = (data.Length + BLOCK_SIZE - 1) / BLOCK_SIZE;
         if (n == 0)
@@ -416,7 +380,7 @@ internal sealed class AesSivCore
             {
                 data.Slice(i * BLOCK_SIZE, BLOCK_SIZE).CopyTo(block);
                 XorBlock(mac, block);
-                EncryptSingleBlockCbc(encryptor, mac, mac, macArray, prevCiphertext);
+                SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, mac, blockScratch);
             }
 
             block.Clear();
@@ -441,13 +405,12 @@ internal sealed class AesSivCore
             }
 
             XorBlock(mac, block);
-            EncryptSingleBlockCbc(encryptor, mac, tag, macArray, prevCiphertext);
+            SingleBlockCipher.EncryptSingleBlock16(encryptor, mac, tag, blockScratch);
         }
         finally
         {
             SecureMemoryOperations.SecureClear(mac);
             SecureMemoryOperations.SecureClear(block);
-            SecureMemoryOperations.SecureClear(macArray);
         }
     }
 
@@ -461,44 +424,39 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> key,
         ReadOnlySpan<byte> iv)
     {
-        // Create key array once and clear it in finally block
+        // Create key array and stateful single-block scratch buffer once and clear them in finally block
         var keyArray = key.ToArray();
-
-        using var aes = Aes.Create();
-        aes.Key = keyArray;
-        // SIV uses single AES blocks to generate CTR keystream from the synthetic IV.
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
-        using var encryptor = aes.CreateEncryptor();
-
-        // Clear bit 63 and bit 31 of IV for CTR mode (RFC 5297 Section 2.6)
-        var counterArray = new byte[BLOCK_SIZE];
-        iv.CopyTo(counterArray);
-        counterArray[8] &= 0x7F;  // Clear bit 63
-        counterArray[12] &= 0x7F; // Clear bit 31
-
-        var remaining = plaintext;
-        var outputOffset = 0;
-
-        var keystreamArray = new byte[BLOCK_SIZE];
+        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
+        Span<byte> counter = stackalloc byte[BLOCK_SIZE];
+        Span<byte> keystream = stackalloc byte[BLOCK_SIZE];
 
         try
         {
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
+
+            // Clear bit 63 and bit 31 of IV for CTR mode (RFC 5297 Section 2.6)
+            iv.CopyTo(counter);
+            counter[8] &= 0x7F;  // Clear bit 63
+            counter[12] &= 0x7F; // Clear bit 31
+
+            var remaining = plaintext;
+            var outputOffset = 0;
+
             while (remaining.Length > 0)
             {
                 // Generate keystream block
-                encryptor.TransformBlock(counterArray, 0, BLOCK_SIZE, keystreamArray, 0);
+                SingleBlockCipher.EncryptSingleBlock16(encryptor, counter, keystream, blockScratch);
 
                 // XOR with plaintext
                 var blockSize = Math.Min(BLOCK_SIZE, remaining.Length);
                 for (var i = 0; i < blockSize; i++)
                 {
-                    ciphertext[outputOffset + i] = (byte)(remaining[i] ^ keystreamArray[i]);
+                    ciphertext[outputOffset + i] = (byte)(remaining[i] ^ keystream[i]);
                 }
 
                 // Increment counter (big-endian)
-                IncrementCounter(counterArray);
+                IncrementCounter(counter);
 
                 remaining = remaining[blockSize..];
                 outputOffset += blockSize;
@@ -508,8 +466,9 @@ internal sealed class AesSivCore
         {
             // Clear sensitive data
             SecureMemoryOperations.SecureClear(keyArray);
-            SecureMemoryOperations.SecureClear(counterArray);
-            SecureMemoryOperations.SecureClear(keystreamArray);
+            SecureMemoryOperations.SecureClear(blockScratch);
+            SecureMemoryOperations.SecureClear(counter);
+            SecureMemoryOperations.SecureClear(keystream);
         }
     }
 
@@ -565,7 +524,7 @@ internal sealed class AesSivCore
     /// Increments counter in big-endian format
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void IncrementCounter(byte[] counter)
+    private void IncrementCounter(Span<byte> counter)
     {
         for (var i = BLOCK_SIZE - 1; i >= 0; i--)
         {

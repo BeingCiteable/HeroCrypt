@@ -121,20 +121,14 @@ internal sealed class AesCcmCore
         // Allocate ciphertext buffer
         var ciphertext = new byte[plaintext.Length + tagSize];
 
-        // Create key array and reusable block buffers once and clear them in finally block (avoid memory leaks and redundant allocations)
+        // Create key array and stateful single-block scratch buffer once and clear them in finally block
         var keyArray = key.ToArray();
-        var inputBuffer = new byte[BLOCK_SIZE];
-        var outputBuffer = new byte[BLOCK_SIZE];
+        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
 
         try
         {
-            using var aes = Aes.Create();
-            aes.Key = keyArray;
-            // CCM uses AES on individual CBC-MAC and CTR blocks, never as message-level ECB.
-            aes.Mode = CipherMode.ECB;
-            aes.Padding = PaddingMode.None;
-
-            using var encryptor = aes.CreateEncryptor();
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
 
             // Split output: ciphertext | tag
             var ciphertextOnly = ciphertext.AsSpan(0, plaintext.Length);
@@ -144,10 +138,10 @@ internal sealed class AesCcmCore
             Span<byte> fullTag = stackalloc byte[BLOCK_SIZE];
             try
             {
-                ComputeTag(fullTag, plaintext, associatedData, nonceArray, encryptor, tagSize, inputBuffer, outputBuffer);
+                ComputeTag(fullTag, plaintext, associatedData, nonceArray, encryptor, tagSize, blockScratch);
 
                 // Encrypt plaintext using CTR mode and encrypt tag
-                EncryptCtr(ciphertextOnly, tag, plaintext, fullTag[..tagSize], nonceArray, encryptor, inputBuffer, outputBuffer);
+                EncryptCtr(ciphertextOnly, tag, plaintext, fullTag[..tagSize], nonceArray, encryptor, blockScratch);
             }
             finally
             {
@@ -172,8 +166,7 @@ internal sealed class AesCcmCore
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(inputBuffer);
-            SecureMemoryOperations.SecureClear(outputBuffer);
+            SecureMemoryOperations.SecureClear(blockScratch);
             SecureMemoryOperations.SecureClear(keyArray);
         }
     }
@@ -206,21 +199,15 @@ internal sealed class AesCcmCore
         // Allocate plaintext buffer
         var plaintext = new byte[plaintextLength];
 
-        // Create key array and reusable block buffers once and clear them in finally block (avoid memory leaks and redundant allocations)
+        // Create key array and stateful single-block scratch buffer once and clear them in finally block
         var keyArray = key.ToArray();
-        var inputBuffer = new byte[BLOCK_SIZE];
-        var outputBuffer = new byte[BLOCK_SIZE];
+        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
         var plaintextReturned = false;
 
         try
         {
-            using var aes = Aes.Create();
-            aes.Key = keyArray;
-            // CCM uses AES on individual CBC-MAC and CTR blocks, never as message-level ECB.
-            aes.Mode = CipherMode.ECB;
-            aes.Padding = PaddingMode.None;
-
-            using var encryptor = aes.CreateEncryptor();
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
 
             // Split input: ciphertext | tag
             var ciphertextOnly = ciphertext[..plaintextLength];
@@ -233,8 +220,8 @@ internal sealed class AesCcmCore
             var tagMatch = false;
             try
             {
-                DecryptCtr(plaintext, decryptedTag, ciphertextOnly, receivedTag, nonce, encryptor, inputBuffer, outputBuffer);
-                ComputeTag(expectedTag, plaintext, associatedData, nonce, encryptor, tagSize, inputBuffer, outputBuffer);
+                DecryptCtr(plaintext, decryptedTag, ciphertextOnly, receivedTag, nonce, encryptor, blockScratch);
+                ComputeTag(expectedTag, plaintext, associatedData, nonce, encryptor, tagSize, blockScratch);
 
                 // Verify the entire authentication tag in constant time.
                 tagMatch = SecureMemoryOperations.ConstantTimeEquals(
@@ -259,8 +246,7 @@ internal sealed class AesCcmCore
             // cannot be guaranteed to be cleared.
             if (!plaintextReturned)
                 SecureMemoryOperations.SecureClear(plaintext);
-            SecureMemoryOperations.SecureClear(inputBuffer);
-            SecureMemoryOperations.SecureClear(outputBuffer);
+            SecureMemoryOperations.SecureClear(blockScratch);
             SecureMemoryOperations.SecureClear(keyArray);
         }
     }
@@ -276,8 +262,7 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> nonce,
         ICryptoTransform aes,
         int tagSize,
-        byte[] blockArray,
-        byte[] macArray)
+        byte[] blockScratch)
     {
         var L = 15 - nonce.Length; // L parameter (counter size)
         var M = tagSize; // M parameter (tag size)
@@ -305,9 +290,7 @@ internal sealed class AesCcmCore
         Span<byte> aadBlock = stackalloc byte[BLOCK_SIZE];
         try
         {
-            block.CopyTo(blockArray);
-            aes.TransformBlock(blockArray, 0, BLOCK_SIZE, macArray, 0);
-            macArray.CopyTo(mac);
+            SingleBlockCipher.EncryptSingleBlock16(aes, block, mac, blockScratch);
 
             // Process associated data if present
             if (associatedData.Length > 0)
@@ -346,18 +329,14 @@ internal sealed class AesCcmCore
                     // AAD fits in first block
                     aadRemaining.CopyTo(aadBlock[aadOffset..]);
                     XorBlock(mac, aadBlock);
-                    mac.CopyTo(macArray);
-                    aes.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
-                    macArray.CopyTo(mac);
+                    SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
                 }
                 else
                 {
                     // First block
                     aadRemaining[..firstBlockSpace].CopyTo(aadBlock[aadOffset..]);
                     XorBlock(mac, aadBlock);
-                    mac.CopyTo(macArray);
-                    aes.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
-                    macArray.CopyTo(mac);
+                    SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
                     aadRemaining = aadRemaining[firstBlockSpace..];
 
                     // Remaining AAD blocks
@@ -367,9 +346,7 @@ internal sealed class AesCcmCore
                         var copyLen = Math.Min(BLOCK_SIZE, aadRemaining.Length);
                         aadRemaining[..copyLen].CopyTo(aadBlock);
                         XorBlock(mac, aadBlock);
-                        mac.CopyTo(macArray);
-                        aes.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
-                        macArray.CopyTo(mac);
+                        SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
                         aadRemaining = aadRemaining[copyLen..];
                     }
                 }
@@ -383,9 +360,7 @@ internal sealed class AesCcmCore
                 var copyLen = Math.Min(BLOCK_SIZE, remaining.Length);
                 remaining[..copyLen].CopyTo(block);
                 XorBlock(mac, block);
-                mac.CopyTo(macArray);
-                aes.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
-                macArray.CopyTo(mac);
+                SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
                 remaining = remaining[copyLen..];
             }
 
@@ -394,12 +369,11 @@ internal sealed class AesCcmCore
         }
         finally
         {
-            // CBC-MAC state and working arrays may contain authentication intermediates.
+            // CBC-MAC state and working buffers may contain authentication intermediates.
+            // Caller clears blockScratch after all operations using this stateful encryptor complete.
             SecureMemoryOperations.SecureClear(mac);
             SecureMemoryOperations.SecureClear(block);
             SecureMemoryOperations.SecureClear(aadBlock);
-            SecureMemoryOperations.SecureClear(macArray);
-            SecureMemoryOperations.SecureClear(blockArray);
         }
     }
 
@@ -414,8 +388,7 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> tag,
         ReadOnlySpan<byte> nonce,
         ICryptoTransform aes,
-        byte[] counterArray,
-        byte[] keystreamArray)
+        byte[] blockScratch)
     {
         var L = 15 - nonce.Length;
 
@@ -434,9 +407,7 @@ internal sealed class AesCcmCore
             counter[0] = flags;
             nonce.CopyTo(counter.Slice(1, nonce.Length));
             // Counter bytes already 0
-            counter.CopyTo(counterArray);
-            aes.TransformBlock(counterArray, 0, BLOCK_SIZE, keystreamArray, 0);
-            keystreamArray.CopyTo(keystream);
+            SingleBlockCipher.EncryptSingleBlock16(aes, counter, keystream, blockScratch);
 
             for (var i = 0; i < tag.Length; i++)
             {
@@ -457,9 +428,7 @@ internal sealed class AesCcmCore
                 WriteLength(counter.Slice(BLOCK_SIZE - L, L), ctrValue);
 
                 // Generate keystream
-                counter.CopyTo(counterArray);
-                aes.TransformBlock(counterArray, 0, BLOCK_SIZE, keystreamArray, 0);
-                keystreamArray.CopyTo(keystream);
+                SingleBlockCipher.EncryptSingleBlock16(aes, counter, keystream, blockScratch);
 
                 // XOR with plaintext
                 var blockSize = Math.Min(BLOCK_SIZE, remaining.Length);
@@ -477,8 +446,6 @@ internal sealed class AesCcmCore
         {
             SecureMemoryOperations.SecureClear(counter);
             SecureMemoryOperations.SecureClear(keystream);
-            SecureMemoryOperations.SecureClear(keystreamArray);
-            SecureMemoryOperations.SecureClear(counterArray);
         }
     }
 
@@ -493,8 +460,7 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> encryptedTag,
         ReadOnlySpan<byte> nonce,
         ICryptoTransform aes,
-        byte[] counterArray,
-        byte[] keystreamArray)
+        byte[] blockScratch)
     {
         var L = 15 - nonce.Length;
 
@@ -512,9 +478,7 @@ internal sealed class AesCcmCore
             counter.Clear();
             counter[0] = flags;
             nonce.CopyTo(counter.Slice(1, nonce.Length));
-            counter.CopyTo(counterArray);
-            aes.TransformBlock(counterArray, 0, BLOCK_SIZE, keystreamArray, 0);
-            keystreamArray.CopyTo(keystream);
+            SingleBlockCipher.EncryptSingleBlock16(aes, counter, keystream, blockScratch);
 
             for (var i = 0; i < encryptedTag.Length; i++)
             {
@@ -535,9 +499,7 @@ internal sealed class AesCcmCore
                 WriteLength(counter.Slice(BLOCK_SIZE - L, L), ctrValue);
 
                 // Generate keystream
-                counter.CopyTo(counterArray);
-                aes.TransformBlock(counterArray, 0, BLOCK_SIZE, keystreamArray, 0);
-                keystreamArray.CopyTo(keystream);
+                SingleBlockCipher.EncryptSingleBlock16(aes, counter, keystream, blockScratch);
 
                 // XOR with ciphertext
                 var blockSize = Math.Min(BLOCK_SIZE, remaining.Length);
@@ -555,8 +517,6 @@ internal sealed class AesCcmCore
         {
             SecureMemoryOperations.SecureClear(counter);
             SecureMemoryOperations.SecureClear(keystream);
-            SecureMemoryOperations.SecureClear(keystreamArray);
-            SecureMemoryOperations.SecureClear(counterArray);
         }
     }
 

@@ -171,20 +171,9 @@ internal sealed class AesOcbCore
             throw new ArgumentException("Ciphertext buffer too small", nameof(ciphertext));
         }
 
-        // Create key array once and clear it in finally block (avoid repeated allocations)
+        // Create key array and stateful single-block scratch buffer once and clear them in finally block
         var keyArray = key.ToArray();
-
-        using var aes = Aes.Create();
-        aes.Key = keyArray;
-        // OCB offsets and authenticates each AES block; ECB supplies only the block primitive.
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
-        using var encryptor = aes.CreateEncryptor();
-
-        // Reusable buffers for EncryptBlock (avoid allocations in loops)
-        var inputBuffer = new byte[BLOCK_SIZE];
-        var outputBuffer = new byte[BLOCK_SIZE];
+        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
 
         // Generate OCB state
         Span<byte> l_star = stackalloc byte[BLOCK_SIZE];
@@ -196,16 +185,19 @@ internal sealed class AesOcbCore
 
         try
         {
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
+
             // Initialize L_* = ENCIPHER(K, zeros(128))
             Span<byte> zeros = stackalloc byte[BLOCK_SIZE];
             zeros.Clear();
-            EncryptBlock(encryptor, l_star, zeros, inputBuffer, outputBuffer);
+            EncryptBlock(encryptor, l_star, zeros, blockScratch);
 
             // Compute L_$ = double(L_*)
             Double(l_dollar, l_star);
 
             // Initialize offset from nonce
-            InitializeOffset(encryptor, offset, nonce, inputBuffer, outputBuffer);
+            InitializeOffset(encryptor, offset, nonce, blockScratch);
 
             // Process plaintext blocks
             var fullBlocks = plaintext.Length / BLOCK_SIZE;
@@ -230,7 +222,7 @@ internal sealed class AesOcbCore
 
                 // C_i = Offset xor ENCIPHER(K, Plaintext_i xor Offset)
                 XorBlock(tempBlock, plaintextBlock, offset);
-                EncryptBlock(encryptor, offsetXor, tempBlock, inputBuffer, outputBuffer);
+                EncryptBlock(encryptor, offsetXor, tempBlock, blockScratch);
                 XorBlock(ciphertextBlock, offsetXor, offset);
             }
 
@@ -251,7 +243,7 @@ internal sealed class AesOcbCore
 
                 // Pad = ENCIPHER(K, Offset)
                 Span<byte> pad = stackalloc byte[BLOCK_SIZE];
-                EncryptBlock(encryptor, pad, offset, inputBuffer, outputBuffer);
+                EncryptBlock(encryptor, pad, offset, blockScratch);
 
                 // C_* = Plaintext_* xor Pad[1..bitlen(Plaintext_*)]
                 for (var i = 0; i < remaining; i++)
@@ -266,7 +258,7 @@ internal sealed class AesOcbCore
 
             // Compute authentication tag
             Span<byte> tag = ciphertext.Slice(plaintext.Length, TAG_SIZE);
-            ComputeTag(encryptor, tag, offset, checksum, l_star, l_dollar, associatedData, inputBuffer, outputBuffer);
+            ComputeTag(encryptor, tag, offset, checksum, l_star, l_dollar, associatedData, blockScratch);
 
             return plaintext.Length + TAG_SIZE;
         }
@@ -276,8 +268,7 @@ internal sealed class AesOcbCore
             SecureMemoryOperations.SecureClear(l_dollar);
             SecureMemoryOperations.SecureClear(offset);
             SecureMemoryOperations.SecureClear(checksum);
-            SecureMemoryOperations.SecureClear(inputBuffer);
-            SecureMemoryOperations.SecureClear(outputBuffer);
+            SecureMemoryOperations.SecureClear(blockScratch);
             SecureMemoryOperations.SecureClear(keyArray);
         }
     }
@@ -299,21 +290,10 @@ internal sealed class AesOcbCore
             throw new ArgumentException("Plaintext buffer too small", nameof(plaintext));
         }
 
-        // Create key array once and clear it in finally block (avoid repeated allocations)
+        // Create key array and independent stateful scratch buffers for encryptor and decryptor
         var keyArray = key.ToArray();
-
-        using var aes = Aes.Create();
-        aes.Key = keyArray;
-        // OCB offsets and authenticates each AES block; ECB supplies only the block primitive.
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-
-        using var encryptor = aes.CreateEncryptor();
-        using var decryptor = aes.CreateDecryptor();
-
-        // Reusable buffers for EncryptBlock/DecryptBlock (avoid allocations in loops)
-        var inputBuffer = new byte[BLOCK_SIZE];
-        var outputBuffer = new byte[BLOCK_SIZE];
+        var encryptScratch = new byte[SingleBlockCipher.AesScratchSize];
+        var decryptScratch = new byte[SingleBlockCipher.AesScratchSize];
 
         // Generate OCB state
         Span<byte> l_star = stackalloc byte[BLOCK_SIZE];
@@ -325,16 +305,20 @@ internal sealed class AesOcbCore
 
         try
         {
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
+            using var decryptor = aes.CreateDecryptor(keyArray, SingleBlockCipher.ZeroIv16);
+
             // Initialize L_* = ENCIPHER(K, zeros(128))
             Span<byte> zeros = stackalloc byte[BLOCK_SIZE];
             zeros.Clear();
-            EncryptBlock(encryptor, l_star, zeros, inputBuffer, outputBuffer);
+            EncryptBlock(encryptor, l_star, zeros, encryptScratch);
 
             // Compute L_$ = double(L_*)
             Double(l_dollar, l_star);
 
             // Initialize offset from nonce
-            InitializeOffset(encryptor, offset, nonce, inputBuffer, outputBuffer);
+            InitializeOffset(encryptor, offset, nonce, encryptScratch);
 
             // Process ciphertext blocks
             var ciphertextOnly = ciphertext[..plaintextLength];
@@ -356,7 +340,7 @@ internal sealed class AesOcbCore
 
                 // P_i = Offset xor DECIPHER(K, C_i xor Offset)
                 XorBlock(tempBlock, ciphertextBlock, offset);
-                DecryptBlock(decryptor, offsetXor, tempBlock, inputBuffer, outputBuffer);
+                DecryptBlock(decryptor, offsetXor, tempBlock, decryptScratch);
                 XorBlock(plaintextBlock, offsetXor, offset);
 
                 // Checksum = Checksum xor Plaintext_i
@@ -380,7 +364,7 @@ internal sealed class AesOcbCore
 
                 // Pad = ENCIPHER(K, Offset)
                 Span<byte> pad = stackalloc byte[BLOCK_SIZE];
-                EncryptBlock(encryptor, pad, offset, inputBuffer, outputBuffer);
+                EncryptBlock(encryptor, pad, offset, encryptScratch);
 
                 // P_* = C_* xor Pad[1..bitlen(C_*)]
                 for (var i = 0; i < remaining; i++)
@@ -395,7 +379,7 @@ internal sealed class AesOcbCore
 
             // Verify authentication tag
             Span<byte> expectedTag = stackalloc byte[TAG_SIZE];
-            ComputeTag(encryptor, expectedTag, offset, checksum, l_star, l_dollar, associatedData, inputBuffer, outputBuffer);
+            ComputeTag(encryptor, expectedTag, offset, checksum, l_star, l_dollar, associatedData, encryptScratch);
 
             var receivedTag = ciphertext.Slice(plaintextLength, TAG_SIZE);
             if (!SecureMemoryOperations.ConstantTimeEquals(expectedTag, receivedTag))
@@ -415,8 +399,8 @@ internal sealed class AesOcbCore
             SecureMemoryOperations.SecureClear(l_dollar);
             SecureMemoryOperations.SecureClear(offset);
             SecureMemoryOperations.SecureClear(checksum);
-            SecureMemoryOperations.SecureClear(inputBuffer);
-            SecureMemoryOperations.SecureClear(outputBuffer);
+            SecureMemoryOperations.SecureClear(encryptScratch);
+            SecureMemoryOperations.SecureClear(decryptScratch);
             SecureMemoryOperations.SecureClear(keyArray);
         }
     }
@@ -425,7 +409,7 @@ internal sealed class AesOcbCore
     /// Initializes the offset from nonce per RFC 7253
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void InitializeOffset(ICryptoTransform encryptor, Span<byte> offset, ReadOnlySpan<byte> nonce, byte[] inputBuffer, byte[] outputBuffer)
+    private void InitializeOffset(ICryptoTransform encryptor, Span<byte> offset, ReadOnlySpan<byte> nonce, byte[] blockScratch)
     {
         // Nonce = num2str(TAGLEN mod 128, 7) || zeros(120 - bitlen(N)) || 1 || N
         Span<byte> nonceBlock = stackalloc byte[BLOCK_SIZE];
@@ -448,7 +432,7 @@ internal sealed class AesOcbCore
 
         // Ktop = ENCIPHER(K, Nonce with bottom bits cleared)
         Span<byte> ktop = stackalloc byte[BLOCK_SIZE];
-        EncryptBlock(encryptor, ktop, nonceBlock, inputBuffer, outputBuffer);
+        EncryptBlock(encryptor, ktop, nonceBlock, blockScratch);
 
         // Stretch = Ktop || (Ktop[1..64] xor Ktop[9..72])
         Span<byte> stretch = stackalloc byte[24];
@@ -481,18 +465,18 @@ internal sealed class AesOcbCore
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ComputeTag(ICryptoTransform encryptor, Span<byte> tag, ReadOnlySpan<byte> offset,
-        ReadOnlySpan<byte> checksum, ReadOnlySpan<byte> l_star, ReadOnlySpan<byte> l_dollar, ReadOnlySpan<byte> associatedData, byte[] inputBuffer, byte[] outputBuffer)
+        ReadOnlySpan<byte> checksum, ReadOnlySpan<byte> l_star, ReadOnlySpan<byte> l_dollar, ReadOnlySpan<byte> associatedData, byte[] blockScratch)
     {
         // Process associated data
         Span<byte> auth = stackalloc byte[BLOCK_SIZE];
-        ProcessAssociatedData(encryptor, auth, associatedData, l_star, l_dollar, inputBuffer, outputBuffer);
+        ProcessAssociatedData(encryptor, auth, associatedData, l_star, l_dollar, blockScratch);
 
         // Tag = ENCIPHER(K, Checksum xor Offset xor L_$) xor Auth
         Span<byte> temp = stackalloc byte[BLOCK_SIZE];
         XorBlock(temp, checksum, offset);
         XorBlock(temp, temp, l_dollar);
 
-        EncryptBlock(encryptor, tag, temp, inputBuffer, outputBuffer);
+        EncryptBlock(encryptor, tag, temp, blockScratch);
         XorBlock(tag, tag, auth);
 
         SecureMemoryOperations.SecureClear(auth);
@@ -503,7 +487,7 @@ internal sealed class AesOcbCore
     /// Process associated data for authentication
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ProcessAssociatedData(ICryptoTransform encryptor, Span<byte> auth, ReadOnlySpan<byte> associatedData, ReadOnlySpan<byte> l_star, ReadOnlySpan<byte> l_dollar, byte[] inputBuffer, byte[] outputBuffer)
+    private void ProcessAssociatedData(ICryptoTransform encryptor, Span<byte> auth, ReadOnlySpan<byte> associatedData, ReadOnlySpan<byte> l_star, ReadOnlySpan<byte> l_dollar, byte[] blockScratch)
     {
         if (associatedData.IsEmpty)
         {
@@ -534,7 +518,7 @@ internal sealed class AesOcbCore
 
                 // Sum = Sum xor ENCIPHER(K, A_i xor Offset)
                 XorBlock(tempBlock, adBlock, offset);
-                EncryptBlock(encryptor, encrypted, tempBlock, inputBuffer, outputBuffer);
+                EncryptBlock(encryptor, encrypted, tempBlock, blockScratch);
                 XorBlock(sum, sum, encrypted);
             }
             SecureMemoryOperations.SecureClear(l_i);
@@ -555,7 +539,7 @@ internal sealed class AesOcbCore
                 tempBlock[remaining] = 0x80; // Padding
                 XorBlock(tempBlock, tempBlock, offset);
 
-                EncryptBlock(encryptor, encrypted, tempBlock, inputBuffer, outputBuffer);
+                EncryptBlock(encryptor, encrypted, tempBlock, blockScratch);
                 XorBlock(sum, sum, encrypted);
                 SecureMemoryOperations.SecureClear(encrypted);
             }
@@ -628,25 +612,21 @@ internal sealed class AesOcbCore
     }
 
     /// <summary>
-    /// Encrypts a single block using AES-ECB
+    /// Encrypts a single 16-byte block using the stateful single-block CBC cipher helper.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EncryptBlock(ICryptoTransform encryptor, Span<byte> output, ReadOnlySpan<byte> input, byte[] inputBuffer, byte[] outputBuffer)
+    private void EncryptBlock(ICryptoTransform encryptor, Span<byte> output, ReadOnlySpan<byte> input, byte[] blockScratch)
     {
-        input.CopyTo(inputBuffer);
-        encryptor.TransformBlock(inputBuffer, 0, BLOCK_SIZE, outputBuffer, 0);
-        outputBuffer.AsSpan(0, BLOCK_SIZE).CopyTo(output);
+        SingleBlockCipher.EncryptSingleBlock16(encryptor, input, output, blockScratch);
     }
 
     /// <summary>
-    /// Decrypts a single block using AES-ECB
+    /// Decrypts a single 16-byte block using the stateful single-block CBC cipher helper.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void DecryptBlock(ICryptoTransform decryptor, Span<byte> output, ReadOnlySpan<byte> input, byte[] inputBuffer, byte[] outputBuffer)
+    private void DecryptBlock(ICryptoTransform decryptor, Span<byte> output, ReadOnlySpan<byte> input, byte[] blockScratch)
     {
-        input.CopyTo(inputBuffer);
-        decryptor.TransformBlock(inputBuffer, 0, BLOCK_SIZE, outputBuffer, 0);
-        outputBuffer.AsSpan(0, BLOCK_SIZE).CopyTo(output);
+        SingleBlockCipher.DecryptSingleBlock16(decryptor, input, output, blockScratch);
     }
 
     /// <summary>
