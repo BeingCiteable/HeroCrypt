@@ -21,14 +21,28 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
     private static readonly byte[] SamplePayload = Encoding.UTF8.GetBytes(
         "HeroCrypt <-> GnuPG live bidirectional OpenPGP interoperability payload.\nLine 2 with UTF-8: café 日本語 0123456789.\n");
 
-    private static readonly TimeSpan GpgProcessTimeout = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan GpgConfTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan GpgProcessTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan GpgConfTimeout = TimeSpan.FromSeconds(10);
 
     private readonly GnuPgInteropFixture fixture;
 
     public PgpGnuPgInteropTests(GnuPgInteropFixture fixture)
     {
         this.fixture = fixture;
+    }
+
+    [Fact]
+    public void SandboxPathTranslation_ConvertsWindowsDrivePathsToPosixForMsys2()
+    {
+        Assert.Equal(
+            "/c/Users/runneradmin/AppData/Local/Temp/hc-a1b2c3d4",
+            GnuPgSandbox.ToPosixPath(@"C:\Users\runneradmin\AppData\Local\Temp\hc-a1b2c3d4"));
+        Assert.Equal(
+            "/d/a/HeroCrypt/out.gpg",
+            GnuPgSandbox.ToPosixPath("D:/a/HeroCrypt/out.gpg"));
+        Assert.Equal(
+            "/tmp/hc-a1b2c3d4",
+            GnuPgSandbox.ToPosixPath("/tmp/hc-a1b2c3d4"));
     }
 
     [Fact]
@@ -685,20 +699,59 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
     {
         private readonly string gpgPath;
         private readonly string? gpgConfPath;
+        private readonly bool isPosixOnWindows;
+        private readonly bool isGpgConfPosixOnWindows;
         private bool disposed;
 
         private GnuPgSandbox(string gpgPath, string? gpgConfPath, string homeDir)
         {
             this.gpgPath = gpgPath;
             this.gpgConfPath = gpgConfPath;
+            isPosixOnWindows = IsPosixOnWindows(gpgPath);
+            isGpgConfPosixOnWindows = IsPosixOnWindows(gpgConfPath);
             HomeDir = homeDir;
         }
 
         public string HomeDir { get; }
 
+        internal static bool IsPosixOnWindows(string? exePath)
+        {
+            if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(exePath))
+            {
+                return false;
+            }
+
+            var dir = Path.GetDirectoryName(exePath);
+            return !string.IsNullOrEmpty(dir)
+                && (File.Exists(Path.Combine(dir, "msys-2.0.dll"))
+                    || File.Exists(Path.Combine(dir, "cygwin1.dll")));
+        }
+
+        internal static string ToPosixPath(string path)
+        {
+            if (path.Length >= 3
+                && char.IsAsciiLetter(path[0])
+                && path[1] == ':'
+                && (path[2] == '\\' || path[2] == '/'))
+            {
+                return $"/{char.ToLowerInvariant(path[0])}/{path[3..].Replace('\\', '/')}";
+            }
+
+            return path.Replace('\\', '/');
+        }
+
+        private string ToGpgPath(string path) => isPosixOnWindows ? ToPosixPath(path) : path;
+
+        private string ToGpgConfPath(string path) => isGpgConfPosixOnWindows ? ToPosixPath(path) : path;
+
         public static GnuPgSandbox Create(string gpgPath, string? gpgConfPath)
         {
-            var homeDir = Path.Combine(Path.GetTempPath(), $"hc-gpg-{Guid.NewGuid():N}");
+            // Keep Unix/macOS homedir paths short (e.g. /tmp/hc-a1b2c3d4) so gpg-agent Unix domain sockets
+            // stay well below macOS's 104-byte sun_path limit.
+            var tempRoot = !OperatingSystem.IsWindows() && Directory.Exists("/tmp")
+                ? "/tmp"
+                : Path.GetTempPath();
+            var homeDir = Path.Combine(tempRoot, $"hc-{Guid.NewGuid().ToString("N")[..8]}");
             Directory.CreateDirectory(homeDir);
 
             if (!OperatingSystem.IsWindows())
@@ -741,7 +794,7 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
 
             // Do NOT redirect stdout/stderr when launching gpg-agent: on Windows, the spawned daemon
             // inherits redirected pipe handles and causes stdout/stderr EOF waits to hang.
-            RunGpgConfNoRedirect(gpgConfPath, HomeDir, GpgProcessTimeout, "--launch", "gpg-agent");
+            RunGpgConfNoRedirect(gpgConfPath, HomeDir, ToGpgConfPath(HomeDir), GpgProcessTimeout, "--launch", "gpg-agent");
         }
 
         public string GetPath(string fileName) => Path.Combine(HomeDir, fileName);
@@ -762,9 +815,11 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
 
         public GpgRunResult RunGpg(params string[] args)
         {
+            var gpgHomeDir = ToGpgPath(HomeDir);
             var psi = new ProcessStartInfo
             {
                 FileName = gpgPath,
+                WorkingDirectory = HomeDir,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -772,11 +827,11 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
                 CreateNoWindow = true,
             };
 
-            psi.Environment["GNUPGHOME"] = HomeDir;
+            psi.Environment["GNUPGHOME"] = gpgHomeDir;
             psi.Environment["LC_ALL"] = "C";
 
             psi.ArgumentList.Add("--homedir");
-            psi.ArgumentList.Add(HomeDir);
+            psi.ArgumentList.Add(gpgHomeDir);
             psi.ArgumentList.Add("--batch");
             psi.ArgumentList.Add("--yes");
             psi.ArgumentList.Add("--no-tty");
@@ -790,7 +845,10 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
 
             foreach (var arg in args)
             {
-                psi.ArgumentList.Add(arg);
+                var resolvedArg = isPosixOnWindows && arg.StartsWith(HomeDir, StringComparison.OrdinalIgnoreCase)
+                    ? ToGpgPath(arg)
+                    : arg;
+                psi.ArgumentList.Add(resolvedArg);
             }
 
             return ExecuteProcess(psi, GpgProcessTimeout);
@@ -809,7 +867,7 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
             {
                 if (gpgConfPath is not null)
                 {
-                    RunGpgConfNoRedirect(gpgConfPath, HomeDir, GpgConfTimeout, "--kill", "all");
+                    RunGpgConfNoRedirect(gpgConfPath, HomeDir, ToGpgConfPath(HomeDir), GpgConfTimeout, "--kill", "all");
                 }
             }
             finally
@@ -818,20 +876,26 @@ public sealed class PgpGnuPgInteropTests : IClassFixture<PgpGnuPgInteropTests.Gn
             }
         }
 
-        private static void RunGpgConfNoRedirect(string gpgConfPath, string homeDir, TimeSpan timeout, params string[] args)
+        private static void RunGpgConfNoRedirect(
+            string gpgConfPath,
+            string workingDir,
+            string gpgHomeDir,
+            TimeSpan timeout,
+            params string[] args)
         {
             var psi = new ProcessStartInfo
             {
                 FileName = gpgConfPath,
+                WorkingDirectory = workingDir,
                 RedirectStandardInput = false,
                 RedirectStandardOutput = false,
                 RedirectStandardError = false,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            psi.Environment["GNUPGHOME"] = homeDir;
+            psi.Environment["GNUPGHOME"] = gpgHomeDir;
             psi.ArgumentList.Add("--homedir");
-            psi.ArgumentList.Add(homeDir);
+            psi.ArgumentList.Add(gpgHomeDir);
             foreach (var arg in args)
             {
                 psi.ArgumentList.Add(arg);
