@@ -266,6 +266,24 @@ On `.NET 8+` steady state, the following caller-buffer (`Span`/`Try*`) operation
 
 See [Performance Guide](docs/performance-guide.md) and [netstandard2.0 SecureClear GC evidence](docs/performance/netstandard-secureclear-gc.md). Allocation measurements do not imply timing side-channel certification.
 
+### Steady-State Performance Highlights (`v1.6.0`)
+
+Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJIT `x86-64-v4`, AMD Ryzen AI 9 HX PRO 370, Windows 11). See [docs/benchmarks.md](docs/benchmarks.md) for the full 111-benchmark report, methodology, and known optimization targets.
+
+| Operation | HeroCrypt | Comparison | Delta |
+| --- | ---: | ---: | --- |
+| `ML-KEM-768` Decapsulate | **57.6 μs** (`0 B`) | BouncyCastle `175.4 μs` (`23,841 B`) | **3.0× faster, 0 B** |
+| `ML-KEM-768` Encapsulate | **90.5 μs** (`73 B`) | BouncyCastle `137.5 μs` (`18,681 B`) | **1.5× faster, 256× less alloc** |
+| `ML-DSA-65` Verify (`MLDsaKeyHandle`, `256 B`) | **168.9 μs** (`0 B`) | BouncyCastle `318.8 μs` (`95,034 B`) | **1.9× faster, 0 B** |
+| `AES-256-GCM` Encrypt (`1024 B`) | **2.40 μs** (`80 B`) | BouncyCastle `12.99 μs` (`1,768 B`) · BCL `0.64 μs` (`0 B`) | **5.4× faster than BC** |
+| `AES-256-GCM` Decrypt (`1024 B`) | **2.21 μs** (`40 B`) | BouncyCastle `14.46 μs` (`1,784 B`) · BCL `0.70 μs` (`0 B`) | **6.5× faster than BC** |
+| `SHA-256` (`1024 B`) | **1.69 μs** (`0 B`) | BouncyCastle `9.94 μs` (`0 B`) · BCL `1.56 μs` (`0 B`) | **5.9× faster than BC** |
+| `RSA-2048` Verify (`256 B`) | **33.0 μs** (`0 B`) | BCL `33.5 μs` (`56 B`) | **Parity, 0 B** |
+| `ECDSA P-256` Verify (`256 B`) | **328.0 μs** (`209 B`) | BCL `361.3 μs` (`266 B`) | **Parity, 21% less alloc** |
+| `Ascon-128a` Encrypt (`1024 B`) | **5.40 μs** (`0 B`) | — | **`64 B` in `0.86 μs` (`0 B`)** |
+
+> **Transparency:** The same baseline also surfaced latency gaps in `Ed25519` (41–75×), `Ed448` (18–35×), `BLAKE2b` (8.6×), and `ChaCha20-Poly1305` (4.9–7.8×), all queued for follow-up optimization — see [Known Optimization Targets](docs/benchmarks.md#optimization-targets-queued-for-follow-up-pr).
+
 ## Security Policy Levels
 
 Configure runtime algorithm enforcement via `SecurityPolicy` and `SecurityLevel`:
