@@ -51,33 +51,28 @@ internal sealed class AesCmacCore
             throw new ArgumentException($"Key must be 16, 24, or 32 bytes (AES-128/192/256)", nameof(key));
         }
 
-        // Create key array once and clear it at end (avoid memory leak)
+        // Create key array and stateful single-block scratch buffer once and clear them at end
         var keyArray = key.ToArray();
+        var blockScratch = new byte[SingleBlockCipher.AesScratchSize];
+        Span<byte> k1 = stackalloc byte[BLOCK_SIZE];
+        Span<byte> k2 = stackalloc byte[BLOCK_SIZE];
 
         try
         {
-            using var aes = Aes.Create();
-            aes.Key = keyArray;
-            // CMAC chains single AES blocks with XOR and subkeys; this is not message-level ECB.
-            aes.Mode = CipherMode.ECB;
-            aes.Padding = PaddingMode.None;
-
-            using var encryptor = aes.CreateEncryptor();
+            using var aes = SingleBlockCipher.CreateSingleBlockAes();
+            using var encryptor = aes.CreateEncryptor(keyArray, SingleBlockCipher.ZeroIv16);
 
             // Generate subkeys K1 and K2
-            Span<byte> k1 = stackalloc byte[BLOCK_SIZE];
-            Span<byte> k2 = stackalloc byte[BLOCK_SIZE];
-            GenerateSubkeys(k1, k2, encryptor);
+            GenerateSubkeys(k1, k2, encryptor, blockScratch);
 
             // Compute CMAC
-            ComputeCmac(tag, data, k1, k2, encryptor);
-
-            // Clear sensitive data
-            SecureMemoryOperations.SecureClear(k1);
-            SecureMemoryOperations.SecureClear(k2);
+            ComputeCmac(tag, data, k1, k2, encryptor, blockScratch);
         }
         finally
         {
+            SecureMemoryOperations.SecureClear(k1);
+            SecureMemoryOperations.SecureClear(k2);
+            SecureMemoryOperations.SecureClear(blockScratch);
             SecureMemoryOperations.SecureClear(keyArray);
         }
     }
@@ -86,32 +81,35 @@ internal sealed class AesCmacCore
     /// Generates subkeys K1 and K2 for CMAC (RFC 4493 Section 2.3)
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void GenerateSubkeys(Span<byte> k1, Span<byte> k2, ICryptoTransform aes)
+    private static void GenerateSubkeys(Span<byte> k1, Span<byte> k2, ICryptoTransform aes, byte[] blockScratch)
     {
         // Step 1: L := AES-128(K, 0^128)
         Span<byte> l = stackalloc byte[BLOCK_SIZE];
-        var zeroArray = new byte[BLOCK_SIZE];  // All zeros by default
-        var lArray = new byte[BLOCK_SIZE];
+        Span<byte> zeros = stackalloc byte[BLOCK_SIZE];
+        zeros.Clear();
 
-        aes.TransformBlock(zeroArray, 0, BLOCK_SIZE, lArray, 0);
-        lArray.CopyTo(l);
-
-        // Step 2: K1 := L << 1 (if MSB(L) = 0) or (L << 1) XOR Rb (if MSB(L) = 1)
-        LeftShiftOneBit(k1, l);
-        if ((l[0] & 0x80) != 0) // MSB is 1
+        try
         {
-            k1[BLOCK_SIZE - 1] ^= 0x87; // Rb constant for 128-bit block
-        }
+            SingleBlockCipher.EncryptSingleBlock16(aes, zeros, l, blockScratch);
 
-        // Step 3: K2 := K1 << 1 (if MSB(K1) = 0) or (K1 << 1) XOR Rb (if MSB(K1) = 1)
-        LeftShiftOneBit(k2, k1);
-        if ((k1[0] & 0x80) != 0) // MSB is 1
+            // Step 2: K1 := L << 1 (if MSB(L) = 0) or (L << 1) XOR Rb (if MSB(L) = 1)
+            LeftShiftOneBit(k1, l);
+            if ((l[0] & 0x80) != 0) // MSB is 1
+            {
+                k1[BLOCK_SIZE - 1] ^= 0x87; // Rb constant for 128-bit block
+            }
+
+            // Step 3: K2 := K1 << 1 (if MSB(K1) = 0) or (K1 << 1) XOR Rb (if MSB(K1) = 1)
+            LeftShiftOneBit(k2, k1);
+            if ((k1[0] & 0x80) != 0) // MSB is 1
+            {
+                k2[BLOCK_SIZE - 1] ^= 0x87; // Rb constant for 128-bit block
+            }
+        }
+        finally
         {
-            k2[BLOCK_SIZE - 1] ^= 0x87; // Rb constant for 128-bit block
+            SecureMemoryOperations.SecureClear(l);
         }
-
-        // Clear L
-        SecureMemoryOperations.SecureClear(l);
     }
 
     /// <summary>
@@ -119,7 +117,7 @@ internal sealed class AesCmacCore
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ComputeCmac(Span<byte> tag, ReadOnlySpan<byte> data,
-        ReadOnlySpan<byte> k1, ReadOnlySpan<byte> k2, ICryptoTransform aes)
+        ReadOnlySpan<byte> k1, ReadOnlySpan<byte> k2, ICryptoTransform aes, byte[] blockScratch)
     {
         var n = (data.Length + BLOCK_SIZE - 1) / BLOCK_SIZE; // Number of blocks (ceiling division)
 
@@ -135,7 +133,6 @@ internal sealed class AesCmacCore
         mac.Clear();
 
         Span<byte> block = stackalloc byte[BLOCK_SIZE];
-        var macArray = new byte[BLOCK_SIZE];
 
         try
         {
@@ -149,9 +146,7 @@ internal sealed class AesCmacCore
                 XorBlock(mac, block);
 
                 // Encrypt
-                mac.CopyTo(macArray);
-                aes.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
-                macArray.CopyTo(mac);
+                SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
             }
 
             // Process last block
@@ -182,16 +177,14 @@ internal sealed class AesCmacCore
 
             // Final XOR and encryption
             XorBlock(mac, block);
-            mac.CopyTo(macArray);
-            aes.TransformBlock(macArray, 0, BLOCK_SIZE, macArray, 0);
-            macArray.CopyTo(mac);
+            SingleBlockCipher.EncryptSingleBlock16(aes, mac, mac, blockScratch);
 
             // Output tag
             mac.CopyTo(tag);
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(macArray);
+            SecureMemoryOperations.SecureClear(mac);
             SecureMemoryOperations.SecureClear(block);
         }
     }

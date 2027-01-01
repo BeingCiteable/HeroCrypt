@@ -9,6 +9,7 @@ using HeroCrypt.Primitives.AesEax;
 using HeroCrypt.Primitives.AesGcm;
 #endif
 using HeroCrypt.Primitives.AesOcb;
+using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Hkdf;
 using HeroCrypt.Primitives.S2K;
 using HeroCrypt.Security;
@@ -1280,28 +1281,37 @@ public readonly struct PgpSecretKeyPacket
         byte[] plaintext = new byte[ciphertext.Length];
         byte[] fr = new byte[blockSize]; // Feedback register
         byte[] fre = new byte[blockSize]; // Encrypted feedback register
+        byte[] blockScratch = new byte[blockSize * 2];
 
         // Initialize FR with IV
         iv.AsSpan(0, Math.Min(iv.Length, blockSize)).CopyTo(fr);
 
-        // Create the appropriate symmetric algorithm
-        using SymmetricAlgorithm cipher = cipherAlgorithm switch
-        {
-            2 => CreateTripleDes(key),
-            7 or 8 or 9 => CreateAes(key),
-            _ => throw new NotSupportedException($"Cipher algorithm {cipherAlgorithm} is not supported. Only TripleDES (2) and AES (7, 8, 9) are currently supported.")
-        };
-
-        using var encryptor = cipher.CreateEncryptor();
-
         bool completed = false;
         try
         {
+            // Create the appropriate symmetric algorithm configured for single-block CBC emulation
+            using SymmetricAlgorithm cipher = cipherAlgorithm switch
+            {
+                2 => SingleBlockCipher.CreateSingleBlockTripleDes(),
+                7 or 8 or 9 => SingleBlockCipher.CreateSingleBlockAes(),
+                _ => throw new NotSupportedException($"Cipher algorithm {cipherAlgorithm} is not supported. Only TripleDES (2) and AES (7, 8, 9) are currently supported.")
+            };
+
+            byte[] zeroIv = cipherAlgorithm == 2 ? SingleBlockCipher.ZeroIv8 : SingleBlockCipher.ZeroIv16;
+            using var encryptor = cipher.CreateEncryptor(key, zeroIv);
+
             int pos = 0;
             while (pos < ciphertext.Length)
             {
                 // Encrypt the feedback register
-                encryptor.TransformBlock(fr, 0, blockSize, fre, 0);
+                if (blockSize == SingleBlockCipher.TripleDesBlockSize)
+                {
+                    SingleBlockCipher.EncryptSingleBlock8(encryptor, fr, fre, blockScratch);
+                }
+                else
+                {
+                    SingleBlockCipher.EncryptSingleBlock16(encryptor, fr, fre, blockScratch);
+                }
 
                 // XOR ciphertext with encrypted FR to get plaintext
                 int bytesToProcess = Math.Min(blockSize, ciphertext.Length - pos);
@@ -1327,42 +1337,13 @@ public readonly struct PgpSecretKeyPacket
         {
             SecureMemoryOperations.SecureClear(fr);
             SecureMemoryOperations.SecureClear(fre);
+            SecureMemoryOperations.SecureClear(blockScratch);
             if (!completed)
             {
                 SecureMemoryOperations.SecureClear(plaintext);
             }
         }
     }
-
-    /// <summary>
-    /// Creates an AES cipher configured for CFB mode implementation.
-    /// </summary>
-    private static Aes CreateAes(byte[] key)
-    {
-        var aes = Aes.Create();
-        aes.Key = key;
-        aes.Mode = CipherMode.ECB; // We implement CFB manually
-        aes.Padding = PaddingMode.None;
-        return aes;
-    }
-
-    /// <summary>
-    /// Creates a TripleDES cipher configured for CFB mode implementation.
-    /// </summary>
-    /// <remarks>
-    /// TripleDES is considered weak by modern standards but is supported for
-    /// backward compatibility with legacy PGP keys (RFC 4880 algorithm 2).
-    /// </remarks>
-#pragma warning disable CA5350 // TripleDES is weak but needed for legacy PGP support (RFC 4880)
-    private static TripleDES CreateTripleDes(byte[] key)
-    {
-        var des3 = TripleDES.Create();
-        des3.Key = key;
-        des3.Mode = CipherMode.ECB; // We implement CFB manually
-        des3.Padding = PaddingMode.None;
-        return des3;
-    }
-#pragma warning restore CA5350
 
     /// <summary>
     /// Reads unencrypted RSA secret key material.
