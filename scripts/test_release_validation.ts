@@ -515,6 +515,48 @@ describe("WorkflowContractTests", () => {
       assert.ok(content.includes("node-version: '24.24.0'"), `${name} must pin Node 24.24.0`);
     }
   });
+
+  it("configures nightly multi-seed chaos security workflow safely with exact pins", () => {
+    const content = workflow("chaos-security.yml");
+    assert.ok(content.includes("cron: '0 3 * * *'"), "chaos-security.yml must schedule nightly at 03:00 UTC");
+    assert.ok(content.includes("workflow_dispatch:"), "chaos-security.yml must allow manual workflow_dispatch");
+    assert.ok(content.includes("contents: read"), "chaos-security.yml must request read-only contents permission");
+    assert.ok(content.includes("runs-on: ubuntu-26.04"), "chaos-security.yml must pin ubuntu-26.04");
+    assert.ok(
+      content.includes("uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+      "chaos-security.yml must use SHA-pinned actions/checkout",
+    );
+    assert.ok(
+      content.includes("uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"),
+      "chaos-security.yml must use SHA-pinned actions/setup-node",
+    );
+    assert.ok(content.includes("node-version: '24.24.0'"), "chaos-security.yml must pin Node 24.24.0");
+    assert.ok(content.includes("./.github/actions/extract-build-config"));
+    assert.ok(content.includes("./.github/actions/setup-dotnet-sdks"));
+    assert.ok(content.includes("HEROCRYPT_CHAOS_SEED"), "chaos-security.yml must set HEROCRYPT_CHAOS_SEED");
+    assert.ok(content.includes("HEROCRYPT_CHAOS_SCALE"), "chaos-security.yml must set HEROCRYPT_CHAOS_SCALE");
+    assert.ok(content.includes("GITHUB_STEP_SUMMARY"), "chaos-security.yml must write repro summary");
+    assert.ok(content.includes("ChaosFormatParsersTests"));
+    assert.ok(content.includes("ChaosCompressionAndStreamTests"));
+    assert.ok(content.includes("ChaosAeadAndSignaturesTests"));
+    assert.ok(content.includes("ChaosKemAndProtocolsTests"));
+    assert.doesNotMatch(content, /\bpython3?\b/i, "chaos-security.yml must not invoke python");
+    assert.doesNotMatch(content, /\blatest\b/i, "chaos-security.yml must not use floating latest tags/runners");
+    assert.doesNotMatch(
+      content,
+      /run:\s*[^\n]*\$\{\{\s*inputs\./,
+      "chaos-security.yml must not interpolate inputs.* directly in run: commands",
+    );
+    const runBlocks = content.split(/\n\s+run:\s*\|?\n/).slice(1);
+    for (const block of runBlocks) {
+      const body = block.split(/\n\s{4,}-\s+name:/)[0];
+      assert.doesNotMatch(
+        body,
+        /\$\{\{\s*inputs\./,
+        "chaos-security.yml must pass inputs.* via env:, never raw interpolation inside run:",
+      );
+    }
+  });
 });
 
 describe("CiGateTests", () => {

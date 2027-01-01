@@ -25,6 +25,8 @@ namespace HeroCrypt.Tests.Security;
 public sealed class ChaosFormatParsersTests
 {
     internal const int DefaultSeed = 0x5EED_1501;
+    internal const int DefaultScale = 1;
+    internal const int MaxScale = 50;
 
     private const string Base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
@@ -51,6 +53,19 @@ public sealed class ChaosFormatParsersTests
             : DefaultSeed;
     }
 
+    internal static int ResolveScale()
+    {
+        var env = Environment.GetEnvironmentVariable("HEROCRYPT_CHAOS_SCALE");
+        if (string.IsNullOrWhiteSpace(env))
+        {
+            return DefaultScale;
+        }
+
+        return int.TryParse(env.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var scale)
+            ? Math.Clamp(scale, DefaultScale, MaxScale)
+            : DefaultScale;
+    }
+
     internal static bool IsAllowedException(Exception ex)
         => ex is CryptographicException
             or KeyFormatException
@@ -61,24 +76,24 @@ public sealed class ChaosFormatParsersTests
             or InvalidOperationException
             or JsonException;
 
-    internal static void AssertAllowedException(Exception ex, int seed, string context)
+    internal static void AssertAllowedException(Exception ex, int seed, int scale, string context)
     {
         if (!IsAllowedException(ex))
         {
             Assert.Fail(
-                $"[seed=0x{seed:X8}] Unexpected exception {ex.GetType().FullName} in {context}: {ex.Message}\n{ex.StackTrace}");
+                $"[seed=0x{seed:X8}, scale={scale}] Unexpected exception {ex.GetType().FullName} in {context}: {ex.Message}\n{ex.StackTrace}");
         }
     }
 
-    internal static void AssertRejectsWithAllowedException(Action action, int seed, string context)
+    internal static void AssertRejectsWithAllowedException(Action action, int seed, int scale, string context)
     {
         var ex = Record.Exception(action);
         if (ex is null)
         {
-            Assert.Fail($"[seed=0x{seed:X8}] Expected rejection in {context}, but operation succeeded.");
+            Assert.Fail($"[seed=0x{seed:X8}, scale={scale}] Expected rejection in {context}, but operation succeeded.");
         }
 
-        AssertAllowedException(ex, seed, context);
+        AssertAllowedException(ex, seed, scale, context);
     }
 
     internal static byte[] MutateBytes(Random rng, ReadOnlySpan<byte> valid, int iteration)
@@ -246,6 +261,7 @@ public sealed class ChaosFormatParsersTests
     public void Asn1Der_Rsa_SignAndVerify_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x1001);
 
         var (pkcs8, spki) = SharedRsa2048.Value;
@@ -262,16 +278,18 @@ public sealed class ChaosFormatParsersTests
             AssertRejectsWithAllowedException(
                 () => Crypto.SignRsa(buf, SampleMessage, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
                 seed,
+                scale,
                 $"RSA SignRsa boundary[{i}] len={buf.Length}");
 
             AssertRejectsOrReturnsFalse(
                 () => Crypto.VerifyRsa(buf, SampleMessage, validSigPkcs1, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
                 seed,
+                scale,
                 $"RSA VerifyRsa boundary[{i}] len={buf.Length}");
         }
 
-        // 2. 60 mutated PKCS#8 private keys + 60 mutated SPKI public keys + 60 mutated signatures
-        for (var i = 0; i < 60; i++)
+        // 2. 60 * scale mutated PKCS#8 private keys + SPKI public keys + signatures
+        for (var i = 0; i < 60 * scale; i++)
         {
             var mutatedPriv = MutateBytes(rng, pkcs8, i);
             if (!mutatedPriv.AsSpan().SequenceEqual(pkcs8))
@@ -284,7 +302,7 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"RSA SignRsa mutatedPriv iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"RSA SignRsa mutatedPriv iter={i}");
                 }
 
                 var handleEx = Record.Exception(() =>
@@ -293,7 +311,7 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (handleEx is not null)
                 {
-                    AssertAllowedException(handleEx, seed, $"RSA ImportRsaPrivateKeyHandle iter={i}");
+                    AssertAllowedException(handleEx, seed, scale, $"RSA ImportRsaPrivateKeyHandle iter={i}");
                 }
             }
 
@@ -303,6 +321,7 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyRsa(mutatedPub, SampleMessage, validSigPss, HashAlgorithmName.SHA256, RSASignaturePadding.Pss),
                     seed,
+                    scale,
                     $"RSA VerifyRsa mutatedPub iter={i}");
 
                 var pubHandleEx = Record.Exception(() =>
@@ -311,13 +330,13 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (pubHandleEx is not null)
                 {
-                    AssertAllowedException(pubHandleEx, seed, $"RSA ImportRsaPublicKeyHandle iter={i}");
+                    AssertAllowedException(pubHandleEx, seed, scale, $"RSA ImportRsaPublicKeyHandle iter={i}");
                 }
             }
         }
 
         // 3. Mutated signatures must NEVER verify as true
-        for (var i = 0; i < 60; i++)
+        for (var i = 0; i < 60 * scale; i++)
         {
             var padding = (i & 1) == 0 ? RSASignaturePadding.Pkcs1 : RSASignaturePadding.Pss;
             var baseSig = (i & 1) == 0 ? validSigPkcs1 : validSigPss;
@@ -330,6 +349,7 @@ public sealed class ChaosFormatParsersTests
             AssertRejectsOrReturnsFalse(
                 () => Crypto.VerifyRsa(spki, SampleMessage, mutatedSig, HashAlgorithmName.SHA256, padding),
                 seed,
+                scale,
                 $"RSA VerifyRsa mutatedSig iter={i}");
         }
     }
@@ -338,6 +358,7 @@ public sealed class ChaosFormatParsersTests
     public void Asn1Der_Ecdsa_AllCurves_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x1002);
 
         int[] curves = [256, 384, 521];
@@ -365,11 +386,13 @@ public sealed class ChaosFormatParsersTests
             AssertRejectsWithAllowedException(
                 () => Crypto.ExtractEcdsaPublicKeyCoordinates(explicitCurveSpki, bits),
                 seed,
+                scale,
                 $"ECDSA explicit curve SPKI P-{bits}");
 
             AssertRejectsOrReturnsFalse(
                 () => Crypto.VerifyEcdsa(explicitCurveSpki, SampleMessage, keyPairs[bits].Sig, bits),
                 seed,
+                scale,
                 $"ECDSA VerifyEcdsa explicit curve SPKI P-{bits}");
         }
 
@@ -390,11 +413,13 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsWithAllowedException(
                     () => Crypto.ExtractEcdsaPublicKeyCoordinates(compressedSpki, bits),
                     seed,
+                    scale,
                     $"ECDSA compressed point 0x{prefix:X2} P-{bits}");
 
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyEcdsa(compressedSpki, SampleMessage, sig, bits),
                     seed,
+                    scale,
                     $"ECDSA VerifyEcdsa compressed point 0x{prefix:X2} P-{bits}");
             }
 
@@ -409,6 +434,7 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsWithAllowedException(
                     () => Crypto.ExtractEcdsaPublicKeyCoordinates(badSpki, bits),
                     seed,
+                    scale,
                     $"ECDSA invalid point prefix 0x{prefix:X2} P-{bits}");
             }
 
@@ -419,6 +445,7 @@ public sealed class ChaosFormatParsersTests
             AssertRejectsWithAllowedException(
                 () => Crypto.TryEncodeEcdsaSubjectPublicKeyInfo(x, offY, bits, dest, out _),
                 seed,
+                scale,
                 $"ECDSA off-curve point P-{bits}");
 
             var zeros = new byte[x.Length];
@@ -427,14 +454,17 @@ public sealed class ChaosFormatParsersTests
             AssertRejectsWithAllowedException(
                 () => Crypto.TryEncodeEcdsaSubjectPublicKeyInfo(zeros, zeros, bits, dest, out _),
                 seed,
+                scale,
                 $"ECDSA zero point (0,0) P-{bits}");
             AssertRejectsWithAllowedException(
                 () => Crypto.TryEncodeEcdsaSubjectPublicKeyInfo(allFf, allFf, bits, dest, out _),
                 seed,
+                scale,
                 $"ECDSA all-0xFF point P-{bits}");
             AssertRejectsWithAllowedException(
                 () => Crypto.TryEncodeEcdsaSubjectPublicKeyInfo(x.AsSpan(0, x.Length - 1), y, bits, dest, out _),
                 seed,
+                scale,
                 $"ECDSA short X coord P-{bits}");
 
             // Cross-curve mismatch
@@ -442,14 +472,15 @@ public sealed class ChaosFormatParsersTests
             AssertRejectsWithAllowedException(
                 () => Crypto.ExtractEcdsaPublicKeyCoordinates(spki, wrongBits),
                 seed,
+                scale,
                 $"ECDSA cross-curve P-{bits} as P-{wrongBits}");
         }
 
-        // 3. Chaos mutations across PKCS#8, SEC1, SPKI, coordinates, and signatures (30 iterations: 10 per curve)
+        // 3. Chaos mutations across PKCS#8, SEC1, SPKI, coordinates, and signatures (30 * scale iterations)
         var xBuf = new byte[66];
         var yBuf = new byte[66];
         var spkiBuf = new byte[200];
-        for (var i = 0; i < 30; i++)
+        for (var i = 0; i < 30 * scale; i++)
         {
             var bits = curves[i % curves.Length];
             var (pkcs8, spki, sec1, sig) = keyPairs[bits];
@@ -461,7 +492,7 @@ public sealed class ChaosFormatParsersTests
                 var signEx = Record.Exception(() => Crypto.SignEcdsa(mutatedPriv, SampleMessage, bits));
                 if (signEx is not null)
                 {
-                    AssertAllowedException(signEx, seed, $"ECDSA SignEcdsa P-{bits} iter={i}");
+                    AssertAllowedException(signEx, seed, scale, $"ECDSA SignEcdsa P-{bits} iter={i}");
                 }
             }
 
@@ -471,13 +502,14 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyEcdsa(mutatedPub, SampleMessage, sig, bits),
                     seed,
+                    scale,
                     $"ECDSA VerifyEcdsa mutatedPub P-{bits} iter={i}");
 
                 var extractEx = Record.Exception(() =>
                     Crypto.TryExtractEcdsaPublicKeyCoordinates(mutatedPub, bits, xBuf, yBuf, out _));
                 if (extractEx is not null)
                 {
-                    AssertAllowedException(extractEx, seed, $"ECDSA TryExtractCoords P-{bits} iter={i}");
+                    AssertAllowedException(extractEx, seed, scale, $"ECDSA TryExtractCoords P-{bits} iter={i}");
                 }
             }
 
@@ -490,7 +522,7 @@ public sealed class ChaosFormatParsersTests
                 Crypto.TryEncodeEcdsaSubjectPublicKeyInfo(rx, ry, bits, spkiBuf, out _));
             if (encEx is not null)
             {
-                AssertAllowedException(encEx, seed, $"ECDSA TryEncodeSpki random coords P-{bits} iter={i}");
+                AssertAllowedException(encEx, seed, scale, $"ECDSA TryEncodeSpki random coords P-{bits} iter={i}");
             }
 
             // Mutated signature MUST never verify
@@ -500,6 +532,7 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyEcdsa(spki, SampleMessage, mutatedSig, bits),
                     seed,
+                    scale,
                     $"ECDSA VerifyEcdsa mutatedSig P-{bits} iter={i}");
             }
         }
@@ -509,6 +542,7 @@ public sealed class ChaosFormatParsersTests
     public void Asn1Der_Ed25519AndEd448_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x1003);
 
         var (ed25519Seed, ed25519Pub) = Crypto.GenerateEd25519KeyPair();
@@ -532,12 +566,13 @@ public sealed class ChaosFormatParsersTests
             var ex25519Sign = Record.Exception(() => Crypto.SignEd25519(buf, SampleMessage));
             if (ex25519Sign is not null)
             {
-                AssertAllowedException(ex25519Sign, seed, $"Ed25519 Sign boundary[{i}] len={buf.Length}");
+                AssertAllowedException(ex25519Sign, seed, scale, $"Ed25519 Sign boundary[{i}] len={buf.Length}");
             }
 
             AssertRejectsOrReturnsFalse(
                 () => Crypto.VerifyEd25519(buf, SampleMessage, ed25519Sig),
                 seed,
+                scale,
                 $"Ed25519 Verify boundary[{i}] len={buf.Length}");
 
             // Skip redundant full scalar-mult sign on 57/114-byte raw buffers (covered explicitly below)
@@ -546,12 +581,13 @@ public sealed class ChaosFormatParsersTests
                 var ex448Sign = Record.Exception(() => Crypto.SignEd448(buf, SampleMessage));
                 if (ex448Sign is not null)
                 {
-                    AssertAllowedException(ex448Sign, seed, $"Ed448 Sign boundary[{i}] len={buf.Length}");
+                    AssertAllowedException(ex448Sign, seed, scale, $"Ed448 Sign boundary[{i}] len={buf.Length}");
                 }
 
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyEd448(buf, SampleMessage, ed448Sig),
                     seed,
+                    scale,
                     $"Ed448 Verify boundary[{i}] len={buf.Length}");
             }
         }
@@ -562,6 +598,7 @@ public sealed class ChaosFormatParsersTests
         AssertRejectsOrReturnsFalse(
             () => Crypto.VerifyEd25519(nonCanonicalEd25519, SampleMessage, ed25519Sig),
             seed,
+            scale,
             "Ed25519 non-canonical all-0xFF pubkey");
 
         // Non-canonical Ed448 public key (all-0xFF)
@@ -570,10 +607,11 @@ public sealed class ChaosFormatParsersTests
         AssertRejectsOrReturnsFalse(
             () => Crypto.VerifyEd448(nonCanonicalEd448, SampleMessage, ed448Sig),
             seed,
+            scale,
             "Ed448 non-canonical all-0xFF pubkey");
 
-        // 120 Ed25519 + targeted Ed448 chaos mutations (DER PKCS#8, DER SPKI, raw keys, and signatures)
-        for (var i = 0; i < 120; i++)
+        // 120 * scale Ed25519 + targeted Ed448 chaos mutations (DER PKCS#8, DER SPKI, raw keys, and signatures)
+        for (var i = 0; i < 120 * scale; i++)
         {
             var mutEd25519Priv = MutateBytes(rng, ed25519Pkcs8, i);
             if (!mutEd25519Priv.AsSpan().SequenceEqual(ed25519Pkcs8))
@@ -581,7 +619,7 @@ public sealed class ChaosFormatParsersTests
                 var ex = Record.Exception(() => Crypto.SignEd25519(mutEd25519Priv, SampleMessage));
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"Ed25519 Sign mutatedPkcs8 iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"Ed25519 Sign mutatedPkcs8 iter={i}");
                 }
             }
 
@@ -591,6 +629,7 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyEd25519(mutEd25519Pub, SampleMessage, ed25519Sig),
                     seed,
+                    scale,
                     $"Ed25519 Verify mutatedSpki iter={i}");
             }
 
@@ -600,12 +639,13 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyEd25519(ed25519Spki, SampleMessage, mutEd25519Sig),
                     seed,
+                    scale,
                     $"Ed25519 Verify mutatedSig iter={i}");
             }
         }
 
-        // Targeted Ed448 DER / signature mutations (bit-flip, multi-bit, truncation on DER parsers + sig mutation)
-        for (var i = 0; i < 3; i++)
+        // Targeted Ed448 DER / signature mutations (3 * scale iterations)
+        for (var i = 0; i < 3 * scale; i++)
         {
             var mutEd448Priv = MutateBytes(rng, ed448Pkcs8, i);
             if (!mutEd448Priv.AsSpan().SequenceEqual(ed448Pkcs8))
@@ -613,7 +653,7 @@ public sealed class ChaosFormatParsersTests
                 var ex = Record.Exception(() => Crypto.SignEd448(mutEd448Priv, SampleMessage));
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"Ed448 Sign mutatedPkcs8 iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"Ed448 Sign mutatedPkcs8 iter={i}");
                 }
             }
 
@@ -623,10 +663,11 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyEd448(mutEd448Pub, SampleMessage, ed448Sig),
                     seed,
+                    scale,
                     $"Ed448 Verify mutatedSpki iter={i}");
             }
 
-            if (i == 0)
+            if (i < scale)
             {
                 var mutEd448Sig = MutateBytes(rng, ed448Sig, i);
                 if (!mutEd448Sig.AsSpan().SequenceEqual(ed448Sig))
@@ -634,6 +675,7 @@ public sealed class ChaosFormatParsersTests
                     AssertRejectsOrReturnsFalse(
                         () => Crypto.VerifyEd448(ed448Spki, SampleMessage, mutEd448Sig),
                         seed,
+                        scale,
                         $"Ed448 Verify mutatedSig iter={i}");
                 }
             }
@@ -644,6 +686,7 @@ public sealed class ChaosFormatParsersTests
     public void Pqc_MLKem_MLDsa_SlhDsa_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x1004);
 
         var mlKem = new MLKemCore();
@@ -680,36 +723,36 @@ public sealed class ChaosFormatParsersTests
             AssertRejectsWithAllowedException(() =>
             {
                 using var k = mlKem.ImportPublicKeyFromDer(buf);
-            }, seed, $"MLKem ImportPublicKeyFromDer boundary[{i}]");
+            }, seed, scale, $"MLKem ImportPublicKeyFromDer boundary[{i}]");
 
             AssertRejectsWithAllowedException(() =>
             {
                 using var k = mlKem.ImportPrivateKeyFromDer(buf);
-            }, seed, $"MLKem ImportPrivateKeyFromDer boundary[{i}]");
+            }, seed, scale, $"MLKem ImportPrivateKeyFromDer boundary[{i}]");
 
             AssertRejectsWithAllowedException(() =>
             {
                 using var k = mlDsa.ImportPublicKeyFromDer(buf);
-            }, seed, $"MLDsa ImportPublicKeyFromDer boundary[{i}]");
+            }, seed, scale, $"MLDsa ImportPublicKeyFromDer boundary[{i}]");
 
             AssertRejectsWithAllowedException(() =>
             {
                 using var k = mlDsa.ImportPrivateKeyFromDer(buf);
-            }, seed, $"MLDsa ImportPrivateKeyFromDer boundary[{i}]");
+            }, seed, scale, $"MLDsa ImportPrivateKeyFromDer boundary[{i}]");
 
             AssertRejectsWithAllowedException(() =>
             {
                 using var k = slhDsa.ImportPublicKeyFromDer(buf);
-            }, seed, $"SlhDsa ImportPublicKeyFromDer boundary[{i}]");
+            }, seed, scale, $"SlhDsa ImportPublicKeyFromDer boundary[{i}]");
 
             AssertRejectsWithAllowedException(() =>
             {
                 using var k = slhDsa.ImportPrivateKeyFromDer(buf);
-            }, seed, $"SlhDsa ImportPrivateKeyFromDer boundary[{i}]");
+            }, seed, scale, $"SlhDsa ImportPrivateKeyFromDer boundary[{i}]");
         }
 
-        // 2. 35 mutations per PQC algorithm across SPKI DER, PKCS#8 DER, PEM, ciphertexts, and signatures
-        for (var i = 0; i < 35; i++)
+        // 2. 35 * scale mutations per PQC algorithm across SPKI DER, PKCS#8 DER, PEM, ciphertexts, and signatures
+        for (var i = 0; i < 35 * scale; i++)
         {
             // ML-KEM SPKI, PKCS#8, PEM, Ciphertext
             var mutKemSpki = MutateBytes(rng, kemSpki, i);
@@ -721,7 +764,7 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"MLKem mutatedSpki iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"MLKem mutatedSpki iter={i}");
                 }
             }
 
@@ -734,7 +777,7 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"MLKem mutatedPkcs8 iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"MLKem mutatedPkcs8 iter={i}");
                 }
             }
 
@@ -747,11 +790,11 @@ public sealed class ChaosFormatParsersTests
                     // ML-KEM implicit rejection on same-length corrupted ciphertext yields a pseudorandom secret != real shared secret
                     Assert.False(
                         ss.AsSpan().SequenceEqual(encap.SharedSecret),
-                        $"[seed=0x{seed:X8}] ML-KEM decapsulation of mutated ciphertext iter={i} returned the real shared secret!");
+                        $"[seed=0x{seed:X8}, scale={scale}] ML-KEM decapsulation of mutated ciphertext iter={i} returned the real shared secret!");
                 });
                 if (ctEx is not null)
                 {
-                    AssertAllowedException(ctEx, seed, $"MLKem Decapsulate mutatedCt iter={i}");
+                    AssertAllowedException(ctEx, seed, scale, $"MLKem Decapsulate mutatedCt iter={i}");
                 }
             }
 
@@ -765,7 +808,7 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"MLDsa mutatedSpki iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"MLDsa mutatedSpki iter={i}");
                 }
             }
 
@@ -778,7 +821,7 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"MLDsa mutatedPkcs8 iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"MLDsa mutatedPkcs8 iter={i}");
                 }
             }
 
@@ -788,6 +831,7 @@ public sealed class ChaosFormatParsersTests
                 AssertRejectsOrReturnsFalse(
                     () => Crypto.VerifyMlDsa(dsaSpki, SampleMessage, mutDsaSig),
                     seed,
+                    scale,
                     $"MLDsa Verify mutatedSig iter={i}");
             }
 
@@ -801,7 +845,7 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"SlhDsa mutatedSpki iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"SlhDsa mutatedSpki iter={i}");
                 }
             }
 
@@ -814,12 +858,12 @@ public sealed class ChaosFormatParsersTests
                 });
                 if (ex is not null)
                 {
-                    AssertAllowedException(ex, seed, $"SlhDsa mutatedPkcs8 iter={i}");
+                    AssertAllowedException(ex, seed, scale, $"SlhDsa mutatedPkcs8 iter={i}");
                 }
             }
 
-            // SLH-DSA signature verification is computationally heavier; sample 2 full-sig mutations
-            if (i < 2)
+            // SLH-DSA signature verification is computationally heavier; sample 2 * scale full-sig mutations
+            if (i < 2 * scale)
             {
                 var mutSlhSig = MutateBytes(rng, slhSig, i);
                 if (!mutSlhSig.AsSpan().SequenceEqual(slhSig))
@@ -827,6 +871,7 @@ public sealed class ChaosFormatParsersTests
                     AssertRejectsOrReturnsFalse(
                         () => slhDsa.Verify(slhPubPem, SampleMessage, mutSlhSig),
                         seed,
+                        scale,
                         $"SlhDsa Verify mutatedSig iter={i}");
                 }
             }
@@ -836,19 +881,19 @@ public sealed class ChaosFormatParsersTests
             {
                 var mutPem1 = MutateAsciiString(rng, kemPubPem, i);
                 var ex1 = Record.Exception(() => { using var k = mlKem.ImportPublicKey(mutPem1); });
-                if (ex1 is not null) AssertAllowedException(ex1, seed, $"MLKem pubPem iter={i}");
+                if (ex1 is not null) AssertAllowedException(ex1, seed, scale, $"MLKem pubPem iter={i}");
 
                 var mutPem2 = MutateAsciiString(rng, dsaPrivPem, i);
                 var ex2 = Record.Exception(() => { using var k = mlDsa.ImportPrivateKey(mutPem2); });
-                if (ex2 is not null) AssertAllowedException(ex2, seed, $"MLDsa privPem iter={i}");
+                if (ex2 is not null) AssertAllowedException(ex2, seed, scale, $"MLDsa privPem iter={i}");
 
                 var mutPem3 = MutateAsciiString(rng, slhPrivPem, i);
                 var ex3 = Record.Exception(() => { using var k = slhDsa.ImportPrivateKey(mutPem3); });
-                if (ex3 is not null) AssertAllowedException(ex3, seed, $"SlhDsa privPem iter={i}");
+                if (ex3 is not null) AssertAllowedException(ex3, seed, scale, $"SlhDsa privPem iter={i}");
 
                 var mutPem4 = MutateAsciiString(rng, kemPrivPem, i);
                 var ex4 = Record.Exception(() => { using var k = mlKem.ImportPrivateKey(mutPem4); });
-                if (ex4 is not null) AssertAllowedException(ex4, seed, $"MLKem privPem iter={i}");
+                if (ex4 is not null) AssertAllowedException(ex4, seed, scale, $"MLKem privPem iter={i}");
             }
         }
     }
@@ -857,6 +902,7 @@ public sealed class ChaosFormatParsersTests
     public void JwkCodec_StrictJsonAndCryptoValidation_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x1005);
 
         // Generate valid reference JWKs across all supported key families
@@ -947,16 +993,16 @@ public sealed class ChaosFormatParsersTests
             {
                 // Leading/trailing JSON whitespace is valid RFC 8259; verify it parses cleanly without crashing
                 var wsEx = Record.Exception(() => JwkCodec.ImportPublicKeySpki(jwk));
-                if (wsEx is not null) AssertAllowedException(wsEx, seed, $"JWK trailing whitespace[{i}]");
+                if (wsEx is not null) AssertAllowedException(wsEx, seed, scale, $"JWK trailing whitespace[{i}]");
                 continue;
             }
 
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportPublicKeySpki(jwk), seed, $"JWK ImportPublicKeySpki crafted[{i}]");
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportPrivateKeyPkcs8(jwk), seed, $"JWK ImportPrivateKeyPkcs8 crafted[{i}]");
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportEd25519PublicKey(jwk), seed, $"JWK ImportEd25519PublicKey crafted[{i}]");
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportEd25519PrivateKeySeed(jwk), seed, $"JWK ImportEd25519PrivateKeySeed crafted[{i}]");
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportMlDsaPublicKey(jwk, out _), seed, $"JWK ImportMlDsaPublicKey crafted[{i}]");
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportMlDsaPrivateSeed(jwk, out _), seed, $"JWK ImportMlDsaPrivateSeed crafted[{i}]");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportPublicKeySpki(jwk), seed, scale, $"JWK ImportPublicKeySpki crafted[{i}]");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportPrivateKeyPkcs8(jwk), seed, scale, $"JWK ImportPrivateKeyPkcs8 crafted[{i}]");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportEd25519PublicKey(jwk), seed, scale, $"JWK ImportEd25519PublicKey crafted[{i}]");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportEd25519PrivateKeySeed(jwk), seed, scale, $"JWK ImportEd25519PrivateKeySeed crafted[{i}]");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportMlDsaPublicKey(jwk, out _), seed, scale, $"JWK ImportMlDsaPublicKey crafted[{i}]");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportMlDsaPrivateSeed(jwk, out _), seed, scale, $"JWK ImportMlDsaPrivateSeed crafted[{i}]");
         }
 
         // 2. Invalid raw UTF-8 byte sequences (overlong UTF-8, invalid continuation bytes, BOM, truncated multi-byte)
@@ -975,33 +1021,33 @@ public sealed class ChaosFormatParsersTests
         for (var i = 0; i < invalidUtf8Payloads.Length; i++)
         {
             var utf8 = invalidUtf8Payloads[i];
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportPublicKeySpki(utf8), seed, $"JWK invalid UTF-8[{i}] public");
-            AssertRejectsWithAllowedException(() => JwkCodec.ImportPrivateKeyPkcs8(utf8), seed, $"JWK invalid UTF-8[{i}] private");
-            AssertRejectsWithAllowedException(() => JwkCodec.ComputeJwkThumbprint(utf8), seed, $"JWK invalid UTF-8[{i}] thumbprint");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportPublicKeySpki(utf8), seed, scale, $"JWK invalid UTF-8[{i}] public");
+            AssertRejectsWithAllowedException(() => JwkCodec.ImportPrivateKeyPkcs8(utf8), seed, scale, $"JWK invalid UTF-8[{i}] private");
+            AssertRejectsWithAllowedException(() => JwkCodec.ComputeJwkThumbprint(utf8), seed, scale, $"JWK invalid UTF-8[{i}] thumbprint");
         }
 
-        // 3. 240 randomized mutations across all valid public & private JWK strings and UTF-8 bytes
+        // 3. 240 * scale randomized mutations across all valid public & private JWK strings and UTF-8 bytes
         string[] validPubJwks = [ecPubJwk, edPubJwk, rsaPubJwk, mlDsaPubJwk];
         string[] validPrivJwks = [ecPrivJwk, edPrivJwk, rsaPrivJwk, mlDsaPrivJwk];
 
-        for (var i = 0; i < 240; i++)
+        for (var i = 0; i < 240 * scale; i++)
         {
             var basePub = validPubJwks[i % validPubJwks.Length];
             var basePubBytes = Encoding.UTF8.GetBytes(basePub);
             var mutPubBytes = MutateBytes(rng, basePubBytes, i);
 
             var pubEx = Record.Exception(() => JwkCodec.ImportPublicKeySpki(mutPubBytes));
-            if (pubEx is not null) AssertAllowedException(pubEx, seed, $"JWK ImportPublicKeySpki mut iter={i}");
+            if (pubEx is not null) AssertAllowedException(pubEx, seed, scale, $"JWK ImportPublicKeySpki mut iter={i}");
 
             var thumbEx = Record.Exception(() => JwkCodec.ComputeJwkThumbprintBytes(mutPubBytes));
-            if (thumbEx is not null) AssertAllowedException(thumbEx, seed, $"JWK ComputeThumbprint mut iter={i}");
+            if (thumbEx is not null) AssertAllowedException(thumbEx, seed, scale, $"JWK ComputeThumbprint mut iter={i}");
 
             var basePriv = validPrivJwks[i % validPrivJwks.Length];
             var basePrivBytes = Encoding.UTF8.GetBytes(basePriv);
             var mutPrivBytes = MutateBytes(rng, basePrivBytes, i);
 
             var privEx = Record.Exception(() => JwkCodec.ImportPrivateKeyPkcs8(mutPrivBytes));
-            if (privEx is not null) AssertAllowedException(privEx, seed, $"JWK ImportPrivateKeyPkcs8 mut iter={i}");
+            if (privEx is not null) AssertAllowedException(privEx, seed, scale, $"JWK ImportPrivateKeyPkcs8 mut iter={i}");
         }
     }
 
@@ -1009,6 +1055,7 @@ public sealed class ChaosFormatParsersTests
     public void Bip32_Base58Check_ChaosMutations_RejectWithoutUnhandledCrash()
     {
         var seed = ResolveSeed();
+        var scale = ResolveScale();
         var rng = new Random(seed ^ 0x1006);
 
         var wallet = new Bip32HdWallet(SecurityPolicyOptions.Testing);
@@ -1047,6 +1094,7 @@ public sealed class ChaosFormatParsersTests
                         using var parsed = wallet.ParseExtendedKey(corrupted);
                     },
                     seed,
+                    scale,
                     $"BIP32 single-char flip key[{k}] pos={pos}");
             }
         }
@@ -1081,6 +1129,7 @@ public sealed class ChaosFormatParsersTests
                     using var parsed = wallet.ParseExtendedKey(s);
                 },
                 seed,
+                scale,
                 $"BIP32 invalidString[{i}]");
         }
 
@@ -1120,11 +1169,12 @@ public sealed class ChaosFormatParsersTests
                     using var parsed = wallet.ParseExtendedKey(encoded);
                 },
                 seed,
+                scale,
                 $"BIP32 crafted payload '{label}'");
         }
 
-        // 4. 150 random Base58Check mutations + path parser fuzzing
-        for (var i = 0; i < 150; i++)
+        // 4. 150 * scale random Base58Check mutations + path parser fuzzing
+        for (var i = 0; i < 150 * scale; i++)
         {
             var baseKey = validKeys[i % validKeys.Length];
             var mutated = MutateAsciiString(rng, baseKey, i);
@@ -1136,6 +1186,7 @@ public sealed class ChaosFormatParsersTests
                         using var parsed = wallet.ParseExtendedKey(mutated);
                     },
                     seed,
+                    scale,
                     $"BIP32 random mutated key iter={i}");
             }
         }
@@ -1166,22 +1217,22 @@ public sealed class ChaosFormatParsersTests
             });
             if (ex is not null)
             {
-                AssertAllowedException(ex, seed, $"BIP32 ParsePath[{i}] '{path}'");
+                AssertAllowedException(ex, seed, scale, $"BIP32 ParsePath[{i}] '{path}'");
             }
         }
     }
 
-    private static void AssertRejectsOrReturnsFalse(Func<bool> func, int seed, string context)
+    private static void AssertRejectsOrReturnsFalse(Func<bool> func, int seed, int scale, string context)
     {
         bool result = false;
         var ex = Record.Exception(() => result = func());
         if (ex is not null)
         {
-            AssertAllowedException(ex, seed, context);
+            AssertAllowedException(ex, seed, scale, context);
             return;
         }
 
-        Assert.False(result, $"[seed=0x{seed:X8}] Security invariant violated in {context}: returned true on corrupted/invalid input!");
+        Assert.False(result, $"[seed=0x{seed:X8}, scale={scale}] Security invariant violated in {context}: returned true on corrupted/invalid input!");
     }
 
     private static string MutateAsciiString(Random rng, string valid, int iteration)
