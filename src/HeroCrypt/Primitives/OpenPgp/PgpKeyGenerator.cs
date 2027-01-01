@@ -717,6 +717,9 @@ public sealed class PgpKeyGenerator
         var p = BytesToBigInteger(rsaParams.P!);
         var q = BytesToBigInteger(rsaParams.Q!);
 
+        // Normalize primes to p < q per RFC 4880 / RFC 9580 Section 5.5.3 before computing u
+        NormalizeRsaPrimes(ref p, ref q);
+
         // Compute u = p^-1 mod q (multiplicative inverse)
         var u = ComputeModularInverse(p, q);
 
@@ -1008,6 +1011,15 @@ public sealed class PgpKeyGenerator
         }
 
         throw new InvalidOperationException("No passphrase has been set.");
+    }
+
+    private static void NormalizeRsaPrimes(ref BigInteger p, ref BigInteger q)
+    {
+        // RFC 4880 / RFC 9580 Section 5.5.3 and libgcrypt require p < q, with u = p^-1 mod q.
+        if (p > q)
+        {
+            (p, q) = (q, p);
+        }
     }
 
     private static BigInteger ComputeModularInverse(BigInteger p, BigInteger q)
@@ -1556,6 +1568,7 @@ public sealed class PgpKeyGenerator
         var d = BytesToBigInteger(rsaParams.D!);
         var p = BytesToBigInteger(rsaParams.P!);
         var q = BytesToBigInteger(rsaParams.Q!);
+        NormalizeRsaPrimes(ref p, ref q);
         var u = ComputeModularInverse(p, q);
 
         // Create subkey packets (always unencrypted - encryption happens at the end of GenerateRsa)
@@ -1597,6 +1610,7 @@ public sealed class PgpKeyGenerator
             var d = BytesToBigInteger(rsaParams.D!);
             var p = BytesToBigInteger(rsaParams.P!);
             var q = BytesToBigInteger(rsaParams.Q!);
+            NormalizeRsaPrimes(ref p, ref q);
             var u = ComputeModularInverse(p, q);
 
             // Create subkey packets (always unencrypted - encryption happens at the end of GenerateRsa)
