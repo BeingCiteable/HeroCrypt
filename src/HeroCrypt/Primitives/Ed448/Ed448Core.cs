@@ -532,8 +532,8 @@ internal sealed class Ed448Core
 
 /// <summary>
 /// High-performance, pure-managed RFC 8032 §5.2 Ed448 arithmetic over Edwards448-Goldilocks
-/// (<c>p = 2^448 - 2^224 - 1</c>) using 8x56-bit Karatsuba field limbs, a constant-time 4x16
-/// affine sub-comb table for signing, and width-5 wNAF Strauss double-scalar multiplication
+/// (<c>p = 2^448 - 2^224 - 1</c>) using 8x56-bit Karatsuba field limbs, a constant-time 56x8
+/// signed radix-16 affine table for signing, and width-5 wNAF Strauss double-scalar multiplication
 /// for verification with zero heap allocations.
 /// </summary>
 internal sealed class Ed448Impl
@@ -580,8 +580,9 @@ internal sealed class Ed448Impl
     private static readonly Fe56 FeOne = new(1, 0, 0, 0, 0, 0, 0, 0);
     private static readonly PointAffine AffineIdentity = new() { X = FeZero, Y = FeOne };
 
-    // Constant-time 4-subcomb affine table (4 sub-combs x 16 entries, teeth spaced by 28 bits)
-    private static readonly PointAffine[] CombTable;
+    // Constant-time fixed-base table: BaseTable[pos * 8 + (j - 1)] = j * 256^pos * B for pos in 0..55, j in 1..8
+    private static readonly PointAffine[] BaseTable;
+    private static readonly PointAffine Base2Pow448;
 
     // Width-5 wNAF verification table: BaseOddTable[k] = (2k + 1) * B for k in 0..7 (1, 3, ..., 15)
     private static readonly PointAffine[] BaseOddTable;
@@ -611,41 +612,29 @@ internal sealed class Ed448Impl
     {
         var basePt = new Point3 { X = BaseX, Y = BaseY, Z = FeOne };
 
-        // Precompute tooth bases: tooth[i] = 2^(28*i) * B for i in 0..15
-        var teeth = new Point3[16];
-        var cur = basePt;
-        for (var i = 0; i < 16; i++)
+        // Build 56x8 fixed-base affine table for constant-time signed radix-16 signing
+        BaseTable = new PointAffine[56 * 8];
+        var curBase = basePt;
+        for (var pos = 0; pos < 56; pos++)
         {
-            teeth[i] = cur;
-            if (i < 15)
+            var multiple = curBase;
+            for (var j = 0; j < 8; j++)
             {
-                for (var d = 0; d < 28; d++)
+                ToAffine(out BaseTable[(pos * 8) + j], in multiple);
+                if (j < 7)
                 {
-                    PointDouble(ref cur);
+                    PointAdd(ref multiple, in curBase);
                 }
+            }
+
+            // Advance curBase by 2^8 = 256
+            for (var d = 0; d < 8; d++)
+            {
+                PointDouble(ref curBase);
             }
         }
 
-        // Build 4 sub-combs x 16 affine entries
-        CombTable = new PointAffine[4 * 16];
-        for (var g = 0; g < 4; g++)
-        {
-            var baseTooth = g * 4;
-            CombTable[g * 16] = AffineIdentity;
-            for (var mask = 1; mask < 16; mask++)
-            {
-                var acc = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
-                for (var t = 0; t < 4; t++)
-                {
-                    if (((mask >> t) & 1) != 0)
-                    {
-                        PointAdd(ref acc, in teeth[baseTooth + t]);
-                    }
-                }
-
-                ToAffine(out CombTable[(g * 16) + mask], in acc);
-            }
-        }
+        ToAffine(out Base2Pow448, in curBase);
 
         // Build odd multiples [1]B, [3]B, ..., [15]B for verification wNAF
         BaseOddTable = new PointAffine[8];
@@ -704,7 +693,6 @@ internal sealed class Ed448Impl
             BytesToScalar14(h[..57], sScalar);
 
             ScalarMultBase(out var pubPoint, sScalar);
-            EncodePoint(in pubPoint, pk);
 
             var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
             AbsorbDom4(ref sponge, context);
@@ -716,7 +704,15 @@ internal sealed class Ed448Impl
             ReduceDigest114ModL(rDigest, rScalar);
 
             ScalarMultBase(out var rPoint, rScalar);
-            EncodePoint(in rPoint, signature[..57]);
+
+            // Batch invert (pubPoint.Z, rPoint.Z) with a single FeInvert (saves 446 squarings)
+            FeMul(out var zProd, in pubPoint.Z, in rPoint.Z);
+            FeInvert(out var zProdInv, in zProd);
+            FeMul(out var zInvPub, in zProdInv, in rPoint.Z);
+            FeMul(out var zInvR, in zProdInv, in pubPoint.Z);
+
+            EncodePointWithZInv(in pubPoint, in zInvPub, pk);
+            EncodePointWithZInv(in rPoint, in zInvR, signature[..57]);
 
             sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
             AbsorbDom4(ref sponge, context);
@@ -795,12 +791,12 @@ internal sealed class Ed448Impl
             return false;
         }
 
-        if (!DecodePoint(rSpan, out var pointR))
+        if ((rSpan[56] & 0x7F) != 0 || !IsCanonicalFieldBytes(rSpan[..56]))
         {
             return false;
         }
 
-        if (IsSmallOrder(in pointA) || IsSmallOrder(in pointR))
+        if (IsSmallOrder(in pointA))
         {
             return false;
         }
@@ -827,7 +823,14 @@ internal sealed class Ed448Impl
         DoubleScalarMultBaseAndPoint(out var result, in negA, kScalar, sScalar);
         EncodePoint(in result, checkR);
 
-        return SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR);
+        // EncodePoint always outputs canonical encoding (y < p, sign bit 0 when x == 0) of an on-curve point.
+        if (!SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR))
+        {
+            return false;
+        }
+
+        // Reject small-order R (result == R once canonical encoding matches)
+        return !IsSmallOrder(in result);
     }
 
     private static void AbsorbDom4(ref KeccakCore.KeccakStackSponge sponge, ReadOnlySpan<byte> context)
@@ -876,6 +879,11 @@ internal sealed class Ed448Impl
     private static void EncodePoint(in Point3 p, Span<byte> output)
     {
         FeInvert(out var zInv, in p.Z);
+        EncodePointWithZInv(in p, in zInv, output);
+    }
+
+    private static void EncodePointWithZInv(in Point3 p, in Fe56 zInv, Span<byte> output)
+    {
         FeMul(out var x, in p.X, in zInv);
         FeMul(out var y, in p.Y, in zInv);
 
@@ -933,46 +941,96 @@ internal sealed class Ed448Impl
     }
 
     /// <summary>
-    /// Constant-time 4-subcomb fixed-base scalar multiplication <c>[s]B</c>
-    /// (27 doublings + 112 mixed affine additions).
+    /// Constant-time fixed-base scalar multiplication <c>[s]B</c> using the 56x8 affine table
+    /// (112 signed radix-16 digits -> 112 mixed affine adds + 4 doublings).
     /// </summary>
     private static void ScalarMultBase(out Point3 r, ReadOnlySpan<uint> scalar14)
     {
-        r = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
-
-        for (var step = 27; step >= 0; step--)
+        Span<int> e = stackalloc int[112];
+        try
         {
-            if (step < 27)
+            for (var i = 0; i < 56; i++)
             {
-                PointDouble(ref r);
+                var b = (byte)(scalar14[i >> 2] >> ((i & 3) * 8));
+                e[2 * i] = b & 0x0F;
+                e[(2 * i) + 1] = (b >> 4) & 0x0F;
             }
 
-            for (var g = 0; g < 4; g++)
+            var carry = 0;
+            for (var i = 0; i < 111; i++)
             {
-                var baseBit = (g * 112) + step;
-                var b0 = (int)((scalar14[baseBit >> 5] >> (baseBit & 31)) & 1U);
-                var b1 = (int)((scalar14[(baseBit + 28) >> 5] >> ((baseBit + 28) & 31)) & 1U);
-                var b2 = (int)((scalar14[(baseBit + 56) >> 5] >> ((baseBit + 56) & 31)) & 1U);
-                var b3 = (int)((scalar14[(baseBit + 84) >> 5] >> ((baseBit + 84) & 31)) & 1U);
-                var mask = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3);
+                e[i] += carry;
+                carry = (e[i] + 8) >> 4;
+                e[i] -= carry << 4;
+            }
 
-                SelectComb(out var q, g, mask);
+            e[111] += carry;
+            var overflowCarry = (e[111] + 8) >> 4;
+            e[111] -= overflowCarry << 4;
+
+            r = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
+            PointAffine q;
+
+            // Odd digits (indices 1, 3, ..., 111)
+            for (var i = 1; i < 112; i += 2)
+            {
+                SelectPrecomp(out q, i >> 1, e[i]);
                 PointAddAffine(ref r, in q, negate: false);
+            }
+
+            // Multiply by 16
+            PointDouble(ref r);
+            PointDouble(ref r);
+            PointDouble(ref r);
+            PointDouble(ref r);
+
+            // Even digits (indices 0, 2, ..., 110)
+            for (var i = 0; i < 112; i += 2)
+            {
+                SelectPrecomp(out q, i >> 1, e[i]);
+                PointAddAffine(ref r, in q, negate: false);
+            }
+
+            // If bit 447 carried out (16^112 = 2^448), add 2^448 * B in constant time
+            q = AffineIdentity;
+            CMovAffine(ref q, in Base2Pow448, overflowCarry & 1);
+            PointAddAffine(ref r, in q, negate: false);
+        }
+        finally
+        {
+            for (var i = 0; i < 112; i++)
+            {
+                e[i] = 0;
             }
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SelectComb(out PointAffine r, int group, int mask)
+    private static void SelectPrecomp(out PointAffine t, int pos, int b)
     {
-        var baseOffset = group * 16;
-        r = CombTable[baseOffset];
-        for (var i = 1; i < 16; i++)
-        {
-            var move = Equal(mask, i);
-            FeCMov(ref r.X, in CombTable[baseOffset + i].X, move);
-            FeCMov(ref r.Y, in CombTable[baseOffset + i].Y, move);
-        }
+        var bnegative = (int)((uint)b >> 31);
+        var babs = b - ((-bnegative) & (b << 1));
+
+        t = AffineIdentity;
+        ReadOnlySpan<PointAffine> row = BaseTable.AsSpan(pos * 8, 8);
+        CMovAffine(ref t, in row[0], Equal(babs, 1));
+        CMovAffine(ref t, in row[1], Equal(babs, 2));
+        CMovAffine(ref t, in row[2], Equal(babs, 3));
+        CMovAffine(ref t, in row[3], Equal(babs, 4));
+        CMovAffine(ref t, in row[4], Equal(babs, 5));
+        CMovAffine(ref t, in row[5], Equal(babs, 6));
+        CMovAffine(ref t, in row[6], Equal(babs, 7));
+        CMovAffine(ref t, in row[7], Equal(babs, 8));
+
+        FeSubRaw2P(out var negX, in FeZero, in t.X);
+        FeCMov(ref t.X, in negX, bnegative);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CMovAffine(ref PointAffine t, in PointAffine u, int move)
+    {
+        FeCMov(ref t.X, in u.X, move);
+        FeCMov(ref t.Y, in u.Y, move);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1099,7 +1157,6 @@ internal sealed class Ed448Impl
     // Untwisted Edwards Point Arithmetic (a = 1, d = -39081)
     // ─────────────────────────────────────────────────────────────────────────
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void PointAdd(ref Point3 p, in Point3 q)
     {
         FeMul(out var a, in p.Z, in q.Z);
@@ -1109,15 +1166,15 @@ internal sealed class Ed448Impl
         FeMul(out var cd, in c, in d);
         FeMul39081(out var negE, in cd);
         FeAdd(out var f, in b, in negE);
-        FeSub(out var g, in b, in negE);
+        FeSubRaw2P(out var g, in b, in negE);
 
         FeAdd(out var pxpy, in p.X, in p.Y);
         FeAdd(out var qxqy, in q.X, in q.Y);
         FeMul(out var h, in pxpy, in qxqy);
 
-        FeSub(out var t0, in h, in c);
-        FeSub(out var t1, in t0, in d);
-        FeSub(out var t2, in d, in c);
+        FeSubRaw2P(out var t0, in h, in c);
+        FeSubRaw2P(out var t1, in t0, in d);
+        FeSubRaw2P(out var t2, in d, in c);
 
         FeMul(out var af, in a, in f);
         FeMul(out var ag, in a, in g);
@@ -1127,13 +1184,12 @@ internal sealed class Ed448Impl
         FeMul(out p.Z, in f, in g);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void PointAddAffine(ref Point3 p, in PointAffine q, bool negate)
     {
         Fe56 qx = q.X;
         if (negate)
         {
-            FeSub(out qx, in FeZero, in qx);
+            FeSubRaw2P(out qx, in FeZero, in qx);
         }
 
         FeSqr(out var b, in p.Z);
@@ -1142,15 +1198,15 @@ internal sealed class Ed448Impl
         FeMul(out var cd, in c, in d);
         FeMul39081(out var negE, in cd);
         FeAdd(out var f, in b, in negE);
-        FeSub(out var g, in b, in negE);
+        FeSubRaw2P(out var g, in b, in negE);
 
         FeAdd(out var pxpy, in p.X, in p.Y);
         FeAdd(out var qxqy, in qx, in q.Y);
         FeMul(out var h, in pxpy, in qxqy);
 
-        FeSub(out var t0, in h, in c);
-        FeSub(out var t1, in t0, in d);
-        FeSub(out var t2, in d, in c);
+        FeSubRaw2P(out var t0, in h, in c);
+        FeSubRaw2P(out var t1, in t0, in d);
+        FeSubRaw2P(out var t2, in d, in c);
 
         FeMul(out var af, in p.Z, in f);
         FeMul(out var ag, in p.Z, in g);
@@ -1160,7 +1216,6 @@ internal sealed class Ed448Impl
         FeMul(out p.Z, in f, in g);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void PointDouble(ref Point3 p)
     {
         FeAdd(out var xpy, in p.X, in p.Y);
@@ -1173,7 +1228,7 @@ internal sealed class Ed448Impl
         FeSub(out var j, in e, in h2);
 
         FeSub(out var bMinusE, in b, in e);
-        FeSub(out var cMinusD, in c, in d);
+        FeSubRaw2P(out var cMinusD, in c, in d);
 
         FeMul(out p.X, in bMinusE, in j);
         FeMul(out p.Y, in e, in cMinusD);
@@ -1195,7 +1250,22 @@ internal sealed class Ed448Impl
         r.L5 = a.L5 + b.L5;
         r.L6 = a.L6 + b.L6;
         r.L7 = a.L7 + b.L7;
-        FeCarry(ref r);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeSubRaw2P(out Fe56 r, in Fe56 a, in Fe56 b)
+    {
+        // Add 2*p without carrying; safe when b < 2*p
+        const ulong twoP = 0x01FF_FFFF_FFFF_FFFEUL;
+        const ulong twoP4 = 0x01FF_FFFF_FFFF_FFFCUL;
+        r.L0 = a.L0 + twoP - b.L0;
+        r.L1 = a.L1 + twoP - b.L1;
+        r.L2 = a.L2 + twoP - b.L2;
+        r.L3 = a.L3 + twoP - b.L3;
+        r.L4 = a.L4 + twoP4 - b.L4;
+        r.L5 = a.L5 + twoP - b.L5;
+        r.L6 = a.L6 + twoP - b.L6;
+        r.L7 = a.L7 + twoP - b.L7;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1215,19 +1285,48 @@ internal sealed class Ed448Impl
         FeCarry(ref r);
     }
 
+#if NET8_0_OR_GREATER
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static UInt128 Mul64(ulong a, ulong b)
+    {
+        ulong hi = Math.BigMul(a, b, out ulong lo);
+        return new UInt128(hi, lo);
+    }
+#endif
+
     private static void FeMul39081(out Fe56 r, in Fe56 a)
     {
 #if NET8_0_OR_GREATER
-        UInt128 h0 = (UInt128)a.L0 * AbsD;
-        UInt128 h1 = (UInt128)a.L1 * AbsD;
-        UInt128 h2 = (UInt128)a.L2 * AbsD;
-        UInt128 h3 = (UInt128)a.L3 * AbsD;
-        UInt128 h4 = (UInt128)a.L4 * AbsD;
-        UInt128 h5 = (UInt128)a.L5 * AbsD;
-        UInt128 h6 = (UInt128)a.L6 * AbsD;
-        UInt128 h7 = (UInt128)a.L7 * AbsD;
-        ReduceU128(out r, h0, h1, h2, h3, h4, h5, h6, h7);
+        ulong hi = Math.BigMul(a.L0, AbsD, out ulong lo);
+        ulong c = (lo >> 56) | (hi << 8); ulong r0 = lo & Mask56;
+
+        hi = Math.BigMul(a.L1, AbsD, out lo); lo += c; hi += lo < c ? 1UL : 0UL;
+        c = (lo >> 56) | (hi << 8); ulong r1 = lo & Mask56;
+
+        hi = Math.BigMul(a.L2, AbsD, out lo); lo += c; hi += lo < c ? 1UL : 0UL;
+        c = (lo >> 56) | (hi << 8); ulong r2 = lo & Mask56;
+
+        hi = Math.BigMul(a.L3, AbsD, out lo); lo += c; hi += lo < c ? 1UL : 0UL;
+        c = (lo >> 56) | (hi << 8); ulong r3 = lo & Mask56;
+
+        hi = Math.BigMul(a.L4, AbsD, out lo); lo += c; hi += lo < c ? 1UL : 0UL;
+        c = (lo >> 56) | (hi << 8); ulong r4 = lo & Mask56;
+
+        hi = Math.BigMul(a.L5, AbsD, out lo); lo += c; hi += lo < c ? 1UL : 0UL;
+        c = (lo >> 56) | (hi << 8); ulong r5 = lo & Mask56;
+
+        hi = Math.BigMul(a.L6, AbsD, out lo); lo += c; hi += lo < c ? 1UL : 0UL;
+        c = (lo >> 56) | (hi << 8); ulong r6 = lo & Mask56;
+
+        hi = Math.BigMul(a.L7, AbsD, out lo); lo += c; hi += lo < c ? 1UL : 0UL;
+        c = (lo >> 56) | (hi << 8); ulong r7 = lo & Mask56;
+
+        r0 += c; r4 += c;
+        c = r0 >> 56; r0 &= Mask56; r1 += c;
+        c = r4 >> 56; r4 &= Mask56; r5 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3;
+        r.L4 = r4; r.L5 = r5; r.L6 = r6; r.L7 = r7;
 #else
         U128 h0 = U128.Mul(a.L0, AbsD);
         U128 h1 = U128.Mul(a.L1, AbsD);
@@ -1241,7 +1340,6 @@ internal sealed class Ed448Impl
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void FeMul(out Fe56 r, in Fe56 a, in Fe56 b)
     {
 #if NET8_0_OR_GREATER
@@ -1253,48 +1351,41 @@ internal sealed class Ed448Impl
         ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
         ulong bs0 = b0 + b4, bs1 = b1 + b5, bs2 = b2 + b6, bs3 = b3 + b7;
 
-        UInt128 c00 = (UInt128)a0 * b0;
-        UInt128 c01 = ((UInt128)a0 * b1) + ((UInt128)a1 * b0);
-        UInt128 c02 = ((UInt128)a0 * b2) + ((UInt128)a1 * b1) + ((UInt128)a2 * b0);
-        UInt128 c03 = ((UInt128)a0 * b3) + ((UInt128)a1 * b2) + ((UInt128)a2 * b1) + ((UInt128)a3 * b0);
-        UInt128 c04 = ((UInt128)a1 * b3) + ((UInt128)a2 * b2) + ((UInt128)a3 * b1);
-        UInt128 c05 = ((UInt128)a2 * b3) + ((UInt128)a3 * b2);
-        UInt128 c06 = (UInt128)a3 * b3;
+        // Compute Karatsuba pairs sequentially to minimize live 128-bit registers
+        UInt128 c03 = Mul64(a0, b3) + Mul64(a1, b2) + Mul64(a2, b1) + Mul64(a3, b0);
+        UInt128 c13 = Mul64(a4, b7) + Mul64(a5, b6) + Mul64(a6, b5) + Mul64(a7, b4);
+        UInt128 c23 = Mul64(as0, bs3) + Mul64(as1, bs2) + Mul64(as2, bs1) + Mul64(as3, bs0);
+        UInt128 r3 = c03 + c13;
+        UInt128 r7 = c23 - c03;
 
-        UInt128 c10 = (UInt128)a4 * b4;
-        UInt128 c11 = ((UInt128)a4 * b5) + ((UInt128)a5 * b4);
-        UInt128 c12 = ((UInt128)a4 * b6) + ((UInt128)a5 * b5) + ((UInt128)a6 * b4);
-        UInt128 c13 = ((UInt128)a4 * b7) + ((UInt128)a5 * b6) + ((UInt128)a6 * b5) + ((UInt128)a7 * b4);
-        UInt128 c14 = ((UInt128)a5 * b7) + ((UInt128)a6 * b6) + ((UInt128)a7 * b5);
-        UInt128 c15 = ((UInt128)a6 * b7) + ((UInt128)a7 * b6);
-        UInt128 c16 = (UInt128)a7 * b7;
+        UInt128 c00 = Mul64(a0, b0);
+        UInt128 c10 = Mul64(a4, b4);
+        UInt128 c20 = Mul64(as0, bs0);
+        UInt128 c04 = Mul64(a1, b3) + Mul64(a2, b2) + Mul64(a3, b1);
+        UInt128 c14 = Mul64(a5, b7) + Mul64(a6, b6) + Mul64(a7, b5);
+        UInt128 c24 = Mul64(as1, bs3) + Mul64(as2, bs2) + Mul64(as3, bs1);
+        UInt128 r0 = c00 + c10 + (c24 - c04);
+        UInt128 r4 = c14 + c24 + (c20 - c00);
 
-        UInt128 c20 = (UInt128)as0 * bs0;
-        UInt128 c21 = ((UInt128)as0 * bs1) + ((UInt128)as1 * bs0);
-        UInt128 c22 = ((UInt128)as0 * bs2) + ((UInt128)as1 * bs1) + ((UInt128)as2 * bs0);
-        UInt128 c23 = ((UInt128)as0 * bs3) + ((UInt128)as1 * bs2) + ((UInt128)as2 * bs1) + ((UInt128)as3 * bs0);
-        UInt128 c24 = ((UInt128)as1 * bs3) + ((UInt128)as2 * bs2) + ((UInt128)as3 * bs1);
-        UInt128 c25 = ((UInt128)as2 * bs3) + ((UInt128)as3 * bs2);
-        UInt128 c26 = (UInt128)as3 * bs3;
+        UInt128 c01 = Mul64(a0, b1) + Mul64(a1, b0);
+        UInt128 c11 = Mul64(a4, b5) + Mul64(a5, b4);
+        UInt128 c21 = Mul64(as0, bs1) + Mul64(as1, bs0);
+        UInt128 c05 = Mul64(a2, b3) + Mul64(a3, b2);
+        UInt128 c15 = Mul64(a6, b7) + Mul64(a7, b6);
+        UInt128 c25 = Mul64(as2, bs3) + Mul64(as3, bs2);
+        UInt128 r1 = c01 + c11 + (c25 - c05);
+        UInt128 r5 = c15 + c25 + (c21 - c01);
 
-        UInt128 h0 = c20 - c00;
-        UInt128 h1 = c21 - c01;
-        UInt128 h2 = c22 - c02;
-        UInt128 h3 = c23 - c03;
-        UInt128 h4 = c24 - c04;
-        UInt128 h5 = c25 - c05;
-        UInt128 h6 = c26 - c06;
+        UInt128 c02 = Mul64(a0, b2) + Mul64(a1, b1) + Mul64(a2, b0);
+        UInt128 c12 = Mul64(a4, b6) + Mul64(a5, b5) + Mul64(a6, b4);
+        UInt128 c22 = Mul64(as0, bs2) + Mul64(as1, bs1) + Mul64(as2, bs0);
+        UInt128 c06 = Mul64(a3, b3);
+        UInt128 c16 = Mul64(a7, b7);
+        UInt128 c26 = Mul64(as3, bs3);
+        UInt128 r2 = c02 + c12 + (c26 - c06);
+        UInt128 r6 = c16 + c26 + (c22 - c02);
 
-        ReduceU128(
-            out r,
-            c00 + c10 + h4,
-            c01 + c11 + h5,
-            c02 + c12 + h6,
-            c03 + c13,
-            c04 + c14 + h0 + h4,
-            c05 + c15 + h1 + h5,
-            c06 + c16 + h2 + h6,
-            h3);
+        ReduceU128(out r, r0, r1, r2, r3, r4, r5, r6, r7);
 #else
         ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3;
         ulong a4 = a.L4, a5 = a.L5, a6 = a.L6, a7 = a.L7;
@@ -1304,52 +1395,43 @@ internal sealed class Ed448Impl
         ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
         ulong bs0 = b0 + b4, bs1 = b1 + b5, bs2 = b2 + b6, bs3 = b3 + b7;
 
-        U128 c00 = U128.Mul(a0, b0);
-        U128 c01 = U128.Mul(a0, b1) + U128.Mul(a1, b0);
-        U128 c02 = U128.Mul(a0, b2) + U128.Mul(a1, b1) + U128.Mul(a2, b0);
         U128 c03 = U128.Mul(a0, b3) + U128.Mul(a1, b2) + U128.Mul(a2, b1) + U128.Mul(a3, b0);
-        U128 c04 = U128.Mul(a1, b3) + U128.Mul(a2, b2) + U128.Mul(a3, b1);
-        U128 c05 = U128.Mul(a2, b3) + U128.Mul(a3, b2);
-        U128 c06 = U128.Mul(a3, b3);
-
-        U128 c10 = U128.Mul(a4, b4);
-        U128 c11 = U128.Mul(a4, b5) + U128.Mul(a5, b4);
-        U128 c12 = U128.Mul(a4, b6) + U128.Mul(a5, b5) + U128.Mul(a6, b4);
         U128 c13 = U128.Mul(a4, b7) + U128.Mul(a5, b6) + U128.Mul(a6, b5) + U128.Mul(a7, b4);
-        U128 c14 = U128.Mul(a5, b7) + U128.Mul(a6, b6) + U128.Mul(a7, b5);
-        U128 c15 = U128.Mul(a6, b7) + U128.Mul(a7, b6);
-        U128 c16 = U128.Mul(a7, b7);
-
-        U128 c20 = U128.Mul(as0, bs0);
-        U128 c21 = U128.Mul(as0, bs1) + U128.Mul(as1, bs0);
-        U128 c22 = U128.Mul(as0, bs2) + U128.Mul(as1, bs1) + U128.Mul(as2, bs0);
         U128 c23 = U128.Mul(as0, bs3) + U128.Mul(as1, bs2) + U128.Mul(as2, bs1) + U128.Mul(as3, bs0);
+        U128 r3 = c03 + c13;
+        U128 r7 = c23 - c03;
+
+        U128 c00 = U128.Mul(a0, b0);
+        U128 c10 = U128.Mul(a4, b4);
+        U128 c20 = U128.Mul(as0, bs0);
+        U128 c04 = U128.Mul(a1, b3) + U128.Mul(a2, b2) + U128.Mul(a3, b1);
+        U128 c14 = U128.Mul(a5, b7) + U128.Mul(a6, b6) + U128.Mul(a7, b5);
         U128 c24 = U128.Mul(as1, bs3) + U128.Mul(as2, bs2) + U128.Mul(as3, bs1);
+        U128 r0 = c00 + c10 + (c24 - c04);
+        U128 r4 = c14 + c24 + (c20 - c00);
+
+        U128 c01 = U128.Mul(a0, b1) + U128.Mul(a1, b0);
+        U128 c11 = U128.Mul(a4, b5) + U128.Mul(a5, b4);
+        U128 c21 = U128.Mul(as0, bs1) + U128.Mul(as1, bs0);
+        U128 c05 = U128.Mul(a2, b3) + U128.Mul(a3, b2);
+        U128 c15 = U128.Mul(a6, b7) + U128.Mul(a7, b6);
         U128 c25 = U128.Mul(as2, bs3) + U128.Mul(as3, bs2);
+        U128 r1 = c01 + c11 + (c25 - c05);
+        U128 r5 = c15 + c25 + (c21 - c01);
+
+        U128 c02 = U128.Mul(a0, b2) + U128.Mul(a1, b1) + U128.Mul(a2, b0);
+        U128 c12 = U128.Mul(a4, b6) + U128.Mul(a5, b5) + U128.Mul(a6, b4);
+        U128 c22 = U128.Mul(as0, bs2) + U128.Mul(as1, bs1) + U128.Mul(as2, bs0);
+        U128 c06 = U128.Mul(a3, b3);
+        U128 c16 = U128.Mul(a7, b7);
         U128 c26 = U128.Mul(as3, bs3);
+        U128 r2 = c02 + c12 + (c26 - c06);
+        U128 r6 = c16 + c26 + (c22 - c02);
 
-        U128 h0 = c20 - c00;
-        U128 h1 = c21 - c01;
-        U128 h2 = c22 - c02;
-        U128 h3 = c23 - c03;
-        U128 h4 = c24 - c04;
-        U128 h5 = c25 - c05;
-        U128 h6 = c26 - c06;
-
-        ReduceU128(
-            out r,
-            c00 + c10 + h4,
-            c01 + c11 + h5,
-            c02 + c12 + h6,
-            c03 + c13,
-            c04 + c14 + h0 + h4,
-            c05 + c15 + h1 + h5,
-            c06 + c16 + h2 + h6,
-            h3);
+        ReduceU128(out r, r0, r1, r2, r3, r4, r5, r6, r7);
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void FeSqr(out Fe56 r, in Fe56 a)
     {
 #if NET8_0_OR_GREATER
@@ -1358,48 +1440,40 @@ internal sealed class Ed448Impl
 
         ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
 
-        UInt128 c00 = (UInt128)a0 * a0;
-        UInt128 c01 = (UInt128)(a0 << 1) * a1;
-        UInt128 c02 = ((UInt128)(a0 << 1) * a2) + ((UInt128)a1 * a1);
-        UInt128 c03 = ((UInt128)(a0 << 1) * a3) + ((UInt128)(a1 << 1) * a2);
-        UInt128 c04 = ((UInt128)(a1 << 1) * a3) + ((UInt128)a2 * a2);
-        UInt128 c05 = (UInt128)(a2 << 1) * a3;
-        UInt128 c06 = (UInt128)a3 * a3;
+        UInt128 c03 = Mul64(a0 << 1, a3) + Mul64(a1 << 1, a2);
+        UInt128 c13 = Mul64(a4 << 1, a7) + Mul64(a5 << 1, a6);
+        UInt128 c23 = Mul64(as0 << 1, as3) + Mul64(as1 << 1, as2);
+        UInt128 r3 = c03 + c13;
+        UInt128 r7 = c23 - c03;
 
-        UInt128 c10 = (UInt128)a4 * a4;
-        UInt128 c11 = (UInt128)(a4 << 1) * a5;
-        UInt128 c12 = ((UInt128)(a4 << 1) * a6) + ((UInt128)a5 * a5);
-        UInt128 c13 = ((UInt128)(a4 << 1) * a7) + ((UInt128)(a5 << 1) * a6);
-        UInt128 c14 = ((UInt128)(a5 << 1) * a7) + ((UInt128)a6 * a6);
-        UInt128 c15 = (UInt128)(a6 << 1) * a7;
-        UInt128 c16 = (UInt128)a7 * a7;
+        UInt128 c00 = Mul64(a0, a0);
+        UInt128 c10 = Mul64(a4, a4);
+        UInt128 c20 = Mul64(as0, as0);
+        UInt128 c04 = Mul64(a1 << 1, a3) + Mul64(a2, a2);
+        UInt128 c14 = Mul64(a5 << 1, a7) + Mul64(a6, a6);
+        UInt128 c24 = Mul64(as1 << 1, as3) + Mul64(as2, as2);
+        UInt128 r0 = c00 + c10 + (c24 - c04);
+        UInt128 r4 = c14 + c24 + (c20 - c00);
 
-        UInt128 c20 = (UInt128)as0 * as0;
-        UInt128 c21 = (UInt128)(as0 << 1) * as1;
-        UInt128 c22 = ((UInt128)(as0 << 1) * as2) + ((UInt128)as1 * as1);
-        UInt128 c23 = ((UInt128)(as0 << 1) * as3) + ((UInt128)(as1 << 1) * as2);
-        UInt128 c24 = ((UInt128)(as1 << 1) * as3) + ((UInt128)as2 * as2);
-        UInt128 c25 = (UInt128)(as2 << 1) * as3;
-        UInt128 c26 = (UInt128)as3 * as3;
+        UInt128 c01 = Mul64(a0 << 1, a1);
+        UInt128 c11 = Mul64(a4 << 1, a5);
+        UInt128 c21 = Mul64(as0 << 1, as1);
+        UInt128 c05 = Mul64(a2 << 1, a3);
+        UInt128 c15 = Mul64(a6 << 1, a7);
+        UInt128 c25 = Mul64(as2 << 1, as3);
+        UInt128 r1 = c01 + c11 + (c25 - c05);
+        UInt128 r5 = c15 + c25 + (c21 - c01);
 
-        UInt128 h0 = c20 - c00;
-        UInt128 h1 = c21 - c01;
-        UInt128 h2 = c22 - c02;
-        UInt128 h3 = c23 - c03;
-        UInt128 h4 = c24 - c04;
-        UInt128 h5 = c25 - c05;
-        UInt128 h6 = c26 - c06;
+        UInt128 c02 = Mul64(a0 << 1, a2) + Mul64(a1, a1);
+        UInt128 c12 = Mul64(a4 << 1, a6) + Mul64(a5, a5);
+        UInt128 c22 = Mul64(as0 << 1, as2) + Mul64(as1, as1);
+        UInt128 c06 = Mul64(a3, a3);
+        UInt128 c16 = Mul64(a7, a7);
+        UInt128 c26 = Mul64(as3, as3);
+        UInt128 r2 = c02 + c12 + (c26 - c06);
+        UInt128 r6 = c16 + c26 + (c22 - c02);
 
-        ReduceU128(
-            out r,
-            c00 + c10 + h4,
-            c01 + c11 + h5,
-            c02 + c12 + h6,
-            c03 + c13,
-            c04 + c14 + h0 + h4,
-            c05 + c15 + h1 + h5,
-            c06 + c16 + h2 + h6,
-            h3);
+        ReduceU128(out r, r0, r1, r2, r3, r4, r5, r6, r7);
 #else
         FeMul(out r, in a, in a);
 #endif

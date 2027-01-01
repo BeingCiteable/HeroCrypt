@@ -268,7 +268,7 @@ See [Performance Guide](docs/performance-guide.md) and [netstandard2.0 SecureCle
 
 ### Steady-State Performance Highlights (`v1.6.0`)
 
-Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJIT `x86-64-v4`, AMD Ryzen AI 9 HX PRO 370, Windows 11). See [docs/benchmarks.md](docs/benchmarks.md) for the full 111-benchmark report, methodology, and known optimization targets.
+Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJIT `x86-64-v4`, AMD Ryzen AI 9 HX PRO 370, Windows 11). See [docs/benchmarks.md](docs/benchmarks.md) for the full 113-benchmark report, methodology, and known optimization targets.
 
 | Operation | HeroCrypt | Comparison | Delta |
 | --- | ---: | ---: | --- |
@@ -278,16 +278,17 @@ Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJI
 | `ChaCha20-Poly1305` Encrypt (`1024 B`) | **2.10 μs** (`0 B`) | BCL `3.34 μs` (`0 B`) · BouncyCastle `4.13 μs` (`288 B`) | **1.6× faster than BCL (14.9× vs v1.6.0)** |
 | `ChaCha20-Poly1305` Decrypt (`1024 B`) | **2.35 μs** (`0 B`) | BCL `3.47 μs` (`0 B`) · BouncyCastle `5.72 μs` (`368 B`) | **1.5× faster than BCL (13.9× vs v1.6.0)** |
 | `BLAKE2b` (`1024 B`) | **1.97 μs** (`0 B`) | BouncyCastle `2.05 μs` (`0 B`) | **Faster than BC (12.3× vs v1.6.0)** |
+| `BLAKE3` (`1024 B`) | **2.46 μs** (`0 B`) | BouncyCastle `16.42 μs` (`0 B`) | **6.7× faster than BC (17.5× vs v1.6.0)** |
 | `AES-256-GCM` Encrypt (`1024 B`) | **2.40 μs** (`80 B`) | BouncyCastle `12.99 μs` (`1,768 B`) · BCL `0.64 μs` (`0 B`) | **5.4× faster than BC** |
 | `AES-256-GCM` Decrypt (`1024 B`) | **2.21 μs** (`40 B`) | BouncyCastle `14.46 μs` (`1,784 B`) · BCL `0.70 μs` (`0 B`) | **6.5× faster than BC** |
 | `SHA-256` (`1024 B`) | **1.69 μs** (`0 B`) | BouncyCastle `9.94 μs` (`0 B`) · BCL `1.56 μs` (`0 B`) | **5.9× faster than BC** |
-| `Ed25519` Sign / Verify (`256 B`) | **248.9 / 597.1 μs** (`0 B`) | BouncyCastle `62.5 / 113.9 μs` (`1,977 / 5,537 B`) | **22.6× / 9.4× faster vs v1.6.0** |
-| `Ed448` Sign / Verify (`256 B`) | **2.33 / 3.94 ms** (`0 B`) | BouncyCastle `0.36 / 0.82 ms` (`10,371 / 8,845 B`) | **5.4× / 3.4× faster vs v1.6.0** |
+| `Ed25519` Sign / Verify (`256 B`) | **78.7 / 129.4 μs** (`0 B`) | BouncyCastle `58.5 / 123.5 μs` (`1,976 / 5,537 B`) | **71.6× / 43.2× faster vs v1.6.0** |
+| `Ed448` Sign / Verify (`256 B`) | **0.84 / 1.56 ms** (`0 B`) | BouncyCastle `0.27 / 0.60 ms` (`10,370 / 8,845 B`) | **14.9× / 8.6× faster vs v1.6.0** |
 | `RSA-2048` Verify (`256 B`) | **33.0 μs** (`0 B`) | BCL `33.5 μs` (`56 B`) | **Parity, 0 B** |
 | `ECDSA P-256` Verify (`256 B`) | **328.0 μs** (`209 B`) | BCL `361.3 μs` (`266 B`) | **Parity, 21% less alloc** |
 | `Ascon-128a` Encrypt (`1024 B`) | **5.40 μs** (`0 B`) | — | **`64 B` in `0.86 μs` (`0 B`)** |
 
-> **Transparency:** Recent optimizations delivered **3.4×–22.6×** speedups across `ChaCha20-Poly1305`, `BLAKE2b`, `Ed25519`, and `Ed448` while keeping `0 B/op`. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
+> **Transparency:** Recent optimizations delivered **8.6×–71.6×** speedups across `ChaCha20-Poly1305`, `BLAKE2b`, `BLAKE3`, `Ed25519`, and `Ed448` while keeping `0 B/op`. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
 
 ## Security Policy Levels
 

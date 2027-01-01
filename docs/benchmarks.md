@@ -6,7 +6,7 @@
 
 | Class | Benchmarks | Scope | Parameters |
 | --- | ---: | --- | --- |
-| `ComparisonBenchmarks` | 43 | Head-to-head HeroCrypt vs `.NET BCL` vs `BouncyCastle.Cryptography 2.7.0` (AEAD, hashes, signatures, `ML-KEM-768`) | `1024 B` AEAD/hash, `256 B` signatures |
+| `ComparisonBenchmarks` | 45 | Head-to-head HeroCrypt vs `.NET BCL` vs `BouncyCastle.Cryptography 2.7.0` (AEAD, hashes, signatures, `ML-KEM-768`) | `1024 B` AEAD/hash, `256 B` signatures |
 | `AeadBenchmarks` | 36 | `Crypto.TryEncrypt*` / `TryDecrypt*` for AES-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM-SIV, AES-EAX, AES-OCB, AES-CCM, AES-SIV, and Ascon-128a | `PayloadSize` ∈ `{64, 1024}` |
 | `HashAndKdfBenchmarks` | 12 | `Crypto.TryHashSha256`, `TryHashBlake2b`, `TryHashBlake3`, `TryHashSha3_256`, `TryComputeHmacSha256`, and `HkdfBuilder.TryDeriveKey` (SHA-256) | `PayloadSize` ∈ `{64, 1024}` |
 | `SignatureBenchmarks` | 10 | Ed25519, Ed448, ECDSA P-256 (`EcdsaKeyHandle`), RSA-2048 PKCS#1 v1.5 (`RsaKeyHandle`), and ML-DSA-65 (`MLDsaKeyHandle`) sign and verify | Fixed `256 B` message |
@@ -105,6 +105,8 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `Sha256_BouncyCastle` | 9,940.3 ns | 13,243.4 ns | 725.91 ns | - | - | Pure-managed `Sha256Digest` |
 | `Blake2b_HeroCrypt` | 1,971.0 ns | 1,198.4 ns | 65.70 ns | - | - | 0 B; **faster than BC** (was 24.3 μs, **12.3× speedup**) |
 | `Blake2b_BouncyCastle` | 2,049.0 ns | 1,025.3 ns | 56.20 ns | - | - | `Blake2bDigest(512)` |
+| `Blake3_HeroCrypt` | 2,464.0 ns | 1,478.0 ns | 81.00 ns | - | - | 0 B; **6.7× faster than BC** (**17.5×** vs v1.6.0) |
+| `Blake3_BouncyCastle` | 16,421.0 ns | 16,536.0 ns | 906.40 ns | - | - | `Blake3Digest(256)` |
 | `Sha3_256_HeroCrypt` | 6,994.5 ns | 5,580.9 ns | 305.91 ns | - | - | 0 B; parity with BC |
 | `Sha3_256_BouncyCastle` | 6,840.1 ns | 3,020.8 ns | 165.58 ns | - | - | `Sha3Digest(256)` |
 
@@ -112,14 +114,14 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Gen0 | Gen1 | Allocated | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `Ed25519Sign_HeroCrypt` | 248,885.0 ns | 276,681.2 ns | 15,165.80 ns | - | - | - | 0 B; **22.6× faster** than v1.6.0 (4.0× vs BC) |
-| `Ed25519Sign_BouncyCastle` | 62,464.0 ns | 37,213.0 ns | 2,039.80 ns | 0.1221 | - | 1,977 B | `Ed25519Signer` |
-| `Ed25519Verify_HeroCrypt` | 597,111.0 ns | 170,928.2 ns | 9,369.20 ns | - | - | - | 0 B; **9.4× faster** than v1.6.0 (5.2× vs BC) |
-| `Ed25519Verify_BouncyCastle` | 113,922.0 ns | 129,429.1 ns | 7,094.40 ns | 0.6104 | - | 5,537 B | `Ed25519Signer` |
-| `Ed448Sign_HeroCrypt` | 2,330,183.0 ns | 1,898,710.6 ns | 104,074.70 ns | - | - | - | 0 B; **5.4× faster** than v1.6.0 (6.5× vs BC) |
-| `Ed448Sign_BouncyCastle` | 360,697.0 ns | 374,913.8 ns | 20,550.30 ns | 0.9766 | - | 10,371 B | `Ed448Signer` |
-| `Ed448Verify_HeroCrypt` | 3,940,380.0 ns | 349,909.5 ns | 19,179.70 ns | - | - | - | 0 B; **3.4× faster** than v1.6.0 (4.8× vs BC) |
-| `Ed448Verify_BouncyCastle` | 821,163.0 ns | 668,408.9 ns | 36,637.70 ns | 0.9766 | - | 8,845 B | `Ed448Signer` |
+| `Ed25519Sign_HeroCrypt` | 78,726.0 ns | 53,235.0 ns | 2,918.00 ns | - | - | - | 0 B; **71.6× faster** than v1.6.0 (**1.35×** vs BC) |
+| `Ed25519Sign_BouncyCastle` | 58,505.0 ns | 44,983.0 ns | 2,465.70 ns | 0.1831 | - | 1,976 B | `Ed25519Signer` |
+| `Ed25519Verify_HeroCrypt` | 129,406.0 ns | 191,833.0 ns | 10,515.00 ns | - | - | - | 0 B; **43.2× faster** than v1.6.0 (**parity: 1.05×** vs BC) |
+| `Ed25519Verify_BouncyCastle` | 123,453.0 ns | 112,197.0 ns | 6,149.90 ns | 0.4883 | - | 5,537 B | `Ed25519Signer` |
+| `Ed448Sign_HeroCrypt` | 840,837.0 ns | 748,179.0 ns | 41,010.00 ns | - | - | - | 0 B; **14.9× faster** than v1.6.0 (**3.2×** vs BC) |
+| `Ed448Sign_BouncyCastle` | 265,996.0 ns | 254,871.0 ns | 13,970.00 ns | 0.9766 | - | 10,370 B | `Ed448Signer` |
+| `Ed448Verify_HeroCrypt` | 1,558,705.0 ns | 885,966.0 ns | 48,562.80 ns | - | - | - | 0 B; **8.6× faster** than v1.6.0 (**2.6×** vs BC) |
+| `Ed448Verify_BouncyCastle` | 596,142.0 ns | 347,184.0 ns | 19,030.30 ns | 0.9766 | - | 8,845 B | `Ed448Signer` |
 | `EcdsaP256Sign_HeroCrypt` | 418,817.7 ns | 438,490.8 ns | 24,035.16 ns | - | - | 210 B | Parity, 21% less alloc than BCL |
 | `EcdsaP256Sign_Bcl` | 410,105.7 ns | 290,207.1 ns | 15,907.23 ns | - | - | 266 B | Pre-imported `ECDsa` |
 | `EcdsaP256Verify_HeroCrypt` | 327,995.8 ns | 288,872.7 ns | 15,834.09 ns | - | - | 209 B | Parity, 21% less alloc than BCL |
@@ -191,13 +193,13 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `Sha256` | 64 | 669.5 ns | 1,643.4 ns | 90.08 ns | - | - |
 | `Blake2b` | 64 | 381.9 ns | 240.77 ns | 13.20 ns | - | - |
-| `Blake3` | 64 | 2,601.1 ns | 8,314.0 ns | 455.72 ns | - | - |
+| `Blake3` | 64 | 295.0 ns | 122.8 ns | 6.73 ns | - | - |
 | `Sha3_256` | 64 | 1,266.9 ns | 2,765.6 ns | 151.59 ns | - | - |
 | `HmacSha256` | 64 | 760.4 ns | 783.9 ns | 42.97 ns | - | - |
 | `HkdfSha256` | 64 | 2,433.2 ns | 3,619.5 ns | 198.40 ns | 0.0038 | 32 B |
 | `Sha256` | 1024 | 1,908.6 ns | 757.0 ns | 41.49 ns | - | - |
 | `Blake2b` | 1024 | 2,096.3 ns | 40.12 ns | 2.20 ns | - | - |
-| `Blake3` | 1024 | 40,670.8 ns | 3,792.5 ns | 207.88 ns | - | - |
+| `Blake3` | 1024 | 2,321.3 ns | 1,482.2 ns | 81.24 ns | - | - |
 | `Sha3_256` | 1024 | 8,161.1 ns | 2,574.7 ns | 141.13 ns | - | - |
 | `HmacSha256` | 1024 | 1,973.0 ns | 2,431.9 ns | 133.30 ns | - | - |
 | `HkdfSha256` | 1024 | 3,300.1 ns | 3,789.6 ns | 207.72 ns | 0.0038 | 32 B |
@@ -206,10 +208,10 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Allocated |
 | --- | ---: | ---: | ---: | ---: |
-| `Ed25519Sign` | 305.3 μs | 141.0 μs | 7.73 μs | - |
-| `Ed25519Verify` | 704.1 μs | 125.2 μs | 6.86 μs | - |
-| `Ed448Sign` | 1,820.1 μs | 1,521.2 μs | 83.38 μs | - |
-| `Ed448Verify` | 2,998.4 μs | 662.8 μs | 36.33 μs | - |
+| `Ed25519Sign` | 80.15 μs | 122.09 μs | 6.692 μs | - |
+| `Ed25519Verify` | 139.14 μs | 125.88 μs | 6.900 μs | - |
+| `Ed448Sign` | 815.24 μs | 743.23 μs | 40.739 μs | - |
+| `Ed448Verify` | 1,485.75 μs | 1,204.60 μs | 66.028 μs | - |
 | `EcdsaP256Sign` | 390.76 μs | 138.45 μs | 7.589 μs | 210 B |
 | `EcdsaP256Verify` | 334.19 μs | 437.86 μs | 24.001 μs | 210 B |
 | `Rsa2048Sign` | 1,010.99 μs | 1,619.84 μs | 88.789 μs | - |
@@ -252,21 +254,22 @@ Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.1
 | `XChaCha20Poly1305Decrypt` (`1024 B`) | 37.21 μs | **2.47 μs** | **15.1×** | `64 B`: 7.41 μs → **1.30 μs** (5.7×) | **- (`0 B`)** |
 | `Blake2b` (`1024 B`) | 24.25 μs | **1.97 μs** | **12.3×** | **Faster than BC** (`2.05 μs`) | **- (`0 B`)** |
 | `Blake2b` (`64 B`) | 3.86 μs | **0.38 μs** | **10.1×** | — | **- (`0 B`)** |
-| `Ed25519Sign` (`256 B`) | 5,633.5 μs | **248.9 μs** | **22.6×** | BC `62.5 μs` (`1,977 B`) — gap cut 75× → **4.0×** | **- (`0 B`)** |
-| `Ed25519Verify` (`256 B`) | 5,586.5 μs | **597.1 μs** | **9.4×** | BC `113.9 μs` (`5,537 B`) — gap cut 41× → **5.2×** | **- (`0 B`)** |
-| `Ed448Sign` (`256 B`) | 12,494.3 μs | **2,330.2 μs** | **5.4×** | BC `360.7 μs` (`10,371 B`) — gap cut 35× → **6.5×** | **- (`0 B`)** |
-| `Ed448Verify` (`256 B`) | 13,343.7 μs | **3,940.4 μs** | **3.4×** | BC `821.2 μs` (`8,845 B`) — gap cut 18× → **4.8×** | **- (`0 B`)** |
+| `Blake3` (`1024 B`) | 40.67 μs | **2.32 μs** | **17.5×** | **6.7× faster than BC** (`16.42 μs` vs `2.46 μs`) | **- (`0 B`)** |
+| `Blake3` (`64 B`) | 2.60 μs | **0.30 μs** | **8.8×** | — | **- (`0 B`)** |
+| `Ed25519Sign` (`256 B`) | 5,633.5 μs | **78.7 μs** | **71.6×** | BC `58.5 μs` (`1,976 B`) — gap cut 75× → **1.35×** | **- (`0 B`)** |
+| `Ed25519Verify` (`256 B`) | 5,586.5 μs | **129.4 μs** | **43.2×** | BC `123.5 μs` (`5,537 B`) — **parity: 1.05×** | **- (`0 B`)** |
+| `Ed448Sign` (`256 B`) | 12,494.3 μs | **840.8 μs** | **14.9×** | BC `266.0 μs` (`10,370 B`) — gap cut 35× → **3.2×** | **- (`0 B`)** |
+| `Ed448Verify` (`256 B`) | 13,343.7 μs | **1,558.7 μs** | **8.6×** | BC `596.1 μs` (`8,845 B`) — gap cut 18× → **2.6×** | **- (`0 B`)** |
 
 **What changed:**
 - **`SecureMemoryOperations.SecureClear`:** Uses `CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(...))` on `.NET 5+` / `.NET Standard 2.1+` instead of per-element `Volatile.Write` + `Thread.MemoryBarrier()`.
-- **`BLAKE2b`:** Register-local, fully unrolled 12-round compression with compile-time IV constants and unaligned little-endian loads on `.NET 8+`; zero-allocation `Blake2bAvx2.HashStream` fallback.
+- **`BLAKE2b` & `BLAKE3`:** Register-local, fully unrolled compression (`12` / `7` rounds) with compile-time message schedules and unaligned little-endian `Unsafe.ReadUnaligned<uint>` loads on `.NET 8+`; `BLAKE3` also splits single-chunk inputs (`<= 1024 B`) to skip `1,728 B` `cvStack` allocation/clear.
 - **`ChaCha20-Poly1305` / `XChaCha20-Poly1305`:** AVX2 8-block parallel + SSE2/SSSE3 1-block ChaCha20 kernels, fused block-0 Poly1305 key derivation + blocks 1..7 encryption in a single AVX2 pass, and 64-bit radix-2^44 (`poly1305-donna-64`, `UInt128`) `Poly1305Accumulator` on `.NET 8+`.
-- **`Ed25519`:** Radix-2^51 (`Fe51`) field arithmetic, constant-time 32×8 precomputed fixed-base table for signing/keygen, width-5/6 wNAF Strauss double-scalar multiplication for verification, and fused single-decode `VerifyStrict`.
-- **`Ed448`:** Radix-2^56 Goldilocks (`Fe56`) Karatsuba field arithmetic, constant-time 4×16 affine sub-comb table for signing/keygen, and width-5 wNAF Strauss double-scalar multiplication for verification.
+- **`Ed25519`:** Radix-2^51 (`Fe51`) field arithmetic using hardware `Math.BigMul` `(lo, hi)` accumulators (no `UInt128.op_Multiply`), un-inlined field/point kernels to eliminate RyuJIT register spilling, carry-free `FeSub2P`, projective-only `PointDoubleP2` (`3M + 4S`), constant-time 32×8 precomputed fixed-base table with **batch-inverted `(Az, Rz)`** on `Sign` (1 `FeInvert`), and width-5/6 wNAF Strauss double-scalar multiplication without redundant `UnpackNeg(R)` on `Verify` (canonical encoding + post-check `IsSmallOrder(result)`).
+- **`Ed448`:** Radix-2^56 Goldilocks (`Fe56`) sequential Karatsuba field arithmetic using `Math.BigMul` (no `UInt128.op_Multiply` or register spill), carry-free `FeAdd` / `FeSubRaw2P`, constant-time 56×8 signed radix-16 affine table with **batch-inverted `(Az, Rz)`** on `Sign` (1 `FeInvert`), and width-5 wNAF Strauss double-scalar multiplication without redundant `DecodePoint(R)` on `Verify` (canonical encoding + post-check `IsSmallOrder(result)`).
 
 ### Optimization Targets (Remaining)
 
-1. **`Ed25519` / `Ed448` further gap vs BouncyCastle (4.0–6.5×, `0 B/op`):** Remaining gap is pure-managed field multiplication overhead vs BouncyCastle's specialized radix-2^25.5 / comb-window generators (and can be narrowed further with signed-window wNAF / batch-inversion or AVX2/IFMA multi-limb kernels).
-2. **`BLAKE3` (`40.67 μs` for `1024 B`, `0 B/op`):** Warrants the same register-unrolled compression treatment applied to `BLAKE2b`.
-3. **`ML-DSA-65` Sign (`1,541.1 μs` vs BouncyCastle `494.1 μs`, `0 B` vs `126 KB`):** Investigate native OS provider overhead vs rejection-sampling / NTT loop tuning.
-4. **One-shot `AES-GCM` & `AesOcb`/`AesCcm`/`AesSiv`:** Explore reusable `AesGcmHandle` / pooled `Aes` cipher state to drop the remaining `40–80 B` on `Crypto.TryEncryptAesGcm` / `TryDecryptAesGcm` and `456–736 B` on the `1.6.0` AEAD Span APIs.
+1. **`Ed448` remaining gap vs BouncyCastle (2.6–3.2×, `0 B/op`):** Can be narrowed further with projective-only doubling in wNAF, signed comb windows, or specialized x64/AVX2/IFMA multi-limb Goldilocks multiplication.
+2. **`ML-DSA-65` Sign (`1,541.1 μs` vs BouncyCastle `494.1 μs`, `0 B` vs `126 KB`):** Investigate native OS provider overhead vs rejection-sampling / NTT loop tuning.
+3. **One-shot `AES-GCM` & `AesOcb`/`AesCcm`/`AesSiv`:** Explore reusable `AesGcmHandle` / pooled `Aes` cipher state to drop the remaining `40–80 B` on `Crypto.TryEncryptAesGcm` / `TryDecryptAesGcm` and `456–736 B` on the `1.6.0` AEAD Span APIs.

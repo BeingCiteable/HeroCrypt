@@ -689,7 +689,8 @@ internal sealed partial class Ed25519Impl
         Span<byte> r = stackalloc byte[64];
         Span<byte> hram = stackalloc byte[64];
         Span<long> x = stackalloc long[64];
-        PointExt p = default;
+        PointExt pA = default;
+        PointExt pR = default;
         try
         {
             Sha512(sk, h);
@@ -697,17 +698,24 @@ internal sealed partial class Ed25519Impl
             h[31] &= 127;
             h[31] |= 64;
 
-            // Derive public key A = aB
-            ScalarBase(out p, h[..32]);
-            PackPoint(pk, in p);
+            // Derive public key point A = aB
+            ScalarBase(out pA, h[..32]);
 
             // r = H(h[32..64] || m)
             Sha512(h[32..], m, r);
             Reduce(r);
 
             // R = rB
-            ScalarBase(out p, r[..32]);
-            PackPoint(sig, in p);
+            ScalarBase(out pR, r[..32]);
+
+            // Batch invert (pA.Z, pR.Z) with a single FeInvert (saves 255 squarings)
+            FeMul(out var zProd, in pA.Z, in pR.Z);
+            FeInvert(out var zProdInv, in zProd);
+            FeMul(out var zInvA, in zProdInv, in pR.Z);
+            FeMul(out var zInvR, in zProdInv, in pA.Z);
+
+            PackPointWithZInv(pk, in pA, in zInvA);
+            PackPointWithZInv(sig, in pR, in zInvR);
 
             // k = H(R || A || m)
             Sha512(sig[..32], pk, m, hram);
@@ -825,19 +833,8 @@ internal sealed partial class Ed25519Impl
             return false;
         }
 
-        if (!UnpackNeg(out var rPoint, rSpan))
-        {
-            return false;
-        }
-
-        // Reject non-canonical sign-bit=1 encoding of R with x == 0.
-        if ((rSpan[31] & 128) != 0 && FeIsZero(in rPoint.X))
-        {
-            return false;
-        }
-
-        // Reject small-order public key A (negA holds -A, same order) and R point (8*P == O).
-        if (IsSmallOrder(in negA) || IsSmallOrder(in rPoint))
+        // Reject small-order public key A (negA holds -A, same order)
+        if (IsSmallOrder(in negA))
         {
             return false;
         }
@@ -853,7 +850,14 @@ internal sealed partial class Ed25519Impl
         DoubleScalarMultBaseAndPoint(out var result, in negA, h[..32], sSpan);
         PackPoint(checkR, in result);
 
-        return SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR);
+        // PackPoint always outputs canonical encoding (y < p, sign bit 0 when x == 0) of an on-curve point.
+        if (!SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR))
+        {
+            return false;
+        }
+
+        // Reject small-order R (result == R once canonical encoding matches)
+        return !IsSmallOrder(in result);
     }
 
     private static bool IsScalarLessThanL(ReadOnlySpan<byte> s)
@@ -888,9 +892,9 @@ internal sealed partial class Ed25519Impl
     private static bool IsSmallOrder(in PointExt point)
     {
         var doubled = point;
-        PointDouble(ref doubled);
-        PointDouble(ref doubled);
-        PointDouble(ref doubled);
+        PointDoubleP2(ref doubled);
+        PointDoubleP2(ref doubled);
+        PointDoubleP2(ref doubled);
 
         FeSub(out var diff, in doubled.Y, in doubled.Z);
         return FeIsZero(in doubled.X) && FeIsZero(in diff);
@@ -934,6 +938,20 @@ internal sealed partial class Ed25519Impl
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FeSub2P(out Fe51 r, in Fe51 a, in Fe51 b)
+    {
+        // Add 2*p without carrying; safe when b < 2*p (inputs from FeMul/FeSqr/FeAdd)
+        const ulong twoP0 = 0x000F_FFFF_FFFF_FFDAUL;
+        const ulong twoP = 0x000F_FFFF_FFFF_FFFEUL;
+
+        r.L0 = a.L0 + twoP0 - b.L0;
+        r.L1 = a.L1 + twoP - b.L1;
+        r.L2 = a.L2 + twoP - b.L2;
+        r.L3 = a.L3 + twoP - b.L3;
+        r.L4 = a.L4 + twoP - b.L4;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void FeNeg(out Fe51 r, in Fe51 a) => FeSub(out r, in FeZero, in a);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -947,7 +965,16 @@ internal sealed partial class Ed25519Impl
         c = h.L0 >> 51; h.L0 &= Mask51; h.L1 += c;
     }
 
+#if NET8_0_OR_GREATER
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void MulAcc(ref ulong lo, ref ulong hi, ulong a, ulong b)
+    {
+        ulong pHi = Math.BigMul(a, b, out ulong pLo);
+        lo += pLo;
+        hi += pHi + (lo < pLo ? 1UL : 0UL);
+    }
+#endif
+
     private static void FeMul(out Fe51 r, in Fe51 a, in Fe51 b)
     {
 #if NET8_0_OR_GREATER
@@ -955,17 +982,41 @@ internal sealed partial class Ed25519Impl
         ulong b0 = b.L0, b1 = b.L1, b2 = b.L2, b3 = b.L3, b4 = b.L4;
         ulong b1_19 = b1 * 19, b2_19 = b2 * 19, b3_19 = b3 * 19, b4_19 = b4 * 19;
 
-        UInt128 h0 = ((UInt128)a0 * b0) + ((UInt128)a1 * b4_19) + ((UInt128)a2 * b3_19) + ((UInt128)a3 * b2_19) + ((UInt128)a4 * b1_19);
-        UInt128 h1 = ((UInt128)a0 * b1) + ((UInt128)a1 * b0) + ((UInt128)a2 * b4_19) + ((UInt128)a3 * b3_19) + ((UInt128)a4 * b2_19);
-        UInt128 h2 = ((UInt128)a0 * b2) + ((UInt128)a1 * b1) + ((UInt128)a2 * b0) + ((UInt128)a3 * b4_19) + ((UInt128)a4 * b3_19);
-        UInt128 h3 = ((UInt128)a0 * b3) + ((UInt128)a1 * b2) + ((UInt128)a2 * b1) + ((UInt128)a3 * b0) + ((UInt128)a4 * b4_19);
-        UInt128 h4 = ((UInt128)a0 * b4) + ((UInt128)a1 * b3) + ((UInt128)a2 * b2) + ((UInt128)a3 * b1) + ((UInt128)a4 * b0);
+        ulong h0Hi = Math.BigMul(a0, b0, out ulong h0Lo);
+        MulAcc(ref h0Lo, ref h0Hi, a1, b4_19);
+        MulAcc(ref h0Lo, ref h0Hi, a2, b3_19);
+        MulAcc(ref h0Lo, ref h0Hi, a3, b2_19);
+        MulAcc(ref h0Lo, ref h0Hi, a4, b1_19);
 
-        ulong c = (ulong)(h0 >> 51); ulong r0 = (ulong)h0 & Mask51;
-        h1 += c; c = (ulong)(h1 >> 51); ulong r1 = (ulong)h1 & Mask51;
-        h2 += c; c = (ulong)(h2 >> 51); ulong r2 = (ulong)h2 & Mask51;
-        h3 += c; c = (ulong)(h3 >> 51); ulong r3 = (ulong)h3 & Mask51;
-        h4 += c; c = (ulong)(h4 >> 51); ulong r4 = (ulong)h4 & Mask51;
+        ulong h1Hi = Math.BigMul(a0, b1, out ulong h1Lo);
+        MulAcc(ref h1Lo, ref h1Hi, a1, b0);
+        MulAcc(ref h1Lo, ref h1Hi, a2, b4_19);
+        MulAcc(ref h1Lo, ref h1Hi, a3, b3_19);
+        MulAcc(ref h1Lo, ref h1Hi, a4, b2_19);
+
+        ulong h2Hi = Math.BigMul(a0, b2, out ulong h2Lo);
+        MulAcc(ref h2Lo, ref h2Hi, a1, b1);
+        MulAcc(ref h2Lo, ref h2Hi, a2, b0);
+        MulAcc(ref h2Lo, ref h2Hi, a3, b4_19);
+        MulAcc(ref h2Lo, ref h2Hi, a4, b3_19);
+
+        ulong h3Hi = Math.BigMul(a0, b3, out ulong h3Lo);
+        MulAcc(ref h3Lo, ref h3Hi, a1, b2);
+        MulAcc(ref h3Lo, ref h3Hi, a2, b1);
+        MulAcc(ref h3Lo, ref h3Hi, a3, b0);
+        MulAcc(ref h3Lo, ref h3Hi, a4, b4_19);
+
+        ulong h4Hi = Math.BigMul(a0, b4, out ulong h4Lo);
+        MulAcc(ref h4Lo, ref h4Hi, a1, b3);
+        MulAcc(ref h4Lo, ref h4Hi, a2, b2);
+        MulAcc(ref h4Lo, ref h4Hi, a3, b1);
+        MulAcc(ref h4Lo, ref h4Hi, a4, b0);
+
+        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
+        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
+        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
+        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
+        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
         r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
         r1 += c;
 
@@ -993,7 +1044,6 @@ internal sealed partial class Ed25519Impl
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void FeSqr(out Fe51 r, in Fe51 a)
     {
 #if NET8_0_OR_GREATER
@@ -1001,17 +1051,31 @@ internal sealed partial class Ed25519Impl
         ulong a0_2 = a0 * 2, a1_2 = a1 * 2;
         ulong a1_38 = a1 * 38, a2_38 = a2 * 38, a3_38 = a3 * 38, a4_19 = a4 * 19;
 
-        UInt128 h0 = ((UInt128)a0 * a0) + ((UInt128)a1_38 * a4) + ((UInt128)a2_38 * a3);
-        UInt128 h1 = ((UInt128)a0_2 * a1) + ((UInt128)a2_38 * a4) + ((UInt128)(a3 * 19) * a3);
-        UInt128 h2 = ((UInt128)a0_2 * a2) + ((UInt128)a1 * a1) + ((UInt128)a3_38 * a4);
-        UInt128 h3 = ((UInt128)a0_2 * a3) + ((UInt128)a1_2 * a2) + ((UInt128)a4_19 * a4);
-        UInt128 h4 = ((UInt128)a0_2 * a4) + ((UInt128)a1_2 * a3) + ((UInt128)a2 * a2);
+        ulong h0Hi = Math.BigMul(a0, a0, out ulong h0Lo);
+        MulAcc(ref h0Lo, ref h0Hi, a1_38, a4);
+        MulAcc(ref h0Lo, ref h0Hi, a2_38, a3);
 
-        ulong c = (ulong)(h0 >> 51); ulong r0 = (ulong)h0 & Mask51;
-        h1 += c; c = (ulong)(h1 >> 51); ulong r1 = (ulong)h1 & Mask51;
-        h2 += c; c = (ulong)(h2 >> 51); ulong r2 = (ulong)h2 & Mask51;
-        h3 += c; c = (ulong)(h3 >> 51); ulong r3 = (ulong)h3 & Mask51;
-        h4 += c; c = (ulong)(h4 >> 51); ulong r4 = (ulong)h4 & Mask51;
+        ulong h1Hi = Math.BigMul(a0_2, a1, out ulong h1Lo);
+        MulAcc(ref h1Lo, ref h1Hi, a2_38, a4);
+        MulAcc(ref h1Lo, ref h1Hi, a3 * 19, a3);
+
+        ulong h2Hi = Math.BigMul(a0_2, a2, out ulong h2Lo);
+        MulAcc(ref h2Lo, ref h2Hi, a1, a1);
+        MulAcc(ref h2Lo, ref h2Hi, a3_38, a4);
+
+        ulong h3Hi = Math.BigMul(a0_2, a3, out ulong h3Lo);
+        MulAcc(ref h3Lo, ref h3Hi, a1_2, a2);
+        MulAcc(ref h3Lo, ref h3Hi, a4_19, a4);
+
+        ulong h4Hi = Math.BigMul(a0_2, a4, out ulong h4Lo);
+        MulAcc(ref h4Lo, ref h4Hi, a1_2, a3);
+        MulAcc(ref h4Lo, ref h4Hi, a2, a2);
+
+        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
+        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
+        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
+        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
+        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
         r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
         r1 += c;
 
@@ -1209,21 +1273,18 @@ internal sealed partial class Ed25519Impl
         FeMul(out r.T2d, in p.T, in ExactD2);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void PointDouble(ref PointExt r)
     {
         FeSqr(out var a, in r.X);
         FeSqr(out var b, in r.Y);
         FeSqr(out var c0, in r.Z);
         FeAdd(out var c, in c0, in c0);
-        FeNeg(out var d, in a);
+        FeAdd(out var h, in a, in b);
         FeAdd(out var xpy, in r.X, in r.Y);
-        FeSqr(out var e0, in xpy);
-        FeSub(out var e1, in e0, in a);
-        FeSub(out var e, in e1, in b);
-        FeAdd(out var g, in d, in b);
-        FeSub(out var f, in g, in c);
-        FeSub(out var h, in d, in b);
+        FeSqr(out var s, in xpy);
+        FeSub2P(out var e, in h, in s);
+        FeSub2P(out var g, in a, in b);
+        FeAdd(out var f, in c, in g);
 
         FeMul(out r.X, in e, in f);
         FeMul(out r.Y, in g, in h);
@@ -1231,10 +1292,27 @@ internal sealed partial class Ed25519Impl
         FeMul(out r.T, in e, in h);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PointDoubleP2(ref PointExt r)
+    {
+        FeSqr(out var a, in r.X);
+        FeSqr(out var b, in r.Y);
+        FeSqr(out var c0, in r.Z);
+        FeAdd(out var c, in c0, in c0);
+        FeAdd(out var h, in a, in b);
+        FeAdd(out var xpy, in r.X, in r.Y);
+        FeSqr(out var s, in xpy);
+        FeSub2P(out var e, in h, in s);
+        FeSub2P(out var g, in a, in b);
+        FeAdd(out var f, in c, in g);
+
+        FeMul(out r.X, in e, in f);
+        FeMul(out r.Y, in g, in h);
+        FeMul(out r.Z, in f, in g);
+    }
+
     private static void PointAddPrecomp(ref PointExt r, in PointPrecomp q, bool negate)
     {
-        FeSub(out var ymx1, in r.Y, in r.X);
+        FeSub2P(out var ymx1, in r.Y, in r.X);
         FeAdd(out var ypx1, in r.Y, in r.X);
         Fe51 a, b, f, g;
         FeMul(out var c, in r.T, in q.XY2d);
@@ -1244,17 +1322,17 @@ internal sealed partial class Ed25519Impl
             FeMul(out a, in ymx1, in q.YPlusX);
             FeMul(out b, in ypx1, in q.YMinusX);
             FeAdd(out f, in d, in c);
-            FeSub(out g, in d, in c);
+            FeSub2P(out g, in d, in c);
         }
         else
         {
             FeMul(out a, in ymx1, in q.YMinusX);
             FeMul(out b, in ypx1, in q.YPlusX);
-            FeSub(out f, in d, in c);
+            FeSub2P(out f, in d, in c);
             FeAdd(out g, in d, in c);
         }
 
-        FeSub(out var e, in b, in a);
+        FeSub2P(out var e, in b, in a);
         FeAdd(out var h, in b, in a);
 
         FeMul(out r.X, in e, in f);
@@ -1263,10 +1341,9 @@ internal sealed partial class Ed25519Impl
         FeMul(out r.T, in e, in h);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void PointAddCached(ref PointExt r, in PointCached q, bool negate)
     {
-        FeSub(out var ymx1, in r.Y, in r.X);
+        FeSub2P(out var ymx1, in r.Y, in r.X);
         FeAdd(out var ypx1, in r.Y, in r.X);
         Fe51 a, b, f, g;
         FeMul(out var c, in r.T, in q.T2d);
@@ -1277,17 +1354,17 @@ internal sealed partial class Ed25519Impl
             FeMul(out a, in ymx1, in q.YPlusX);
             FeMul(out b, in ypx1, in q.YMinusX);
             FeAdd(out f, in d, in c);
-            FeSub(out g, in d, in c);
+            FeSub2P(out g, in d, in c);
         }
         else
         {
             FeMul(out a, in ymx1, in q.YMinusX);
             FeMul(out b, in ypx1, in q.YPlusX);
-            FeSub(out f, in d, in c);
+            FeSub2P(out f, in d, in c);
             FeAdd(out g, in d, in c);
         }
 
-        FeSub(out var e, in b, in a);
+        FeSub2P(out var e, in b, in a);
         FeAdd(out var h, in b, in a);
 
         FeMul(out r.X, in e, in f);
@@ -1305,6 +1382,11 @@ internal sealed partial class Ed25519Impl
     private static void PackPoint(Span<byte> r, in PointExt p)
     {
         FeInvert(out var zInv, in p.Z);
+        PackPointWithZInv(r, in p, in zInv);
+    }
+
+    private static void PackPointWithZInv(Span<byte> r, in PointExt p, in Fe51 zInv)
+    {
         FeMul(out var x, in p.X, in zInv);
         FeMul(out var y, in p.Y, in zInv);
         FeToBytes(r, in y);
@@ -1396,10 +1478,10 @@ internal sealed partial class Ed25519Impl
                 PointAddPrecomp(ref r, in t, negate: false);
             }
 
-            // Multiply by 16
-            PointDouble(ref r);
-            PointDouble(ref r);
-            PointDouble(ref r);
+            // Multiply by 16 (first 3 doublings skip T coordinate)
+            PointDoubleP2(ref r);
+            PointDoubleP2(ref r);
+            PointDoubleP2(ref r);
             PointDouble(ref r);
 
             // Even digits (indices 0, 2, ..., 62)
@@ -1430,18 +1512,18 @@ internal sealed partial class Ed25519Impl
         var babs = b - ((-bnegative) & (b << 1));
 
         t = PrecompIdentity;
-        var baseOffset = pos * 8;
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 0], Equal(babs, 1));
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 1], Equal(babs, 2));
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 2], Equal(babs, 3));
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 3], Equal(babs, 4));
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 4], Equal(babs, 5));
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 5], Equal(babs, 6));
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 6], Equal(babs, 7));
-        CMovPrecomp(ref t, in BaseTable[baseOffset + 7], Equal(babs, 8));
+        ReadOnlySpan<PointPrecomp> row = BaseTable.AsSpan(pos * 8, 8);
+        CMovPrecomp(ref t, in row[0], Equal(babs, 1));
+        CMovPrecomp(ref t, in row[1], Equal(babs, 2));
+        CMovPrecomp(ref t, in row[2], Equal(babs, 3));
+        CMovPrecomp(ref t, in row[3], Equal(babs, 4));
+        CMovPrecomp(ref t, in row[4], Equal(babs, 5));
+        CMovPrecomp(ref t, in row[5], Equal(babs, 6));
+        CMovPrecomp(ref t, in row[6], Equal(babs, 7));
+        CMovPrecomp(ref t, in row[7], Equal(babs, 8));
 
         FeCSwap(ref t.YPlusX, ref t.YMinusX, bnegative);
-        FeNeg(out var negXy2d, in t.XY2d);
+        FeSub2P(out var negXy2d, in FeZero, in t.XY2d);
         FeCMov(ref t.XY2d, in negXy2d, bnegative);
     }
 
@@ -1499,9 +1581,16 @@ internal sealed partial class Ed25519Impl
         SetIdentity(out r);
         for (var i = top; i >= 0; i--)
         {
+            var ad = aNaf[i];
+            var bd = bNaf[i];
+            if (ad == 0 && bd == 0)
+            {
+                PointDoubleP2(ref r);
+                continue;
+            }
+
             PointDouble(ref r);
 
-            var ad = aNaf[i];
             if (ad > 0)
             {
                 PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
@@ -1511,7 +1600,6 @@ internal sealed partial class Ed25519Impl
                 PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
             }
 
-            var bd = bNaf[i];
             if (bd > 0)
             {
                 PointAddPrecomp(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);

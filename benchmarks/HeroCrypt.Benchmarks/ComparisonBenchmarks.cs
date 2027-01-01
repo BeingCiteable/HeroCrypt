@@ -80,6 +80,7 @@ public class ComparisonBenchmarks
     // BouncyCastle digests
     private Sha256Digest bcSha256 = null!;
     private Blake2bDigest bcBlake2b = null!;
+    private Blake3Digest bcBlake3 = null!;
     private Sha3Digest bcSha3_256 = null!;
 
     // Ed25519
@@ -213,6 +214,7 @@ public class ComparisonBenchmarks
         // Hashing setup & parity verification
         bcSha256 = new Sha256Digest();
         bcBlake2b = new Blake2bDigest(512);
+        bcBlake3 = new Blake3Digest(256);
         bcSha3_256 = new Sha3Digest(256);
 
         _ = Crypto.TryHashSha256(hashPayload, digest32, out _);
@@ -230,6 +232,11 @@ public class ComparisonBenchmarks
         var bcDigest64 = new byte[64];
         bcBlake2b.DoFinal(bcDigest64, 0);
         AssertBytesEqual(digest64, bcDigest64, "BLAKE2b BouncyCastle");
+
+        _ = Crypto.TryHashBlake3(hashPayload, digest32, out _);
+        bcBlake3.BlockUpdate(hashPayload, 0, hashPayload.Length);
+        bcBlake3.DoFinal(bcDigest32, 0);
+        AssertBytesEqual(digest32, bcDigest32, "BLAKE3 BouncyCastle");
 
         _ = Crypto.TryHashSha3_256(hashPayload, digest32, out _);
         bcSha3_256.BlockUpdate(hashPayload, 0, hashPayload.Length);
@@ -504,6 +511,20 @@ public class ComparisonBenchmarks
     {
         bcBlake2b.BlockUpdate(hashPayload, 0, hashPayload.Length);
         return bcBlake2b.DoFinal(digest64, 0);
+    }
+
+    [Benchmark]
+    public int Blake3_HeroCrypt()
+    {
+        _ = Crypto.TryHashBlake3(hashPayload, digest32, out var bytesWritten);
+        return bytesWritten;
+    }
+
+    [Benchmark]
+    public int Blake3_BouncyCastle()
+    {
+        bcBlake3.BlockUpdate(hashPayload, 0, hashPayload.Length);
+        return bcBlake3.DoFinal(digest32, 0);
     }
 
     [Benchmark]
