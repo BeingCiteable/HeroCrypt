@@ -5,7 +5,9 @@
   <Folder Name="/02 - Tests/">
     <Project Path="tests/HeroCrypt.Tests/HeroCrypt.Tests.csproj" />
   </Folder>
-  <Folder Name="/03 - Benchmarks/" />
+  <Folder Name="/03 - Benchmarks/">
+    <Project Path="benchmarks/HeroCrypt.Benchmarks/HeroCrypt.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/04 - Examples/">
     <Project Path="examples/HeroCrypt.Examples/HeroCrypt.Examples.csproj" />
   </Folder>
