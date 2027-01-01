@@ -1,8 +1,9 @@
 #if NET10_0_OR_GREATER && !NET11_0_OR_GREATER
 #pragma warning disable SYSLIB5006 // .NET 10 marks ML-DSA PKCS#8/SPKI import/export as SYSLIB5006 (stabilized in .NET 11)
 #endif
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Primitives.MLDsa;
 #if NET10_0_OR_GREATER
 using SystemMLDsa = System.Security.Cryptography.MLDsa;
@@ -15,9 +16,17 @@ namespace HeroCrypt.Operations;
 /// re-importing key material on each call.
 /// </summary>
 /// <remarks>
+/// <para>
 /// On .NET 10+ when OS native <c>System.Security.Cryptography.MLDsa</c> is supported, <see cref="TrySign"/>
 /// and <see cref="Verify"/> allocate zero bytes per operation (0 B/op). On older target frameworks and platforms
 /// without native ML-DSA support, operations execute on HeroCrypt's pure-managed FIPS 204 implementation.
+/// </para>
+/// <para>
+/// Thread-safe for concurrent <see cref="Sign"/>, <see cref="TrySign"/>, and <see cref="Verify"/> calls.
+/// <see cref="Dispose"/> uses lock-free reference counting so disposal is idempotent and defers releasing
+/// underlying key material until all in-flight operations complete, while rejecting subsequent calls with
+/// <see cref="ObjectDisposedException"/>.
+/// </para>
 /// </remarks>
 public sealed class MLDsaKeyHandle : IDisposable
 {
@@ -25,7 +34,7 @@ public sealed class MLDsaKeyHandle : IDisposable
     private SystemMLDsa? nativeKey;
 #endif
     private ManagedMLDsa.KeyState? managedKey;
-    private bool disposed;
+    private HandleRefCount refCount = HandleRefCount.Create();
 
 #if NET10_0_OR_GREATER
     private MLDsaKeyHandle(SystemMLDsa nativeKey, MLDsaSecurityLevel level, bool hasPrivateKey)
@@ -131,23 +140,37 @@ public sealed class MLDsaKeyHandle : IDisposable
     /// <exception cref="ArgumentException">Thrown if <paramref name="context"/> exceeds 255 bytes.</exception>
     public byte[] Sign(ReadOnlySpan<byte> data, ReadOnlySpan<byte> context = default)
     {
-        ThrowIfDisposed();
-        EnsurePrivateKey();
-        if (context.Length > 255)
+        if (!refCount.TryAddRef())
         {
-            throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            ThrowDisposed();
         }
 
-        var signature = new byte[SignatureSizeInBytes];
-#if NET10_0_OR_GREATER
-        if (nativeKey != null)
+        try
         {
-            nativeKey.SignData(data, signature, context);
+            EnsurePrivateKey();
+            if (context.Length > 255)
+            {
+                throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            }
+
+            var signature = new byte[SignatureSizeInBytes];
+#if NET10_0_OR_GREATER
+            if (nativeKey != null)
+            {
+                nativeKey.SignData(data, signature, context);
+                return signature;
+            }
+#endif
+            managedKey!.SignData(data, signature, context);
             return signature;
         }
-#endif
-        managedKey!.SignData(data, signature, context);
-        return signature;
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -168,30 +191,44 @@ public sealed class MLDsaKeyHandle : IDisposable
         out int bytesWritten,
         ReadOnlySpan<byte> context = default)
     {
-        ThrowIfDisposed();
-        EnsurePrivateKey();
-        if (context.Length > 255)
+        if (!refCount.TryAddRef())
         {
-            throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            ThrowDisposed();
         }
 
-        if (destination.Length < SignatureSizeInBytes)
+        try
         {
-            bytesWritten = 0;
-            return false;
-        }
+            EnsurePrivateKey();
+            if (context.Length > 255)
+            {
+                throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            }
+
+            if (destination.Length < SignatureSizeInBytes)
+            {
+                bytesWritten = 0;
+                return false;
+            }
 
 #if NET10_0_OR_GREATER
-        if (nativeKey != null)
-        {
-            nativeKey.SignData(data, destination.Slice(0, SignatureSizeInBytes), context);
+            if (nativeKey != null)
+            {
+                nativeKey.SignData(data, destination.Slice(0, SignatureSizeInBytes), context);
+                bytesWritten = SignatureSizeInBytes;
+                return true;
+            }
+#endif
+            managedKey!.SignData(data, destination.Slice(0, SignatureSizeInBytes), context);
             bytesWritten = SignatureSizeInBytes;
             return true;
         }
-#endif
-        managedKey!.SignData(data, destination.Slice(0, SignatureSizeInBytes), context);
-        bytesWritten = SignatureSizeInBytes;
-        return true;
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -209,24 +246,38 @@ public sealed class MLDsaKeyHandle : IDisposable
         ReadOnlySpan<byte> signature,
         ReadOnlySpan<byte> context = default)
     {
-        ThrowIfDisposed();
-        if (context.Length > 255)
+        if (!refCount.TryAddRef())
         {
-            throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            ThrowDisposed();
         }
 
-        if (signature.Length != SignatureSizeInBytes)
+        try
         {
-            return false;
-        }
+            if (context.Length > 255)
+            {
+                throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            }
+
+            if (signature.Length != SignatureSizeInBytes)
+            {
+                return false;
+            }
 
 #if NET10_0_OR_GREATER
-        if (nativeKey != null)
-        {
-            return nativeKey.VerifyData(data, signature, context);
-        }
+            if (nativeKey != null)
+            {
+                return nativeKey.VerifyData(data, signature, context);
+            }
 #endif
-        return managedKey!.VerifyData(data, signature, context);
+            return managedKey!.VerifyData(data, signature, context);
+        }
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -234,21 +285,25 @@ public sealed class MLDsaKeyHandle : IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (!disposed)
+        if (refCount.RequestDispose())
         {
-#if NET10_0_OR_GREATER
-            nativeKey?.Dispose();
-            nativeKey = null;
-#endif
-            managedKey?.Dispose();
-            managedKey = null;
-            disposed = true;
+            ReleaseResources();
         }
     }
 
-    private void ThrowIfDisposed()
+    private void ReleaseResources()
     {
-        PqcPemHelper.ThrowIfDisposed(disposed, this);
+#if NET10_0_OR_GREATER
+        Interlocked.Exchange(ref nativeKey, null)?.Dispose();
+#endif
+        Interlocked.Exchange(ref managedKey, null)?.Dispose();
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowDisposed()
+    {
+        throw new ObjectDisposedException(GetType().FullName);
     }
 
     private void EnsurePrivateKey()

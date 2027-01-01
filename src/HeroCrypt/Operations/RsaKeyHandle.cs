@@ -1,5 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Primitives.Rsa;
 
 namespace HeroCrypt.Operations;
@@ -18,11 +19,17 @@ namespace HeroCrypt.Operations;
 /// <c>RSA.TrySignHash</c> / <c>RSA.VerifyHash</c> directly, avoiding per-call DER import and
 /// <c>IncrementalHash</c> allocations.
 /// </para>
+/// <para>
+/// Thread-safe for concurrent <see cref="Sign"/>, <see cref="TrySign"/>, and <see cref="Verify"/> calls.
+/// <see cref="Dispose"/> uses lock-free reference counting so disposal is idempotent and defers releasing
+/// the underlying key until all in-flight operations complete, while rejecting subsequent calls with
+/// <see cref="ObjectDisposedException"/>.
+/// </para>
 /// </remarks>
 public sealed class RsaKeyHandle : IDisposable
 {
     private RSA? key;
-    private bool disposed;
+    private HandleRefCount refCount = HandleRefCount.Create();
 
     private RsaKeyHandle(RSA key, int keySizeBits, bool hasPrivateKey)
     {
@@ -91,10 +98,24 @@ public sealed class RsaKeyHandle : IDisposable
         HashAlgorithmName hashAlgorithm,
         RSASignaturePadding padding)
     {
-        ThrowIfDisposed();
-        EnsurePrivateKey();
-        RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
-        return RsaCore.SignValidatedInstance(key!, SignatureSizeInBytes, data, hashAlgorithm, padding);
+        if (!refCount.TryAddRef())
+        {
+            ThrowDisposed();
+        }
+
+        try
+        {
+            EnsurePrivateKey();
+            RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
+            return RsaCore.SignValidatedInstance(key!, SignatureSizeInBytes, data, hashAlgorithm, padding);
+        }
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -117,10 +138,24 @@ public sealed class RsaKeyHandle : IDisposable
         Span<byte> destination,
         out int bytesWritten)
     {
-        ThrowIfDisposed();
-        EnsurePrivateKey();
-        RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
-        return RsaCore.TrySignValidatedInstance(key!, SignatureSizeInBytes, data, hashAlgorithm, padding, destination, out bytesWritten);
+        if (!refCount.TryAddRef())
+        {
+            ThrowDisposed();
+        }
+
+        try
+        {
+            EnsurePrivateKey();
+            RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
+            return RsaCore.TrySignValidatedInstance(key!, SignatureSizeInBytes, data, hashAlgorithm, padding, destination, out bytesWritten);
+        }
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -140,9 +175,23 @@ public sealed class RsaKeyHandle : IDisposable
         HashAlgorithmName hashAlgorithm,
         RSASignaturePadding padding)
     {
-        ThrowIfDisposed();
-        RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
-        return RsaCore.VerifyValidatedInstance(key!, SignatureSizeInBytes, data, signature, hashAlgorithm, padding);
+        if (!refCount.TryAddRef())
+        {
+            ThrowDisposed();
+        }
+
+        try
+        {
+            RsaCore.ValidateSignVerifyParameters(hashAlgorithm, padding);
+            return RsaCore.VerifyValidatedInstance(key!, SignatureSizeInBytes, data, signature, hashAlgorithm, padding);
+        }
+        finally
+        {
+            if (refCount.Release())
+            {
+                ReleaseResources();
+            }
+        }
     }
 
     /// <summary>
@@ -150,17 +199,22 @@ public sealed class RsaKeyHandle : IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (!disposed)
+        if (refCount.RequestDispose())
         {
-            key?.Dispose();
-            key = null;
-            disposed = true;
+            ReleaseResources();
         }
     }
 
-    private void ThrowIfDisposed()
+    private void ReleaseResources()
     {
-        PqcPemHelper.ThrowIfDisposed(disposed, this);
+        Interlocked.Exchange(ref key, null)?.Dispose();
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowDisposed()
+    {
+        throw new ObjectDisposedException(GetType().FullName);
     }
 
     private void EnsurePrivateKey()
