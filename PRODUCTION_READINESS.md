@@ -56,8 +56,11 @@ messages are not proof of constant-time decryption or implicit rejection. See
 
 The repository includes RFC 9580 Appendix A.11 passphrase/GCM fixtures,
 independently constructed RSA/X25519 envelope checks, independently computed v4/v6
-signature framing, and v4 RSA signature/message interoperability with Bouncy Castle. These fixtures
-are test data, not operational keys.
+signature framing, v4 RSA signature/message interoperability with Bouncy Castle, and
+live bidirectional GnuPG interoperability tests (`PgpGnuPgInteropTests`, executed
+live in CI on `ubuntu-26.04` GnuPG 2.4.8 and verified locally against GnuPG 2.5.16)
+plus multi-key ring collection regression tests (`PgpKeyRingCollectionMultiKeyTests`).
+These fixtures are test data, not operational keys.
 
 This evidence does not establish complete v6 signed-and-encrypted interoperability
 with OpenPGP.js, GnuPG or every RFC 9580 implementation. Such a deployment needs
@@ -65,6 +68,8 @@ pinned-version, bidirectional integration tests for its complete wire profile.
 
 Relevant regression suites include:
 
+- `PgpGnuPgInteropTests`
+- `PgpKeyRingCollectionMultiKeyTests`
 - `PgpEnvelopeInteropSecurityTests`
 - `PgpSignatureInteroperabilityTests`
 - `PgpAeadIntegritySecurityTests`
@@ -79,7 +84,7 @@ freshness. A mathematically valid key is not necessarily an authorized recipient
 
 ## Primitive and platform scope
 
-All **36/36 `Operations/*` algorithms** are implemented in v1.5.0 and exposed via the unified `Crypto.*` root SDK (`Crypto.*`, `HeroCryptBuilder`, and `HeroCrypt.Operations.*`). Implementation completeness does not equate to independent audit or constant-time certification:
+All **36/36 `Operations/*` algorithms** are implemented in v1.6.0 and exposed via the unified `Crypto.*` root SDK (`Crypto.*`, `HeroCryptBuilder`, and `HeroCrypt.Operations.*`). Implementation completeness does not equate to independent audit or constant-time certification:
 
 | Category | Implementation scope | Deployment requirement |
 |----------|----------------------|------------------------|
@@ -115,8 +120,8 @@ All **36/36 `Operations/*` algorithms** are implemented in v1.5.0 and exposed vi
 
 On `.NET 8.0`–`.NET 11.0`, `AesGcmCore` delegates to hardware-accelerated BCL `System.Security.Cryptography.AesGcm`. On `.NET Standard 2.0/2.1`, HeroCrypt falls back transparently to `ManagedAesGcm`:
 
-- **Algorithmic protections:** `ManagedAesGcm` implements NIST SP 800-38D GHASH over GF(2^128) using branchless bitwise carryless multiplication with **zero secret-dependent lookup tables or branches**, runs GCTR counter mode via single-block zero-IV CBC (never `CipherMode.ECB`), verifies the authentication tag in constant time before writing decrypted plaintext, and clears sensitive buffers in `finally` blocks.
-- **Managed-runtime caveat:** Because `ManagedAesGcm` executes managed C# under the CLR/JIT (and invokes the runtime's `Aes` block cipher on `.NET Standard`), it does **not** carry hardware-verified constant-time certification or AES-NI/CLMUL throughput parity. For high-throughput or side-channel-critical deployments, prefer `.NET 8+` native BCL `AesGcm` (or `ChaCha20-Poly1305` where AES hardware acceleration is unavailable).
+- **Algorithmic protections:** `ManagedAesGcm` implements NIST SP 800-38D GHASH over GF(2^128) using hardware carryless multiplication (`X86.Pclmulqdq.CarrylessMultiply` / `Arm.Aes.PolynomialMultiplyWideningLower`) with Karatsuba decomposition and constant-time reflected reduction on `.NET 8+`, and branchless bitwise carryless multiplication scalar fallback on `.NET Standard 2.0/2.1`, with **zero secret-dependent lookup tables or branches**, runs GCTR counter mode via a single reused zero-IV CBC transform (never `CipherMode.ECB`), verifies the authentication tag in constant time before writing decrypted plaintext, and clears sensitive buffers in `finally` blocks.
+- **Managed-runtime caveat:** Because `ManagedAesGcm` executes managed C# under the CLR/JIT (and invokes the runtime's `Aes` block cipher on `.NET Standard`), it does **not** carry hardware-verified constant-time certification or full native AES-NI/CLMUL throughput parity. For high-throughput or side-channel-critical deployments, prefer `.NET 8+` native BCL `AesGcm` (or `ChaCha20-Poly1305` where AES hardware acceleration is unavailable).
 
 ### FROST RFC 9591 trusted-dealer scope
 

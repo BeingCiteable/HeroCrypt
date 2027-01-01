@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2027-01-01
+
+### Added
+
+- **`Span` `TryEncrypt`/`TryDecrypt` Parity for AES-OCB, AES-CCM, and AES-SIV ([#290](https://github.com/KoalaFacts/HeroCrypt/pull/290)):** Add Span-based `TryEncrypt`/`TryDecrypt` (plus `TryEncryptStatic`/`TryDecryptStatic`) to `AesOcbCore`, `AesCcmCore`, and `AesSivCore`, exposed via `CryptoAead` and `[AggressiveInlining]` forwarders on `Crypto` (`TryEncryptAesOcb`/`TryDecryptAesOcb`, `TryEncryptAesCcm`/`TryDecryptAesCcm`, `TryEncryptAesSiv`/`TryDecryptAesSiv`, plus default nonce size constants). Reuse stateful zero-IV `SingleBlockCipher` CBC (zero `CipherMode.ECB`), pooled scratch/key buffers with `SecureMemoryOperations.SecureClear` in `finally`, streaming `S2V` `ComputeCmacXorEnd` in `AesSivCore`, in-place partial-block safety in `AesOcbCore`, constant-time GF(2^128) doubling, and strict `0x00` destination zeroization on auth/tag failure. Cuts 1 KiB + 64 B AAD median steady-state allocations on `net8.0` from `1,512–1,784 B/op` down to `408–688 B/op`.
+- **`HeroCrypt.Benchmarks` BenchmarkDotNet Suite & Baseline Docs ([#289](https://github.com/KoalaFacts/HeroCrypt/pull/289)):** Add `benchmarks/HeroCrypt.Benchmarks` under `/03 - Benchmarks/` in `HeroCrypt.slnx` (pinning `BenchmarkDotNet 0.15.8` with zero NuGetAudit advisories and untouched existing lockfiles) containing 56 `[MemoryDiagnoser]` benchmarks across `AeadBenchmarks`, `HashAndKdfBenchmarks`, `SignatureBenchmarks`, and `PqcBenchmarks`, plus `#if NET11_0_OR_GREATER` `--inProcess` fallback for BDN `0.15.8` and baseline/CLI documentation in `docs/benchmarks.md`.
+
+### Performance
+
+- **SIMD Acceleration & Pooled Buffers for Managed PQC & `ManagedAesGcm` ([#292](https://github.com/KoalaFacts/HeroCrypt/pull/292)):** All intrinsics are strictly guarded under `#if NET8_0_OR_GREATER` with `netstandard2.0/2.1` scalar fallbacks, zero secret-dependent branches/tables, and `SecureMemoryOperations.SecureClear` in `finally` on every pooled/stack secret buffer (`net8.0` Release, x64 AVX2 + PCLMULQDQ):
+  - **`ManagedAesGcm`:** Hardware CLMUL GHASH (`X86.Pclmulqdq.CarrylessMultiply` and `Arm.Aes.PolynomialMultiplyWideningLower`) with Karatsuba decomposition and constant-time reflected GF(2^128) reduction plus unified single reused zero-IV CBC `ICryptoTransform` and `Vector128<byte>` XOR (`16 KiB + 64 B AAD`: Enc `4,429.9 µs / 189,102 B` → `938.5 µs / 624 B`, **4.7× faster, −99.7% alloc**; Dec `3,440.6 µs / 189,100 B` → `792.4 µs / 624 B`, **4.3× faster, −99.7% alloc**).
+  - **`ManagedMLKem`:** Compact `short` polynomial representation with `Vector256<short>` (AVX2) / `Vector128<short>` (SSE2/AdvSimd) NTT and arithmetic, pooled scratch arrays, and `KeccakStackSponge` (`ML-KEM-768`: KeyGen **1.8×**, Encaps **2.6×**, Decaps **2.3×**, **`0 B/op`** median steady-state allocation).
+  - **`ManagedMLDsa`:** `Vector256<int>` (AVX2) / `Vector128<int>` (SSE4.1/AdvSimd.Arm64) NTT, pointwise multiply, and reduction with single pooled scratch buffers and `KeccakStackSponge` (`ML-DSA-65`: KeyGen **1.9×**, Sign **2.4×**, Verify **1.4×**, **`0 B/op`** median steady-state allocation).
+  - **`ManagedSLHDsa`:** Reused `IncrementalHash` (`TryGetHashAndReset`), pooled scratch buffers, and bounds-check-free `BitOperations.RotateRight` SHA-256/512 block compression (`SLH-DSA-SHA2-128f`: Sign **1.4×**, Verify **3.3×**).
+
+### Fixed
+
+- **OpenPGP Multi-Key Ring Collection Parsing ([#291](https://github.com/KoalaFacts/HeroCrypt/pull/291)):** Fix `PgpPublicKeyRingCollection.TryRead(Stream, ...)` and `PgpSecretKeyRingCollection.TryRead(Stream, ...)` to share one `PgpPacketReader(stream, leaveOpen: true)` and forward the peeked `PublicKey`/`SecretKey` master key packet across iterations instead of dropping ring 2+ when concatenating multiple key rings (also enabling non-seekable streams with `CanSeek == false`). Add regression tests in `PgpKeyRingCollectionMultiKeyTests`.
+
+### Testing
+
+- **Live Bidirectional GnuPG Interop & Extended State-Machine Chaos ([#293](https://github.com/KoalaFacts/HeroCrypt/pull/293)):** Add `PgpGnuPgInteropTests` (hermetic temp `GNUPGHOME` with `gpg-agent.conf`/`gpg.conf`, non-redirected `gpgconf`, 15 s per-process timeout, clean `Assert.Skip` when `gpg` is absent; covers bidirectional AES-256 symmetric encrypt/decrypt, binary & armored RSA-2048 import/encrypt/sign/verify, and 6 negative tamper checks; verified live against GnuPG 2.5.16 locally and executed in CI on `ubuntu-26.04`) and `ChaosExtendedStateMachineTests` (deterministic hostile-stream `StreamingAead`, `JwkCodec` mutation/fuzzing across EC/RSA/OKP/AKP, and OpenPGP multi-packet state-machine chaos).
+
 ## [1.5.1] - 2027-01-01
 
 ### Security
