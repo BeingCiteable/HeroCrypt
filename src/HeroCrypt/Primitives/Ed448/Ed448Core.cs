@@ -588,7 +588,7 @@ internal sealed class Ed448Impl
     // Width-7 wNAF verification table: BaseOddTable[k] = (2k + 1) * B for k in 0..31 (1, 3, ..., 63)
     private static readonly PointPrecomp[] BaseOddTable;
 
-    private struct Fe56
+    internal struct Fe56
     {
         internal ulong L0, L1, L2, L3, L4, L5, L6, L7;
 
@@ -609,7 +609,7 @@ internal sealed class Ed448Impl
         internal Fe56 X, Y, NegDXY;
     }
 
-    private struct PointCached
+    internal struct PointCached
     {
         internal Fe56 X, Y, Z, NegDT;
     }
@@ -752,6 +752,238 @@ internal sealed class Ed448Impl
             SecureMemoryOperations.SecureClear(sigS);
             SecureMemoryOperations.SecureClear(prod);
             SecureMemoryOperations.SecureClear(spongeState);
+        }
+    }
+
+    /// <summary>
+    /// Expands a 57-byte Ed448 seed once into clamped scalar limbs, nonce prefix, canonical public key,
+    /// and a 16-entry width-6 wNAF precomputed table for <c>-A</c>.
+    /// </summary>
+    internal static void ExpandPrivateKeyForHandle(
+        ReadOnlySpan<byte> seed57,
+        Span<uint> scalar14,
+        Span<byte> noncePrefix57,
+        Span<byte> publicKey57,
+        out PointCached[] negAOddTable)
+    {
+        Span<byte> h = stackalloc byte[114];
+        try
+        {
+            KeccakCore.Shake256(seed57, h);
+            ClampSecretScalar(h[..57]);
+            BytesToScalar14(h[..57], scalar14);
+            h.Slice(57, 57).CopyTo(noncePrefix57);
+
+            ScalarMultBase(out var pubPoint, scalar14);
+            EncodePoint(in pubPoint, publicKey57);
+
+            NegatePoint(in pubPoint, out var negA);
+            negAOddTable = BuildOddCachedTable(in negA);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(h);
+        }
+    }
+
+    /// <summary>
+    /// Validates and precomputes a 16-entry width-6 wNAF table for <c>-A</c> from a raw 57-byte Ed448 public key.
+    /// </summary>
+    internal static void PreparePublicKeyForHandle(
+        ReadOnlySpan<byte> rawPublicKey57,
+        out PointCached[] negAOddTable,
+        out bool isSmallOrder)
+    {
+        if (rawPublicKey57.Length != Ed448Core.PUBLIC_KEY_SIZE || !DecodePoint(rawPublicKey57, out var pointA))
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.NonCanonicalPoint,
+                "Ed448 public key is not a canonical point encoding.");
+        }
+
+        isSmallOrder = IsSmallOrder(in pointA);
+        NegatePoint(in pointA, out var negA);
+        negAOddTable = BuildOddCachedTable(in negA);
+    }
+
+    /// <summary>
+    /// Signs a message using pre-expanded Ed448 key material with a single basepoint scalar multiplication (0 B/op).
+    /// </summary>
+    internal static void SignPrecomputed(
+        ReadOnlySpan<byte> message,
+        ReadOnlySpan<uint> scalar14,
+        ReadOnlySpan<byte> noncePrefix57,
+        ReadOnlySpan<byte> publicKey57,
+        ReadOnlySpan<byte> context,
+        Span<byte> signature114)
+    {
+        Span<byte> rDigest = stackalloc byte[114];
+        Span<byte> kDigest = stackalloc byte[114];
+        Span<uint> rScalar = stackalloc uint[14];
+        Span<uint> kScalar = stackalloc uint[14];
+        Span<uint> sigS = stackalloc uint[14];
+        Span<uint> prod = stackalloc uint[29];
+        Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
+
+        try
+        {
+            var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+            AbsorbDom4(ref sponge, context);
+            sponge.Absorb(noncePrefix57);
+            sponge.Absorb(message);
+            sponge.Squeeze(rDigest);
+            sponge.Clear();
+
+            ReduceDigest114ModL(rDigest, rScalar);
+
+            ScalarMultBase(out var rPoint, rScalar);
+            EncodePoint(in rPoint, signature114[..57]);
+
+            sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+            AbsorbDom4(ref sponge, context);
+            sponge.Absorb(signature114[..57]);
+            sponge.Absorb(publicKey57);
+            sponge.Absorb(message);
+            sponge.Squeeze(kDigest);
+            sponge.Clear();
+
+            ReduceDigest114ModL(kDigest, kScalar);
+
+            MultiplyAdd14(kScalar, scalar14, rScalar, prod);
+            Reduce29ModL(prod, sigS);
+
+            Scalar14ToBytes57(sigS, signature114.Slice(57, 57));
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(rDigest);
+            SecureMemoryOperations.SecureClear(kDigest);
+            SecureMemoryOperations.SecureClear(rScalar);
+            SecureMemoryOperations.SecureClear(kScalar);
+            SecureMemoryOperations.SecureClear(sigS);
+            SecureMemoryOperations.SecureClear(prod);
+            SecureMemoryOperations.SecureClear(spongeState);
+        }
+    }
+
+    /// <summary>
+    /// Verifies an Ed448 signature using a precomputed 16-entry width-6 wNAF table for <c>-A</c> (0 B/op).
+    /// </summary>
+    internal static bool VerifyPrecomputed(
+        ReadOnlySpan<byte> message,
+        ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> publicKey57,
+        PointCached[] negAOddTable,
+        bool isSmallOrder,
+        ReadOnlySpan<byte> context)
+    {
+        if (signature.Length != Ed448Core.SIGNATURE_SIZE || isSmallOrder)
+        {
+            return false;
+        }
+
+        var rSpan = signature[..57];
+        var sSpan = signature.Slice(57, 57);
+        if (!IsCanonicalScalar(sSpan) || (rSpan[56] & 0x7F) != 0 || !IsCanonicalFieldBytes(rSpan[..56]))
+        {
+            return false;
+        }
+
+        Span<byte> kDigest = stackalloc byte[114];
+        Span<byte> checkR = stackalloc byte[57];
+        Span<uint> kScalar = stackalloc uint[14];
+        Span<uint> sScalar = stackalloc uint[14];
+        Span<ulong> spongeState = stackalloc ulong[KeccakCore.StateLanes];
+
+        BytesToScalar14(sSpan, sScalar);
+
+        var sponge = KeccakCore.KeccakStackSponge.CreateShake256(spongeState);
+        AbsorbDom4(ref sponge, context);
+        sponge.Absorb(rSpan);
+        sponge.Absorb(publicKey57);
+        sponge.Absorb(message);
+        sponge.Squeeze(kDigest);
+        sponge.Clear();
+
+        ReduceDigest114ModL(kDigest, kScalar);
+
+        DoubleScalarMultBaseAndPrecomputed(out var result, negAOddTable, kScalar, sScalar);
+        EncodePoint(in result, checkR);
+
+        if (!SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR))
+        {
+            return false;
+        }
+
+        return !IsSmallOrder(in result);
+    }
+
+    private static PointCached[] BuildOddCachedTable(in PointExt point)
+    {
+        var table = new PointCached[16];
+        var twoP = point;
+        PointDoubleExt(ref twoP);
+        ToCached(out var twoPCached, in twoP);
+        var oddP = point;
+        for (var i = 0; i < 16; i++)
+        {
+            ToCached(out table[i], in oddP);
+            if (i < 15)
+            {
+                PointAddCached(ref oddP, in twoPCached, negate: false);
+            }
+        }
+
+        return table;
+    }
+
+    private static void DoubleScalarMultBaseAndPrecomputed(
+        out PointExt r,
+        PointCached[] aTable,
+        ReadOnlySpan<uint> aScalar14,
+        ReadOnlySpan<uint> bScalar14)
+    {
+        Span<sbyte> aNaf = stackalloc sbyte[449];
+        Span<sbyte> bNaf = stackalloc sbyte[449];
+        ComputeWnaf14(aScalar14, width: 6, aNaf);
+        ComputeWnaf14(bScalar14, width: 7, bNaf);
+
+        var top = 448;
+        while (top > 0 && aNaf[top] == 0 && bNaf[top] == 0)
+        {
+            top--;
+        }
+
+        r = new PointExt { X = FeZero, Y = FeOne, Z = FeOne, T = FeZero };
+        for (var i = top; i >= 0; i--)
+        {
+            var ad = aNaf[i];
+            var bd = bNaf[i];
+            if (ad == 0 && bd == 0)
+            {
+                PointDoubleP2(ref r);
+                continue;
+            }
+
+            PointDoubleExt(ref r);
+
+            if (ad > 0)
+            {
+                PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
+            }
+            else if (ad < 0)
+            {
+                PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
+            }
+
+            if (bd > 0)
+            {
+                PointAddPrecomp(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+            }
+            else if (bd < 0)
+            {
+                PointAddPrecomp(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+            }
         }
     }
 
