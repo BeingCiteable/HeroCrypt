@@ -517,7 +517,7 @@ internal sealed partial class Ed25519Impl
         internal Fe51 X, Y, Z, T;
     }
 
-    private struct PointPrecomp
+    internal struct PointPrecomp
     {
         internal Fe51 YPlusX, YMinusX, XY2d;
     }
@@ -542,7 +542,7 @@ internal sealed partial class Ed25519Impl
     private static readonly PointPrecomp[] BaseTable;
     private static readonly PointPrecomp Base2Pow256;
 
-    // Width-6 wNAF table for verification: BaseOddTable[k] = (2k + 1) * B for k in 0..15 (1, 3, ..., 31)
+    // Width-8 wNAF table for verification: BaseOddTable[k] = (2k + 1) * B for k in 0..63 (1, 3, ..., 127)
     private static readonly PointPrecomp[] BaseOddTable;
 
     // The group order L (as little-endian bytes)
@@ -629,19 +629,8 @@ internal sealed partial class Ed25519Impl
 
         ToPrecomp(out Base2Pow256, in curBase);
 
-        // Build odd multiples [1]B, [3]B, ..., [31]B for verification wNAF
-        BaseOddTable = new PointPrecomp[16];
-        var twoB = b;
-        PointDouble(ref twoB);
-        var odd = b;
-        for (var i = 0; i < 16; i++)
-        {
-            ToPrecomp(out BaseOddTable[i], in odd);
-            if (i < 15)
-            {
-                PointAdd(ref odd, in twoB);
-            }
-        }
+        // Build odd multiples [1]B, [3]B, ..., [127]B for width-8 verification wNAF (single FeInvert)
+        BaseOddTable = BuildOddPrecompTable(in b, 64);
     }
 
     /// <summary>Derives a 32-byte public key from the given 32-byte seed.</summary>
@@ -749,14 +738,14 @@ internal sealed partial class Ed25519Impl
 
     /// <summary>
     /// Expands a 32-byte Ed25519 seed once into clamped scalar, nonce prefix, canonical public key,
-    /// and a 16-entry width-6 wNAF precomputed table for <c>-A</c>.
+    /// and a 32-entry width-7 affine wNAF precomputed table for <c>-A</c>.
     /// </summary>
     internal static void ExpandPrivateKeyForHandle(
         ReadOnlySpan<byte> seed32,
         Span<byte> scalar32,
         Span<byte> noncePrefix32,
         Span<byte> publicKey32,
-        out PointCached[] negAOddTable)
+        out PointPrecomp[] negAOddTable)
     {
         Span<byte> h = stackalloc byte[64];
         try
@@ -778,7 +767,7 @@ internal sealed partial class Ed25519Impl
             negA.Z = pA.Z;
             FeNeg(out negA.T, in pA.T);
 
-            negAOddTable = BuildOddCachedTable(in negA);
+            negAOddTable = BuildOddPrecompTable(in negA, 32);
         }
         finally
         {
@@ -787,11 +776,11 @@ internal sealed partial class Ed25519Impl
     }
 
     /// <summary>
-    /// Validates and precomputes a 16-entry width-6 wNAF table for <c>-A</c> from a raw 32-byte Ed25519 public key.
+    /// Validates and precomputes a 32-entry width-7 affine wNAF table for <c>-A</c> from a raw 32-byte Ed25519 public key.
     /// </summary>
     internal static void PreparePublicKeyForHandle(
         ReadOnlySpan<byte> rawPublicKey32,
-        out PointCached[] negAOddTable,
+        out PointPrecomp[] negAOddTable,
         out bool isSmallOrder)
     {
         if (rawPublicKey32.Length != 32 || !XEdCanonical(rawPublicKey32, signBit: true) || !UnpackNeg(out var negA, rawPublicKey32))
@@ -809,7 +798,7 @@ internal sealed partial class Ed25519Impl
         }
 
         isSmallOrder = IsSmallOrder(in negA);
-        negAOddTable = BuildOddCachedTable(in negA);
+        negAOddTable = isSmallOrder ? [] : BuildOddPrecompTable(in negA, 32);
     }
 
     /// <summary>
@@ -860,13 +849,13 @@ internal sealed partial class Ed25519Impl
     }
 
     /// <summary>
-    /// Verifies an Ed25519 signature using a precomputed 16-entry width-6 wNAF table for <c>-A</c> (0 B/op).
+    /// Verifies an Ed25519 signature using a precomputed 32-entry width-7 affine wNAF table for <c>-A</c> (0 B/op).
     /// </summary>
     internal static bool VerifyPrecomputed(
         ReadOnlySpan<byte> message,
         ReadOnlySpan<byte> signature,
         ReadOnlySpan<byte> publicKey32,
-        PointCached[] negAOddTable,
+        PointPrecomp[] negAOddTable,
         bool isSmallOrder)
     {
         if (signature.Length != 64 || isSmallOrder)
@@ -898,20 +887,56 @@ internal sealed partial class Ed25519Impl
         return !IsSmallOrder(in result);
     }
 
-    private static PointCached[] BuildOddCachedTable(in PointExt point)
+    private static PointPrecomp[] BuildOddPrecompTable(in PointExt point, int count)
     {
-        var table = new PointCached[16];
+        var table = new PointPrecomp[count];
+        Span<PointExt> points = stackalloc PointExt[count];
+        Span<Fe51> zPrefix = stackalloc Fe51[count];
+
         var twoP = point;
         PointDouble(ref twoP);
         ToCached(out var twoPCached, in twoP);
+
         var oddP = point;
-        for (var i = 0; i < 16; i++)
+        for (var i = 0; i < count; i++)
         {
-            ToCached(out table[i], in oddP);
-            if (i < 15)
+            points[i] = oddP;
+            if (i == 0)
+            {
+                zPrefix[0] = oddP.Z;
+            }
+            else
+            {
+                FeMul(out zPrefix[i], in zPrefix[i - 1], in oddP.Z);
+            }
+
+            if (i < count - 1)
             {
                 PointAddCached(ref oddP, in twoPCached, negate: false);
             }
+        }
+
+        // Montgomery batch inversion: single FeInvert for all `count` affine entries
+        FeInvert(out var zInvAcc, in zPrefix[count - 1]);
+        for (var i = count - 1; i >= 0; i--)
+        {
+            Fe51 zInv;
+            if (i == 0)
+            {
+                zInv = zInvAcc;
+            }
+            else
+            {
+                FeMul(out zInv, in zInvAcc, in zPrefix[i - 1]);
+                FeMul(out zInvAcc, in zInvAcc, in points[i].Z);
+            }
+
+            FeMul(out var x, in points[i].X, in zInv);
+            FeMul(out var y, in points[i].Y, in zInv);
+            FeAdd(out table[i].YPlusX, in y, in x);
+            FeSub(out table[i].YMinusX, in y, in x);
+            FeMul(out var xy, in x, in y);
+            FeMul(out table[i].XY2d, in xy, in ExactD2);
         }
 
         return table;
@@ -919,14 +944,14 @@ internal sealed partial class Ed25519Impl
 
     private static void DoubleScalarMultBaseAndPrecomputed(
         out PointExt r,
-        PointCached[] aTable,
+        PointPrecomp[] aTable,
         ReadOnlySpan<byte> aScalar,
         ReadOnlySpan<byte> bScalar)
     {
         Span<sbyte> aNaf = stackalloc sbyte[257];
         Span<sbyte> bNaf = stackalloc sbyte[257];
-        ComputeWnaf(aScalar, width: 6, aNaf);
-        ComputeWnaf(bScalar, width: 6, bNaf);
+        ComputeWnaf(aScalar, width: 7, aNaf);
+        ComputeWnaf(bScalar, width: 8, bNaf);
 
         var top = 256;
         while (top > 0 && aNaf[top] == 0 && bNaf[top] == 0)
@@ -947,22 +972,47 @@ internal sealed partial class Ed25519Impl
 
             PointDouble(ref r);
 
-            if (ad > 0)
+            if (ad != 0 && bd != 0)
             {
-                PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
-            }
-            else if (ad < 0)
-            {
-                PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
-            }
+                if (ad > 0)
+                {
+                    PointAddPrecomp(ref r, in aTable[(ad - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddPrecomp(ref r, in aTable[(-ad - 1) >> 1], negate: true);
+                }
 
-            if (bd > 0)
-            {
-                PointAddPrecomp(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+                if (bd > 0)
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+                }
             }
-            else if (bd < 0)
+            else if (ad != 0)
             {
-                PointAddPrecomp(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+                if (ad > 0)
+                {
+                    PointAddPrecompP2(ref r, in aTable[(ad - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddPrecompP2(ref r, in aTable[(-ad - 1) >> 1], negate: true);
+                }
+            }
+            else
+            {
+                if (bd > 0)
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+                }
             }
         }
     }
@@ -1202,41 +1252,50 @@ internal sealed partial class Ed25519Impl
         ulong b0 = b.L0, b1 = b.L1, b2 = b.L2, b3 = b.L3, b4 = b.L4;
         ulong b1_19 = b1 * 19, b2_19 = b2 * 19, b3_19 = b3 * 19, b4_19 = b4 * 19;
 
-        ulong h0Hi = Math.BigMul(a0, b0, out ulong h0Lo);
-        MulAcc(ref h0Lo, ref h0Hi, a1, b4_19);
-        MulAcc(ref h0Lo, ref h0Hi, a2, b3_19);
-        MulAcc(ref h0Lo, ref h0Hi, a3, b2_19);
-        MulAcc(ref h0Lo, ref h0Hi, a4, b1_19);
+        ulong hi = Math.BigMul(a0, b0, out ulong lo);
+        MulAcc(ref lo, ref hi, a1, b4_19);
+        MulAcc(ref lo, ref hi, a2, b3_19);
+        MulAcc(ref lo, ref hi, a3, b2_19);
+        MulAcc(ref lo, ref hi, a4, b1_19);
+        ulong r0 = lo & Mask51;
+        ulong c = (lo >> 51) | (hi << 13);
 
-        ulong h1Hi = Math.BigMul(a0, b1, out ulong h1Lo);
-        MulAcc(ref h1Lo, ref h1Hi, a1, b0);
-        MulAcc(ref h1Lo, ref h1Hi, a2, b4_19);
-        MulAcc(ref h1Lo, ref h1Hi, a3, b3_19);
-        MulAcc(ref h1Lo, ref h1Hi, a4, b2_19);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b1);
+        MulAcc(ref lo, ref hi, a1, b0);
+        MulAcc(ref lo, ref hi, a2, b4_19);
+        MulAcc(ref lo, ref hi, a3, b3_19);
+        MulAcc(ref lo, ref hi, a4, b2_19);
+        ulong r1 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h2Hi = Math.BigMul(a0, b2, out ulong h2Lo);
-        MulAcc(ref h2Lo, ref h2Hi, a1, b1);
-        MulAcc(ref h2Lo, ref h2Hi, a2, b0);
-        MulAcc(ref h2Lo, ref h2Hi, a3, b4_19);
-        MulAcc(ref h2Lo, ref h2Hi, a4, b3_19);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b2);
+        MulAcc(ref lo, ref hi, a1, b1);
+        MulAcc(ref lo, ref hi, a2, b0);
+        MulAcc(ref lo, ref hi, a3, b4_19);
+        MulAcc(ref lo, ref hi, a4, b3_19);
+        ulong r2 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h3Hi = Math.BigMul(a0, b3, out ulong h3Lo);
-        MulAcc(ref h3Lo, ref h3Hi, a1, b2);
-        MulAcc(ref h3Lo, ref h3Hi, a2, b1);
-        MulAcc(ref h3Lo, ref h3Hi, a3, b0);
-        MulAcc(ref h3Lo, ref h3Hi, a4, b4_19);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b3);
+        MulAcc(ref lo, ref hi, a1, b2);
+        MulAcc(ref lo, ref hi, a2, b1);
+        MulAcc(ref lo, ref hi, a3, b0);
+        MulAcc(ref lo, ref hi, a4, b4_19);
+        ulong r3 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h4Hi = Math.BigMul(a0, b4, out ulong h4Lo);
-        MulAcc(ref h4Lo, ref h4Hi, a1, b3);
-        MulAcc(ref h4Lo, ref h4Hi, a2, b2);
-        MulAcc(ref h4Lo, ref h4Hi, a3, b1);
-        MulAcc(ref h4Lo, ref h4Hi, a4, b0);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b4);
+        MulAcc(ref lo, ref hi, a1, b3);
+        MulAcc(ref lo, ref hi, a2, b2);
+        MulAcc(ref lo, ref hi, a3, b1);
+        MulAcc(ref lo, ref hi, a4, b0);
+        ulong r4 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
-        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
-        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
-        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
-        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
         r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
         r1 += c;
 
@@ -1271,31 +1330,40 @@ internal sealed partial class Ed25519Impl
         ulong a0_2 = a0 * 2, a1_2 = a1 * 2;
         ulong a1_38 = a1 * 38, a2_38 = a2 * 38, a3_38 = a3 * 38, a4_19 = a4 * 19;
 
-        ulong h0Hi = Math.BigMul(a0, a0, out ulong h0Lo);
-        MulAcc(ref h0Lo, ref h0Hi, a1_38, a4);
-        MulAcc(ref h0Lo, ref h0Hi, a2_38, a3);
+        ulong hi = Math.BigMul(a0, a0, out ulong lo);
+        MulAcc(ref lo, ref hi, a1_38, a4);
+        MulAcc(ref lo, ref hi, a2_38, a3);
+        ulong r0 = lo & Mask51;
+        ulong c = (lo >> 51) | (hi << 13);
 
-        ulong h1Hi = Math.BigMul(a0_2, a1, out ulong h1Lo);
-        MulAcc(ref h1Lo, ref h1Hi, a2_38, a4);
-        MulAcc(ref h1Lo, ref h1Hi, a3 * 19, a3);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a1);
+        MulAcc(ref lo, ref hi, a2_38, a4);
+        MulAcc(ref lo, ref hi, a3 * 19, a3);
+        ulong r1 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h2Hi = Math.BigMul(a0_2, a2, out ulong h2Lo);
-        MulAcc(ref h2Lo, ref h2Hi, a1, a1);
-        MulAcc(ref h2Lo, ref h2Hi, a3_38, a4);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a2);
+        MulAcc(ref lo, ref hi, a1, a1);
+        MulAcc(ref lo, ref hi, a3_38, a4);
+        ulong r2 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h3Hi = Math.BigMul(a0_2, a3, out ulong h3Lo);
-        MulAcc(ref h3Lo, ref h3Hi, a1_2, a2);
-        MulAcc(ref h3Lo, ref h3Hi, a4_19, a4);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a3);
+        MulAcc(ref lo, ref hi, a1_2, a2);
+        MulAcc(ref lo, ref hi, a4_19, a4);
+        ulong r3 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h4Hi = Math.BigMul(a0_2, a4, out ulong h4Lo);
-        MulAcc(ref h4Lo, ref h4Hi, a1_2, a3);
-        MulAcc(ref h4Lo, ref h4Hi, a2, a2);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a4);
+        MulAcc(ref lo, ref hi, a1_2, a3);
+        MulAcc(ref lo, ref hi, a2, a2);
+        ulong r4 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
-        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
-        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
-        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
-        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
         r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
         r1 += c;
 
@@ -1561,6 +1629,36 @@ internal sealed partial class Ed25519Impl
         FeMul(out r.T, in e, in h);
     }
 
+    private static void PointAddPrecompP2(ref PointExt r, in PointPrecomp q, bool negate)
+    {
+        FeSub2P(out var ymx1, in r.Y, in r.X);
+        FeAdd(out var ypx1, in r.Y, in r.X);
+        Fe51 a, b, f, g;
+        FeMul(out var c, in r.T, in q.XY2d);
+        FeAdd(out var d, in r.Z, in r.Z);
+        if (negate)
+        {
+            FeMul(out a, in ymx1, in q.YPlusX);
+            FeMul(out b, in ypx1, in q.YMinusX);
+            FeAdd(out f, in d, in c);
+            FeSub2P(out g, in d, in c);
+        }
+        else
+        {
+            FeMul(out a, in ymx1, in q.YMinusX);
+            FeMul(out b, in ypx1, in q.YPlusX);
+            FeSub2P(out f, in d, in c);
+            FeAdd(out g, in d, in c);
+        }
+
+        FeSub2P(out var e, in b, in a);
+        FeAdd(out var h, in b, in a);
+
+        FeMul(out r.X, in e, in f);
+        FeMul(out r.Y, in g, in h);
+        FeMul(out r.Z, in f, in g);
+    }
+
     private static void PointAddCached(ref PointExt r, in PointCached q, bool negate)
     {
         FeSub2P(out var ymx1, in r.Y, in r.X);
@@ -1591,6 +1689,37 @@ internal sealed partial class Ed25519Impl
         FeMul(out r.Y, in g, in h);
         FeMul(out r.Z, in f, in g);
         FeMul(out r.T, in e, in h);
+    }
+
+    private static void PointAddCachedP2(ref PointExt r, in PointCached q, bool negate)
+    {
+        FeSub2P(out var ymx1, in r.Y, in r.X);
+        FeAdd(out var ypx1, in r.Y, in r.X);
+        Fe51 a, b, f, g;
+        FeMul(out var c, in r.T, in q.T2d);
+        FeMul(out var d0, in r.Z, in q.Z);
+        FeAdd(out var d, in d0, in d0);
+        if (negate)
+        {
+            FeMul(out a, in ymx1, in q.YPlusX);
+            FeMul(out b, in ypx1, in q.YMinusX);
+            FeAdd(out f, in d, in c);
+            FeSub2P(out g, in d, in c);
+        }
+        else
+        {
+            FeMul(out a, in ymx1, in q.YMinusX);
+            FeMul(out b, in ypx1, in q.YPlusX);
+            FeSub2P(out f, in d, in c);
+            FeAdd(out g, in d, in c);
+        }
+
+        FeSub2P(out var e, in b, in a);
+        FeAdd(out var h, in b, in a);
+
+        FeMul(out r.X, in e, in f);
+        FeMul(out r.Y, in g, in h);
+        FeMul(out r.Z, in f, in g);
     }
 
     private static void PointAdd(ref PointExt r, in PointExt q)
@@ -1763,7 +1892,7 @@ internal sealed partial class Ed25519Impl
     }
 
     /// <summary>
-    /// Variable-time width-5/6 wNAF Strauss double-scalar multiplication <c>[s]B + [a]A</c>
+    /// Variable-time width-5/8 wNAF Strauss double-scalar multiplication <c>[s]B + [a]A</c>
     /// for public signature verification inputs only.
     /// </summary>
     private static void DoubleScalarMultBaseAndPoint(
@@ -1775,7 +1904,7 @@ internal sealed partial class Ed25519Impl
         Span<sbyte> aNaf = stackalloc sbyte[257];
         Span<sbyte> bNaf = stackalloc sbyte[257];
         ComputeWnaf(aScalar, width: 5, aNaf);
-        ComputeWnaf(bScalar, width: 6, bNaf);
+        ComputeWnaf(bScalar, width: 8, bNaf);
 
         // Precompute odd multiples [1]A, [3]A, ..., [15]A
         Span<PointCached> aTable = stackalloc PointCached[8];
@@ -1811,22 +1940,47 @@ internal sealed partial class Ed25519Impl
 
             PointDouble(ref r);
 
-            if (ad > 0)
+            if (ad != 0 && bd != 0)
             {
-                PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
-            }
-            else if (ad < 0)
-            {
-                PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
-            }
+                if (ad > 0)
+                {
+                    PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
+                }
 
-            if (bd > 0)
-            {
-                PointAddPrecomp(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+                if (bd > 0)
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+                }
             }
-            else if (bd < 0)
+            else if (ad != 0)
             {
-                PointAddPrecomp(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+                if (ad > 0)
+                {
+                    PointAddCachedP2(ref r, in aTable[(ad - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddCachedP2(ref r, in aTable[(-ad - 1) >> 1], negate: true);
+                }
+            }
+            else
+            {
+                if (bd > 0)
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+                }
+                else
+                {
+                    PointAddPrecompP2(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+                }
             }
         }
     }

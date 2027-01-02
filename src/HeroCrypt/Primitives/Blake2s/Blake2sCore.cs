@@ -1,4 +1,7 @@
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using HeroCrypt.Polyfills;
 using HeroCrypt.Security;
 
@@ -257,8 +260,6 @@ internal sealed class Blake2sCore
         Span<uint> h = stackalloc uint[8];
         Span<byte> paramBytes = stackalloc byte[32];
         Span<byte> buffer = stackalloc byte[BlockSize];
-        Span<uint> m = stackalloc uint[16];
-        Span<uint> v = stackalloc uint[16];
         Span<byte> lastBytes = stackalloc byte[4];
 
         try
@@ -275,13 +276,13 @@ internal sealed class Blake2sCore
                 if (input.IsEmpty)
                 {
                     bytesCompressed = BlockSize;
-                    Compress(h, buffer, bytesCompressed, isLastBlock: true, m, v);
+                    Compress(h, buffer, bytesCompressed, isLastBlock: true);
                     WriteOutput(h, destination, outputLength, lastBytes);
                     return;
                 }
 
                 bytesCompressed = BlockSize;
-                Compress(h, buffer, bytesCompressed, isLastBlock: false, m, v);
+                Compress(h, buffer, bytesCompressed, isLastBlock: false);
             }
 
             var offset = 0;
@@ -289,7 +290,7 @@ internal sealed class Blake2sCore
             while (remaining > BlockSize)
             {
                 bytesCompressed += BlockSize;
-                Compress(h, input.Slice(offset, BlockSize), bytesCompressed, isLastBlock: false, m, v);
+                Compress(h, input.Slice(offset, BlockSize), bytesCompressed, isLastBlock: false);
                 offset += BlockSize;
                 remaining -= BlockSize;
             }
@@ -301,7 +302,7 @@ internal sealed class Blake2sCore
             }
 
             bytesCompressed += (ulong)remaining;
-            Compress(h, buffer, bytesCompressed, isLastBlock: true, m, v);
+            Compress(h, buffer, bytesCompressed, isLastBlock: true);
 
             WriteOutput(h, destination, outputLength, lastBytes);
         }
@@ -310,8 +311,6 @@ internal sealed class Blake2sCore
             SecureMemoryOperations.SecureClear(h);
             SecureMemoryOperations.SecureClear(paramBytes);
             SecureMemoryOperations.SecureClear(buffer);
-            SecureMemoryOperations.SecureClear(m);
-            SecureMemoryOperations.SecureClear(v);
             SecureMemoryOperations.SecureClear(lastBytes);
         }
     }
@@ -337,59 +336,219 @@ internal sealed class Blake2sCore
         Span<uint> h,
         ReadOnlySpan<byte> messageBlock,
         ulong bytesCompressed,
-        bool isLastBlock,
-        Span<uint> m,
-        Span<uint> v)
+        bool isLastBlock)
     {
-        for (var i = 0; i < 16; i++)
+#if NET8_0_OR_GREATER
+        uint m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15;
+        if (BitConverter.IsLittleEndian)
         {
-            m[i] = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, i * 4);
+            ref var blockRef = ref MemoryMarshal.GetReference(messageBlock);
+            m0 = Unsafe.ReadUnaligned<uint>(ref blockRef);
+            m1 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 4));
+            m2 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 8));
+            m3 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 12));
+            m4 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 16));
+            m5 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 20));
+            m6 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 24));
+            m7 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 28));
+            m8 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 32));
+            m9 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 36));
+            m10 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 40));
+            m11 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 44));
+            m12 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 48));
+            m13 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 52));
+            m14 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 56));
+            m15 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref blockRef, 60));
         }
-
-        h.CopyTo(v);
-        Blake2sIv.AsSpan().CopyTo(v.Slice(8, 8));
-
-        v[12] ^= (uint)bytesCompressed;
-        v[13] ^= (uint)(bytesCompressed >> 32);
-        if (isLastBlock)
+        else
         {
-            v[14] ^= 0xFFFFFFFFu;
+            m0 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 0);
+            m1 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 4);
+            m2 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 8);
+            m3 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 12);
+            m4 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 16);
+            m5 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 20);
+            m6 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 24);
+            m7 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 28);
+            m8 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 32);
+            m9 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 36);
+            m10 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 40);
+            m11 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 44);
+            m12 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 48);
+            m13 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 52);
+            m14 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 56);
+            m15 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 60);
         }
+#else
+        var m0 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 0);
+        var m1 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 4);
+        var m2 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 8);
+        var m3 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 12);
+        var m4 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 16);
+        var m5 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 20);
+        var m6 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 24);
+        var m7 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 28);
+        var m8 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 32);
+        var m9 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 36);
+        var m10 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 40);
+        var m11 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 44);
+        var m12 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 48);
+        var m13 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 52);
+        var m14 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 56);
+        var m15 = BinaryHelpers.ReadUInt32LittleEndian(messageBlock, 60);
+#endif
 
-        for (var round = 0; round < 10; round++)
-        {
-            // Column step
-            G(v, 0, 4, 8, 12, m[Blake2sSigma[round, 0]], m[Blake2sSigma[round, 1]]);
-            G(v, 1, 5, 9, 13, m[Blake2sSigma[round, 2]], m[Blake2sSigma[round, 3]]);
-            G(v, 2, 6, 10, 14, m[Blake2sSigma[round, 4]], m[Blake2sSigma[round, 5]]);
-            G(v, 3, 7, 11, 15, m[Blake2sSigma[round, 6]], m[Blake2sSigma[round, 7]]);
+        var v0 = h[0];
+        var v1 = h[1];
+        var v2 = h[2];
+        var v3 = h[3];
+        var v4 = h[4];
+        var v5 = h[5];
+        var v6 = h[6];
+        var v7 = h[7];
+        var v8 = 0x6a09e667u;
+        var v9 = 0xbb67ae85u;
+        var v10 = 0x3c6ef372u;
+        var v11 = 0xa54ff53au;
+        var v12 = 0x510e527fu ^ (uint)bytesCompressed;
+        var v13 = 0x9b05688cu ^ (uint)(bytesCompressed >> 32);
+        var v14 = isLastBlock ? (0x1f83d9abu ^ 0xFFFFFFFFu) : 0x1f83d9abu;
+        var v15 = 0x5be0cd19u;
 
-            // Diagonal step
-            G(v, 0, 5, 10, 15, m[Blake2sSigma[round, 8]], m[Blake2sSigma[round, 9]]);
-            G(v, 1, 6, 11, 12, m[Blake2sSigma[round, 10]], m[Blake2sSigma[round, 11]]);
-            G(v, 2, 7, 8, 13, m[Blake2sSigma[round, 12]], m[Blake2sSigma[round, 13]]);
-            G(v, 3, 4, 9, 14, m[Blake2sSigma[round, 14]], m[Blake2sSigma[round, 15]]);
-        }
+        // Round 0: { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }
+        G(ref v0, ref v4, ref v8, ref v12, m0, m1);
+        G(ref v1, ref v5, ref v9, ref v13, m2, m3);
+        G(ref v2, ref v6, ref v10, ref v14, m4, m5);
+        G(ref v3, ref v7, ref v11, ref v15, m6, m7);
+        G(ref v0, ref v5, ref v10, ref v15, m8, m9);
+        G(ref v1, ref v6, ref v11, ref v12, m10, m11);
+        G(ref v2, ref v7, ref v8, ref v13, m12, m13);
+        G(ref v3, ref v4, ref v9, ref v14, m14, m15);
 
-        for (var i = 0; i < 8; i++)
-        {
-            h[i] ^= v[i] ^ v[i + 8];
-        }
+        // Round 1: { 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3 }
+        G(ref v0, ref v4, ref v8, ref v12, m14, m10);
+        G(ref v1, ref v5, ref v9, ref v13, m4, m8);
+        G(ref v2, ref v6, ref v10, ref v14, m9, m15);
+        G(ref v3, ref v7, ref v11, ref v15, m13, m6);
+        G(ref v0, ref v5, ref v10, ref v15, m1, m12);
+        G(ref v1, ref v6, ref v11, ref v12, m0, m2);
+        G(ref v2, ref v7, ref v8, ref v13, m11, m7);
+        G(ref v3, ref v4, ref v9, ref v14, m5, m3);
+
+        // Round 2: { 11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4 }
+        G(ref v0, ref v4, ref v8, ref v12, m11, m8);
+        G(ref v1, ref v5, ref v9, ref v13, m12, m0);
+        G(ref v2, ref v6, ref v10, ref v14, m5, m2);
+        G(ref v3, ref v7, ref v11, ref v15, m15, m13);
+        G(ref v0, ref v5, ref v10, ref v15, m10, m14);
+        G(ref v1, ref v6, ref v11, ref v12, m3, m6);
+        G(ref v2, ref v7, ref v8, ref v13, m7, m1);
+        G(ref v3, ref v4, ref v9, ref v14, m9, m4);
+
+        // Round 3: { 7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8 }
+        G(ref v0, ref v4, ref v8, ref v12, m7, m9);
+        G(ref v1, ref v5, ref v9, ref v13, m3, m1);
+        G(ref v2, ref v6, ref v10, ref v14, m13, m12);
+        G(ref v3, ref v7, ref v11, ref v15, m11, m14);
+        G(ref v0, ref v5, ref v10, ref v15, m2, m6);
+        G(ref v1, ref v6, ref v11, ref v12, m5, m10);
+        G(ref v2, ref v7, ref v8, ref v13, m4, m0);
+        G(ref v3, ref v4, ref v9, ref v14, m15, m8);
+
+        // Round 4: { 9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13 }
+        G(ref v0, ref v4, ref v8, ref v12, m9, m0);
+        G(ref v1, ref v5, ref v9, ref v13, m5, m7);
+        G(ref v2, ref v6, ref v10, ref v14, m2, m4);
+        G(ref v3, ref v7, ref v11, ref v15, m10, m15);
+        G(ref v0, ref v5, ref v10, ref v15, m14, m1);
+        G(ref v1, ref v6, ref v11, ref v12, m11, m12);
+        G(ref v2, ref v7, ref v8, ref v13, m6, m8);
+        G(ref v3, ref v4, ref v9, ref v14, m3, m13);
+
+        // Round 5: { 2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9 }
+        G(ref v0, ref v4, ref v8, ref v12, m2, m12);
+        G(ref v1, ref v5, ref v9, ref v13, m6, m10);
+        G(ref v2, ref v6, ref v10, ref v14, m0, m11);
+        G(ref v3, ref v7, ref v11, ref v15, m8, m3);
+        G(ref v0, ref v5, ref v10, ref v15, m4, m13);
+        G(ref v1, ref v6, ref v11, ref v12, m7, m5);
+        G(ref v2, ref v7, ref v8, ref v13, m15, m14);
+        G(ref v3, ref v4, ref v9, ref v14, m1, m9);
+
+        // Round 6: { 12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11 }
+        G(ref v0, ref v4, ref v8, ref v12, m12, m5);
+        G(ref v1, ref v5, ref v9, ref v13, m1, m15);
+        G(ref v2, ref v6, ref v10, ref v14, m14, m13);
+        G(ref v3, ref v7, ref v11, ref v15, m4, m10);
+        G(ref v0, ref v5, ref v10, ref v15, m0, m7);
+        G(ref v1, ref v6, ref v11, ref v12, m6, m3);
+        G(ref v2, ref v7, ref v8, ref v13, m9, m2);
+        G(ref v3, ref v4, ref v9, ref v14, m8, m11);
+
+        // Round 7: { 13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10 }
+        G(ref v0, ref v4, ref v8, ref v12, m13, m11);
+        G(ref v1, ref v5, ref v9, ref v13, m7, m14);
+        G(ref v2, ref v6, ref v10, ref v14, m12, m1);
+        G(ref v3, ref v7, ref v11, ref v15, m3, m9);
+        G(ref v0, ref v5, ref v10, ref v15, m5, m0);
+        G(ref v1, ref v6, ref v11, ref v12, m15, m4);
+        G(ref v2, ref v7, ref v8, ref v13, m8, m6);
+        G(ref v3, ref v4, ref v9, ref v14, m2, m10);
+
+        // Round 8: { 6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5 }
+        G(ref v0, ref v4, ref v8, ref v12, m6, m15);
+        G(ref v1, ref v5, ref v9, ref v13, m14, m9);
+        G(ref v2, ref v6, ref v10, ref v14, m11, m3);
+        G(ref v3, ref v7, ref v11, ref v15, m0, m8);
+        G(ref v0, ref v5, ref v10, ref v15, m12, m2);
+        G(ref v1, ref v6, ref v11, ref v12, m13, m7);
+        G(ref v2, ref v7, ref v8, ref v13, m1, m4);
+        G(ref v3, ref v4, ref v9, ref v14, m10, m5);
+
+        // Round 9: { 10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0 }
+        G(ref v0, ref v4, ref v8, ref v12, m10, m2);
+        G(ref v1, ref v5, ref v9, ref v13, m8, m4);
+        G(ref v2, ref v6, ref v10, ref v14, m7, m6);
+        G(ref v3, ref v7, ref v11, ref v15, m1, m5);
+        G(ref v0, ref v5, ref v10, ref v15, m15, m11);
+        G(ref v1, ref v6, ref v11, ref v12, m9, m14);
+        G(ref v2, ref v7, ref v8, ref v13, m3, m12);
+        G(ref v3, ref v4, ref v9, ref v14, m13, m0);
+
+        h[0] ^= v0 ^ v8;
+        h[1] ^= v1 ^ v9;
+        h[2] ^= v2 ^ v10;
+        h[3] ^= v3 ^ v11;
+        h[4] ^= v4 ^ v12;
+        h[5] ^= v5 ^ v13;
+        h[6] ^= v6 ^ v14;
+        h[7] ^= v7 ^ v15;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void G(Span<uint> v, int a, int b, int c, int d, uint x, uint y)
+    private static void G(ref uint a, ref uint b, ref uint c, ref uint d, uint x, uint y)
     {
         unchecked
         {
-            v[a] = v[a] + v[b] + x;
-            v[d] = BitOperations.RotateRight(v[d] ^ v[a], 16);
-            v[c] = v[c] + v[d];
-            v[b] = BitOperations.RotateRight(v[b] ^ v[c], 12);
-            v[a] = v[a] + v[b] + y;
-            v[d] = BitOperations.RotateRight(v[d] ^ v[a], 8);
-            v[c] = v[c] + v[d];
-            v[b] = BitOperations.RotateRight(v[b] ^ v[c], 7);
+#if NET5_0_OR_GREATER
+            a = a + b + x;
+            d = System.Numerics.BitOperations.RotateRight(d ^ a, 16);
+            c += d;
+            b = System.Numerics.BitOperations.RotateRight(b ^ c, 12);
+            a = a + b + y;
+            d = System.Numerics.BitOperations.RotateRight(d ^ a, 8);
+            c += d;
+            b = System.Numerics.BitOperations.RotateRight(b ^ c, 7);
+#else
+            a = a + b + x;
+            d = BitOperations.RotateRight(d ^ a, 16);
+            c += d;
+            b = BitOperations.RotateRight(b ^ c, 12);
+            a = a + b + y;
+            d = BitOperations.RotateRight(d ^ a, 8);
+            c += d;
+            b = BitOperations.RotateRight(b ^ c, 7);
+#endif
         }
     }
 
@@ -400,8 +559,6 @@ internal sealed class Blake2sCore
     {
         private readonly uint[] h = new uint[8];
         private readonly byte[] buffer = new byte[BlockSize];
-        private readonly uint[] m = new uint[16];
-        private readonly uint[] v = new uint[16];
         private readonly int outputLength;
         private int bufferLength;
         private ulong bytesCompressed;
@@ -449,7 +606,7 @@ internal sealed class Blake2sCore
             if (bufferLength == BlockSize)
             {
                 bytesCompressed += BlockSize;
-                Compress(h, buffer, bytesCompressed, isLastBlock: false, m, v);
+                Compress(h, buffer, bytesCompressed, isLastBlock: false);
                 bufferLength = 0;
             }
 
@@ -463,7 +620,7 @@ internal sealed class Blake2sCore
                 if (bufferLength == BlockSize && offset < data.Length)
                 {
                     bytesCompressed += BlockSize;
-                    Compress(h, buffer, bytesCompressed, isLastBlock: false, m, v);
+                    Compress(h, buffer, bytesCompressed, isLastBlock: false);
                     bufferLength = 0;
                 }
             }
@@ -471,7 +628,7 @@ internal sealed class Blake2sCore
             while (data.Length - offset > BlockSize)
             {
                 bytesCompressed += BlockSize;
-                Compress(h, data.Slice(offset, BlockSize), bytesCompressed, isLastBlock: false, m, v);
+                Compress(h, data.Slice(offset, BlockSize), bytesCompressed, isLastBlock: false);
                 offset += BlockSize;
             }
 
@@ -499,7 +656,7 @@ internal sealed class Blake2sCore
                 }
 
                 bytesCompressed += (ulong)bufferLength;
-                Compress(h, buffer, bytesCompressed, isLastBlock: true, m, v);
+                Compress(h, buffer, bytesCompressed, isLastBlock: true);
                 WriteOutput(h, result, outputLength, lastBytes);
                 return result;
             }
@@ -519,8 +676,6 @@ internal sealed class Blake2sCore
 
             SecureMemoryOperations.SecureClear(h);
             SecureMemoryOperations.SecureClear(buffer);
-            SecureMemoryOperations.SecureClear(m);
-            SecureMemoryOperations.SecureClear(v);
             disposed = true;
         }
     }
