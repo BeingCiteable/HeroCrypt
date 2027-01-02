@@ -1,3 +1,6 @@
+#if !NETSTANDARD
+using System.Collections.Concurrent;
+#endif
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -16,9 +19,11 @@ namespace HeroCrypt.Operations;
 /// <para>
 /// Import once via <see cref="ImportKey"/> (or <see cref="Crypto.ImportAesGcmKeyHandle"/>) and reuse
 /// across hot-path encryption and decryption calls. On .NET 8+, <see cref="TryEncrypt"/> and
-/// <see cref="TryDecrypt"/> delegate directly to a cached BCL <c>System.Security.Cryptography.AesGcm</c>
-/// instance with zero heap allocations (0 B/op). On .NET Standard 2.0/2.1, operations execute on
-/// HeroCrypt's constant-time pure-managed <c>ManagedAesGcm</c> implementation.
+/// <see cref="TryDecrypt"/> borrow a BCL <c>System.Security.Cryptography.AesGcm</c> instance from a
+/// lock-free fast slot (backed by a bounded overflow pool for concurrent callers) so each instance is
+/// used exclusively by one call at a time with zero heap allocations (0 B/op) on uncontended paths.
+/// On .NET Standard 2.0/2.1, operations execute on HeroCrypt's constant-time pure-managed
+/// <c>ManagedAesGcm</c> implementation.
 /// </para>
 /// <para>
 /// Thread-safe for concurrent <see cref="TryEncrypt"/> and <see cref="TryDecrypt"/> calls.
@@ -34,16 +39,20 @@ public sealed class AesGcmKeyHandle : IDisposable
     private const int MaxTagSize = 16;
 
 #if !NETSTANDARD
-    private AesGcm? aesGcm;
-#else
-    private byte[]? keyBytes;
+    private static readonly int MaxOverflowInstances = Math.Max(4, Environment.ProcessorCount * 2);
+
+    private AesGcm? fastSlot;
+    private ConcurrentBag<AesGcm>? overflowPool;
+    private int overflowCount;
 #endif
+    private byte[]? keyBytes;
     private HandleRefCount refCount = HandleRefCount.Create();
 
 #if !NETSTANDARD
-    private AesGcmKeyHandle(AesGcm aesGcm, int keySizeInBits, int tagSizeInBytes)
+    private AesGcmKeyHandle(AesGcm aesGcm, byte[] keyBytes, int keySizeInBits, int tagSizeInBytes)
     {
-        this.aesGcm = aesGcm;
+        fastSlot = aesGcm;
+        this.keyBytes = keyBytes;
         KeySizeInBits = keySizeInBits;
         TagSizeInBytes = tagSizeInBytes;
     }
@@ -102,7 +111,7 @@ public sealed class AesGcmKeyHandle : IDisposable
 
 #if !NETSTANDARD
         var instance = new AesGcm(key, tagSizeInBytes);
-        return new AesGcmKeyHandle(instance, keySizeBits, tagSizeInBytes);
+        return new AesGcmKeyHandle(instance, key.ToArray(), keySizeBits, tagSizeInBytes);
 #else
         return new AesGcmKeyHandle(key.ToArray(), keySizeBits, tagSizeInBytes);
 #endif
@@ -141,7 +150,15 @@ public sealed class AesGcmKeyHandle : IDisposable
             }
 
 #if !NETSTANDARD
-            aesGcm!.Encrypt(nonce, plaintext, ciphertext[..plaintext.Length], tag[..TagSizeInBytes], associatedData);
+            var cipher = RentCipher();
+            try
+            {
+                cipher.Encrypt(nonce, plaintext, ciphertext[..plaintext.Length], tag[..TagSizeInBytes], associatedData);
+            }
+            finally
+            {
+                ReturnCipher(cipher);
+            }
 #else
             ManagedAesGcm.Encrypt(keyBytes!, nonce, plaintext, ciphertext[..plaintext.Length], tag[..TagSizeInBytes], associatedData);
 #endif
@@ -199,15 +216,20 @@ public sealed class AesGcmKeyHandle : IDisposable
             }
 
 #if !NETSTANDARD
+            var cipher = RentCipher();
             try
             {
-                aesGcm!.Decrypt(nonce, ciphertext, tag, plaintextOut, associatedData);
+                cipher.Decrypt(nonce, ciphertext, tag, plaintextOut, associatedData);
                 return true;
             }
             catch (CryptographicException)
             {
                 SecureMemoryOperations.SecureClear(plaintextOut);
                 return false;
+            }
+            finally
+            {
+                ReturnCipher(cipher);
             }
 #else
             return ManagedAesGcm.TryDecrypt(keyBytes!, nonce, ciphertext, tag, plaintextOut, associatedData);
@@ -236,15 +258,67 @@ public sealed class AesGcmKeyHandle : IDisposable
     private void ReleaseResources()
     {
 #if !NETSTANDARD
-        Interlocked.Exchange(ref aesGcm, null)?.Dispose();
-#else
+        Interlocked.Exchange(ref fastSlot, null)?.Dispose();
+        var pool = Interlocked.Exchange(ref overflowPool, null);
+        if (pool != null)
+        {
+            while (pool.TryTake(out var instance))
+            {
+                instance.Dispose();
+            }
+        }
+#endif
         var bytes = Interlocked.Exchange(ref keyBytes, null);
         if (bytes != null)
         {
             SecureMemoryOperations.SecureClear(bytes);
         }
-#endif
     }
+
+#if !NETSTANDARD
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private AesGcm RentCipher()
+    {
+        var instance = Interlocked.Exchange(ref fastSlot, null);
+        if (instance != null)
+        {
+            return instance;
+        }
+
+        if (Volatile.Read(ref overflowPool) is { } pool && pool.TryTake(out instance))
+        {
+            Interlocked.Decrement(ref overflowCount);
+            return instance;
+        }
+
+        return new AesGcm(keyBytes!.AsSpan(), TagSizeInBytes);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ReturnCipher(AesGcm instance)
+    {
+        if (Interlocked.CompareExchange(ref fastSlot, instance, null) == null)
+        {
+            return;
+        }
+
+        if (Interlocked.Increment(ref overflowCount) <= MaxOverflowInstances)
+        {
+            var pool = Volatile.Read(ref overflowPool);
+            if (pool == null)
+            {
+                var created = new ConcurrentBag<AesGcm>();
+                pool = Interlocked.CompareExchange(ref overflowPool, created, null) ?? created;
+            }
+
+            pool.Add(instance);
+            return;
+        }
+
+        Interlocked.Decrement(ref overflowCount);
+        instance.Dispose();
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ValidateNonce(ReadOnlySpan<byte> nonce)
