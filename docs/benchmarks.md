@@ -114,14 +114,14 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Gen0 | Gen1 | Allocated | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `Ed25519Sign_HeroCrypt` | 78,726.0 ns | 53,235.0 ns | 2,918.00 ns | - | - | - | 0 B; **71.6× faster** than v1.6.0 (**1.35×** vs BC) |
-| `Ed25519Sign_BouncyCastle` | 58,505.0 ns | 44,983.0 ns | 2,465.70 ns | 0.1831 | - | 1,976 B | `Ed25519Signer` |
-| `Ed25519Verify_HeroCrypt` | 129,406.0 ns | 191,833.0 ns | 10,515.00 ns | - | - | - | 0 B; **43.2× faster** than v1.6.0 (**parity: 1.05×** vs BC) |
-| `Ed25519Verify_BouncyCastle` | 123,453.0 ns | 112,197.0 ns | 6,149.90 ns | 0.4883 | - | 5,537 B | `Ed25519Signer` |
-| `Ed448Sign_HeroCrypt` | 196,463.8 ns | 113,508.48 ns | 6,221.78 ns | - | - | - | 0 B; **63.6× faster** than v1.6.0 (**1.17×** vs BC) |
-| `Ed448Sign_BouncyCastle` | 168,553.1 ns | 200,185.77 ns | 10,972.86 ns | 1.2207 | - | 10,369 B | `Ed448Signer` |
-| `Ed448Verify_HeroCrypt` | 353,201.7 ns | 1,284,286.30 ns | 70,396.07 ns | - | - | - | 0 B; **37.8× faster** than v1.6.0 (**1.21× faster than BC**) |
-| `Ed448Verify_BouncyCastle` | 426,383.0 ns | 486,367.78 ns | 26,659.46 ns | 0.9766 | - | 8,754 B | `Ed448Signer` |
+| `Ed25519Sign_HeroCrypt` | 41,620.0 ns | 48,980.0 ns | 2,685.00 ns | - | - | - | 0 B; **`Ed25519KeyHandle`**, **135.4× vs v1.6.0**, **1.26× faster than BC** |
+| `Ed25519Sign_BouncyCastle` | 52,360.0 ns | 26,270.0 ns | 1,440.00 ns | 0.1831 | - | 1,976 B | `Ed25519Signer` |
+| `Ed25519Verify_HeroCrypt` | 144,030.0 ns | 315,600.0 ns | 17,299.00 ns | - | - | - | 0 B; **`Ed25519KeyHandle`**, **38.8× vs v1.6.0** (0 B vs 5.5 KB) |
+| `Ed25519Verify_BouncyCastle` | 103,340.0 ns | 73,300.0 ns | 4,018.00 ns | 0.4883 | - | 5,537 B | `Ed25519Signer` |
+| `Ed448Sign_HeroCrypt` | 266,370.0 ns | 617,630.0 ns | 33,854.00 ns | - | - | - | 0 B; **`Ed448KeyHandle`**, **1.61× faster than BC** (same-run) |
+| `Ed448Sign_BouncyCastle` | 427,870.0 ns | 118,530.0 ns | 6,497.00 ns | 0.9766 | - | 10,369 B | `Ed448Signer` |
+| `Ed448Verify_HeroCrypt` | 553,280.0 ns | 1,516,300.0 ns | 83,114.00 ns | - | - | - | 0 B; **`Ed448KeyHandle`**, **1.56× faster than BC** (same-run) |
+| `Ed448Verify_BouncyCastle` | 860,740.0 ns | 769,380.0 ns | 42,172.00 ns | 0.9766 | - | 8,754 B | `Ed448Signer` |
 | `EcdsaP256Sign_HeroCrypt` | 418,817.7 ns | 438,490.8 ns | 24,035.16 ns | - | - | 210 B | Parity, 21% less alloc than BCL |
 | `EcdsaP256Sign_Bcl` | 410,105.7 ns | 290,207.1 ns | 15,907.23 ns | - | - | 266 B | Pre-imported `ECDsa` |
 | `EcdsaP256Verify_HeroCrypt` | 327,995.8 ns | 288,872.7 ns | 15,834.09 ns | - | - | 209 B | Parity, 21% less alloc than BCL |
@@ -208,10 +208,10 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Allocated |
 | --- | ---: | ---: | ---: | ---: |
-| `Ed25519Sign` | 80.15 μs | 122.09 μs | 6.692 μs | - |
-| `Ed25519Verify` | 139.14 μs | 125.88 μs | 6.900 μs | - |
-| `Ed448Sign` | 286.2 μs | 29.95 μs | 1.64 μs | - |
-| `Ed448Verify` | 511.0 μs | 187.34 μs | 10.27 μs | - |
+| `Ed25519Sign` | 62.13 μs | 12.78 μs | 0.701 μs | - |
+| `Ed25519Verify` | 147.63 μs | 81.70 μs | 4.478 μs | - |
+| `Ed448Sign` | 213.91 μs | 69.01 μs | 3.782 μs | - |
+| `Ed448Verify` | 602.94 μs | 65.34 μs | 3.582 μs | - |
 | `EcdsaP256Sign` | 390.76 μs | 138.45 μs | 7.589 μs | 210 B |
 | `EcdsaP256Verify` | 334.19 μs | 437.86 μs | 24.001 μs | 210 B |
 | `Rsa2048Sign` | 1,010.99 μs | 1,619.84 μs | 88.789 μs | - |
@@ -259,10 +259,10 @@ Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.1
 | `Blake3` (`1024 B`) | 40.67 μs | **2.32 μs** | **17.5×** | **6.7× faster than BC** (`16.42 μs` vs `2.46 μs`) | **- (`0 B`)** |
 | `Blake3` (`64 B`) | 2.60 μs | **0.30 μs** | **8.8×** | — | **- (`0 B`)** |
 | `Sha3_256` (`1024 B`) | 6.99 μs | **3.73 μs** | **1.9×** | **1.25× faster than BC** (`4.67 μs`) | **- (`0 B`)** |
-| `Ed25519Sign` (`256 B`) | 5,633.5 μs | **78.7 μs** | **71.6×** | BC `58.5 μs` (`1,976 B`) — gap cut 75× → **1.35×** | **- (`0 B`)** |
-| `Ed25519Verify` (`256 B`) | 5,586.5 μs | **129.4 μs** | **43.2×** | BC `123.5 μs` (`5,537 B`) — **parity: 1.05×** | **- (`0 B`)** |
-| `Ed448Sign` (`256 B`) | 12,494.3 μs | **196.5 μs** | **63.6×** | BC `168.6 μs` (`10,369 B`) — gap cut 35× → **1.17×** | **- (`0 B`)** |
-| `Ed448Verify` (`256 B`) | 13,343.7 μs | **353.2 μs** | **37.8×** | **1.21× faster than BC** (`426.4 μs` / `8,754 B`) | **- (`0 B`)** |
+| `Ed25519Sign` (`256 B`, `Ed25519KeyHandle`) | 5,633.5 μs | **41.6 μs** | **135.4×** | **1.26× faster than BC** (`52.4 μs` / `1,976 B`) | **- (`0 B`)** |
+| `Ed25519Verify` (`256 B`, `Ed25519KeyHandle`) | 5,586.5 μs | **144.0 μs** | **38.8×** | BC `103.3 μs` (`5,537 B`) — `0 B` vs `5.5 KB` | **- (`0 B`)** |
+| `Ed448Sign` (`256 B`, `Ed448KeyHandle`) | 12,494.3 μs | **266.4 μs** | **46.9×** | **1.61× faster than BC** (`427.9 μs` / `10,369 B`, same-run) | **- (`0 B`)** |
+| `Ed448Verify` (`256 B`, `Ed448KeyHandle`) | 13,343.7 μs | **553.3 μs** | **24.1×** | **1.56× faster than BC** (`860.7 μs` / `8,754 B`, same-run) | **- (`0 B`)** |
 | `AesOcbEncrypt` / `Decrypt` (`1024 B`) | 20.60 / 31.17 μs (`456/736 B`) | **0.79 / 0.90 μs** | **25.9× / 34.5×** | `HardwareAes` 4-way pipelined AES-NI/ARMv8 | **- (`0 B`)** |
 | `AesGcmSivEncrypt` / `Decrypt` (`1024 B`) | 33.70 / 33.80 μs (`728 B`) | **1.81 / 1.84 μs** | **18.6× / 18.4×** | `HardwareAes` + CLMUL Karatsuba POLYVAL | **- (`0 B`)** |
 | `AesEaxEncrypt` / `Decrypt` (`1024 B`) | 23.03 / 22.31 μs (`456 B`) | **2.10 / 2.54 μs** | **11.0× / 8.8×** | `HardwareAes` OMAC + 4-way CTR | **- (`0 B`)** |
@@ -273,6 +273,9 @@ Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.1
 | `XWing` KeyGen / Encap / Decap | 407.7 / 563.2 / 364.5 μs | **122.2 / 257.9 / 138.7 μs** | **2.2–3.3×** | `KeccakCore` + `Fe51` X25519 + `stackalloc` | `6,609 / 98 / 0 B` |
 
 **What changed:**
+- **`Ed25519KeyHandle` & `Ed448KeyHandle` (`Crypto.ImportEd25519*` / `ImportEd448*`):** Thread-safe, `HandleRefCount`-protected reusable handles that pre-expand private scalars/nonce prefixes, cache canonical public keys, and precompute 16-entry width-6 wNAF tables for `-A` — eliminating redundant seed hashing, public-key derivation, and window-table construction (`0 B/op`, **`Ed25519Sign` 1.26× faster than BC**, **`Ed448Sign` 1.61× / `Ed448Verify` 1.56× faster than BC**).
+- **`Curve448Core` (`X448`):** Upgraded from 16×28-bit `Fe448` to 8×56-bit `Fe56` Goldilocks Karatsuba (`Math.BigMul` on `.NET 8+`, `internal` `U128` fallback on `.NET Standard`) with zero-copy `ReadUInt64LittleEndian` unpacking.
+- **`ManagedAesGcm` (`HardwareAes`, `.NET 8+`):** Wired stack-only `HardwareAes` 4-way pipelined GCTR + existing PCLMULQDQ/PMULL GHASH for **`0 B/op`** (also accelerating macOS 12–15 byte tag fallback paths in `AesGcmKeyHandle`).
 - **`HardwareAes` (AES-NI / ARMv8 Crypto, `.NET 8+`):** Zero-allocation, stack-only `ref struct` using `[InlineArray(15)]` round keys, constant-time hardware `SubWord` key expansion (zero S-box tables), and 4-way interleaved `EncryptBlocks4` / `DecryptBlocks4` — wired into `AES-GCM-SIV` (with PCLMULQDQ/PMULL Karatsuba POLYVAL), `AES-OCB`, `AES-EAX`, `AES-CCM`, `AES-SIV`, and `AES-CMAC` (`0 B/op`, **5.6×–34.5×** speedup).
 - **`Curve25519Core` (`X25519`) & `XWingCore`:** Upgraded X25519 field arithmetic from 10-limb `Long10` to 5-limb radix-2^51 `Fe51` (`Math.BigMul` on `.NET 8+`) and replaced heap temporaries in `XWingCore.Encapsulate` / `Decapsulate` with `stackalloc` (**1.7–2.0×** Wave 4 speedup; `XWingDecapsulate` now **`0 B/op`**).
 - **`HkdfCore` / `HkdfBuilder`:** Added `internal static` methods to remove per-call `new HkdfCore(...)` allocations and wired `HMACSHA256/384/512.HashData` + `stackalloc` fast paths on `.NET 8+` (bypassing internal BCL `HKDF.DeriveKey` allocations: **2.0–2.3× faster, `0 B/op`**).

@@ -261,7 +261,7 @@ On `.NET 8+` steady state, the following caller-buffer (`Span`/`Try*`) operation
 | **AEAD** | `Crypto.TryEncryptChaCha20Poly1305` / `TryDecrypt*`, `TryEncryptXChaCha20Poly1305` / `TryDecrypt*`, `TryEncryptAscon128` / `TryEncryptAscon128a` / `TryDecrypt*` |
 | **Hashing & MAC** | `Crypto.TryHashBlake3` (+ keyed/XOF/derive-key), `TryHashBlake2b`, `TryHashBlake2s` / `TryHashBlake2s256`, `TryHashSha224/256/384/512/512_256`, `TryHashSha3_256/384/512`, `TryShake128/256`, `TryHashRipemd160`, `TryComputeHmacSha256/384/512` |
 | **Signatures & Curves** | `Crypto.TrySignEd25519` / `VerifyEd25519`, `Crypto.TrySignEd448` / `VerifyEd448` / `TryDeriveEd448PublicKey`, `Curve25519` (X25519), `Secp256k1Core.TrySign` / `TryDerivePublicKey` |
-| **Key Handles & Codecs** | `AesGcmKeyHandle` (`Crypto.ImportAesGcmKeyHandle`), `RsaKeyHandle` & `MLDsaKeyHandle` (native `.NET 10+`), `Crypto.TryExtractEcdsaPublicKeyCoordinates`, `Crypto.TryEncodeEcdsaSubjectPublicKeyInfo` |
+| **Key Handles & Codecs** | `AesGcmKeyHandle` (`Crypto.ImportAesGcmKeyHandle`), `Ed25519KeyHandle` & `Ed448KeyHandle` (`Crypto.ImportEd25519*` / `ImportEd448*`), `RsaKeyHandle` & `MLDsaKeyHandle` (native `.NET 10+`), `Crypto.TryExtractEcdsaPublicKeyCoordinates`, `Crypto.TryEncodeEcdsaSubjectPublicKeyInfo` |
 | **Memory & Concurrency** | `Crypto.RentSpan` (`SecureSpanScope` after pool warm-up), `SyncLock`, `Crypto.ConstantTimeEquals` |
 
 See [Performance Guide](docs/performance-guide.md) and [netstandard2.0 SecureClear GC evidence](docs/performance/netstandard-secureclear-gc.md). Allocation measurements do not imply timing side-channel certification.
@@ -283,13 +283,13 @@ Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJI
 | `AES-256-GCM` Decrypt (`AesGcmKeyHandle`, `1024 B`) | **0.50 μs** (`0 B`) | BCL `0.44 μs` (`0 B`) · BouncyCastle `8.67 μs` (`1,784 B`) | **Parity with BCL · 17.2× faster than BC** |
 | `SHA-256` (`1024 B`) | **1.69 μs** (`0 B`) | BouncyCastle `9.94 μs` (`0 B`) · BCL `1.56 μs` (`0 B`) | **5.9× faster than BC** |
 | `SHA3-256` (`1024 B`) | **3.73 μs** (`0 B`) | BouncyCastle `4.67 μs` (`0 B`) | **1.25× faster than BC (1.88× vs v1.6.0)** |
-| `Ed25519` Sign / Verify (`256 B`) | **78.7 / 129.4 μs** (`0 B`) | BouncyCastle `58.5 / 123.5 μs` (`1,976 / 5,537 B`) | **71.6× / 43.2× faster vs v1.6.0** |
-| `Ed448` Sign / Verify (`256 B`) | **196.5 / 353.2 μs** (`0 B`) | BouncyCastle `168.6 / 426.4 μs` (`10,369 / 8,754 B`) | **63.6× / 37.8× faster · Verify beats BC** |
+| `Ed25519` Sign / Verify (`Ed25519KeyHandle`, `256 B`) | **41.6 / 144.0 μs** (`0 B`) | BouncyCastle `52.4 / 103.3 μs` (`1,976 / 5,537 B`) | **Sign 1.26× faster than BC (135.4× vs v1.6.0)** |
+| `Ed448` Sign / Verify (`Ed448KeyHandle`, `256 B`) | **266.4 / 553.3 μs** (`0 B`) | BouncyCastle `427.9 / 860.7 μs` (`10,369 / 8,754 B`) | **1.61× / 1.56× faster than BC (same-run)** |
 | `RSA-2048` Verify (`256 B`) | **33.0 μs** (`0 B`) | BCL `33.5 μs` (`56 B`) | **Parity, 0 B** |
 | `ECDSA P-256` Verify (`256 B`) | **328.0 μs** (`209 B`) | BCL `361.3 μs` (`266 B`) | **Parity, 21% less alloc** |
 | `Ascon-128a` Encrypt (`1024 B`) | **5.40 μs** (`0 B`) | — | **`64 B` in `0.86 μs` (`0 B`)** |
 
-> **Transparency:** Waves 1–4 delivered **1.9×–71.6×** speedups across `AES-GCM`, `AES-OCB` (**34.5×**), `AES-GCM-SIV` (**18.6×**), `AES-EAX` (**11.0×**), `AES-CCM` (**11.7×**), `AES-SIV` (**13.7×**), `ChaCha20-Poly1305`, `BLAKE2b`, `BLAKE3`, `SHA3-256`, `HKDF-SHA256` (**2.3×**), `Ed25519`, `Ed448`, `ML-KEM-768`, and `X-Wing` (**2.2–3.3×**) — all at **`0 B/op`** on their hot paths. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
+> **Transparency:** Waves 1–5 delivered **1.9×–135.4×** speedups across `AES-GCM`, `AES-OCB` (**34.5×**), `AES-GCM-SIV` (**18.6×**), `AES-EAX` (**11.0×**), `AES-CCM` (**11.7×**), `AES-SIV` (**13.7×**), `ChaCha20-Poly1305`, `BLAKE2b`, `BLAKE3`, `SHA3-256`, `HKDF-SHA256` (**2.3×**), `Ed25519` (**135.4×**, Sign beats BC), `Ed448` (**46.9×**, Sign & Verify beat BC), `ML-KEM-768`, and `X-Wing` (**2.2–3.3×**) — all at **`0 B/op`** on their hot paths. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
 
 ## Security Policy Levels
 

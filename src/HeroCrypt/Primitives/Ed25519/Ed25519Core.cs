@@ -502,7 +502,7 @@ internal sealed partial class Ed25519Impl
     private const int Sha512PoolThreshold = 1024 * 1024;
     private const ulong Mask51 = 0x0007_FFFF_FFFF_FFFFUL;
 
-    private struct Fe51
+    internal struct Fe51
     {
         internal ulong L0, L1, L2, L3, L4;
 
@@ -522,7 +522,7 @@ internal sealed partial class Ed25519Impl
         internal Fe51 YPlusX, YMinusX, XY2d;
     }
 
-    private struct PointCached
+    internal struct PointCached
     {
         internal Fe51 YPlusX, YMinusX, Z, T2d;
     }
@@ -744,6 +744,226 @@ internal sealed partial class Ed25519Impl
             SecureMemoryOperations.SecureClear(r);
             SecureMemoryOperations.SecureClear(hram);
             SecureMemoryOperations.SecureClear(x);
+        }
+    }
+
+    /// <summary>
+    /// Expands a 32-byte Ed25519 seed once into clamped scalar, nonce prefix, canonical public key,
+    /// and a 16-entry width-6 wNAF precomputed table for <c>-A</c>.
+    /// </summary>
+    internal static void ExpandPrivateKeyForHandle(
+        ReadOnlySpan<byte> seed32,
+        Span<byte> scalar32,
+        Span<byte> noncePrefix32,
+        Span<byte> publicKey32,
+        out PointCached[] negAOddTable)
+    {
+        Span<byte> h = stackalloc byte[64];
+        try
+        {
+            Sha512(seed32, h);
+            h[0] &= 248;
+            h[31] &= 127;
+            h[31] |= 64;
+
+            h[..32].CopyTo(scalar32);
+            h.Slice(32, 32).CopyTo(noncePrefix32);
+
+            ScalarBase(out var pA, scalar32);
+            PackPoint(publicKey32, in pA);
+
+            PointExt negA = default;
+            FeNeg(out negA.X, in pA.X);
+            negA.Y = pA.Y;
+            negA.Z = pA.Z;
+            FeNeg(out negA.T, in pA.T);
+
+            negAOddTable = BuildOddCachedTable(in negA);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(h);
+        }
+    }
+
+    /// <summary>
+    /// Validates and precomputes a 16-entry width-6 wNAF table for <c>-A</c> from a raw 32-byte Ed25519 public key.
+    /// </summary>
+    internal static void PreparePublicKeyForHandle(
+        ReadOnlySpan<byte> rawPublicKey32,
+        out PointCached[] negAOddTable,
+        out bool isSmallOrder)
+    {
+        if (rawPublicKey32.Length != 32 || !XEdCanonical(rawPublicKey32, signBit: true) || !UnpackNeg(out var negA, rawPublicKey32))
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.NonCanonicalPoint,
+                "Ed25519 public key is not a canonical point encoding.");
+        }
+
+        if ((rawPublicKey32[31] & 128) != 0 && FeIsZero(in negA.X))
+        {
+            throw new KeyFormatException(
+                KeyValidationFailureReason.NonCanonicalPoint,
+                "Ed25519 public key is not a canonical point encoding.");
+        }
+
+        isSmallOrder = IsSmallOrder(in negA);
+        negAOddTable = BuildOddCachedTable(in negA);
+    }
+
+    /// <summary>
+    /// Signs a message using pre-expanded Ed25519 key material with a single basepoint scalar multiplication (0 B/op).
+    /// </summary>
+    internal static void SignPrecomputed(
+        ReadOnlySpan<byte> message,
+        ReadOnlySpan<byte> scalar32,
+        ReadOnlySpan<byte> noncePrefix32,
+        ReadOnlySpan<byte> publicKey32,
+        Span<byte> signature64)
+    {
+        Span<byte> r = stackalloc byte[64];
+        Span<byte> hram = stackalloc byte[64];
+        Span<long> x = stackalloc long[64];
+        try
+        {
+            Sha512(noncePrefix32, message, r);
+            Reduce(r);
+
+            ScalarBase(out var pR, r[..32]);
+            PackPoint(signature64[..32], in pR);
+
+            Sha512(signature64[..32], publicKey32, message, hram);
+            Reduce(hram);
+
+            for (var i = 0; i < 32; i++)
+            {
+                x[i] = r[i];
+            }
+
+            for (var i = 0; i < 32; i++)
+            {
+                for (var j = 0; j < 32; j++)
+                {
+                    x[i + j] += (long)hram[i] * scalar32[j];
+                }
+            }
+
+            ModL(signature64, 32, x);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(r);
+            SecureMemoryOperations.SecureClear(hram);
+            SecureMemoryOperations.SecureClear(x);
+        }
+    }
+
+    /// <summary>
+    /// Verifies an Ed25519 signature using a precomputed 16-entry width-6 wNAF table for <c>-A</c> (0 B/op).
+    /// </summary>
+    internal static bool VerifyPrecomputed(
+        ReadOnlySpan<byte> message,
+        ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> publicKey32,
+        PointCached[] negAOddTable,
+        bool isSmallOrder)
+    {
+        if (signature.Length != 64 || isSmallOrder)
+        {
+            return false;
+        }
+
+        var rSpan = signature[..32];
+        var sSpan = signature.Slice(32, 32);
+        if (!XEdCanonical(rSpan, signBit: true) || !IsScalarLessThanL(sSpan))
+        {
+            return false;
+        }
+
+        Span<byte> h = stackalloc byte[64];
+        Span<byte> checkR = stackalloc byte[32];
+
+        Sha512(rSpan, publicKey32, message, h);
+        Reduce(h);
+
+        DoubleScalarMultBaseAndPrecomputed(out var result, negAOddTable, h[..32], sSpan);
+        PackPoint(checkR, in result);
+
+        if (!SecureMemoryOperations.ConstantTimeEquals(rSpan, checkR))
+        {
+            return false;
+        }
+
+        return !IsSmallOrder(in result);
+    }
+
+    private static PointCached[] BuildOddCachedTable(in PointExt point)
+    {
+        var table = new PointCached[16];
+        var twoP = point;
+        PointDouble(ref twoP);
+        ToCached(out var twoPCached, in twoP);
+        var oddP = point;
+        for (var i = 0; i < 16; i++)
+        {
+            ToCached(out table[i], in oddP);
+            if (i < 15)
+            {
+                PointAddCached(ref oddP, in twoPCached, negate: false);
+            }
+        }
+
+        return table;
+    }
+
+    private static void DoubleScalarMultBaseAndPrecomputed(
+        out PointExt r,
+        PointCached[] aTable,
+        ReadOnlySpan<byte> aScalar,
+        ReadOnlySpan<byte> bScalar)
+    {
+        Span<sbyte> aNaf = stackalloc sbyte[257];
+        Span<sbyte> bNaf = stackalloc sbyte[257];
+        ComputeWnaf(aScalar, width: 6, aNaf);
+        ComputeWnaf(bScalar, width: 6, bNaf);
+
+        var top = 256;
+        while (top > 0 && aNaf[top] == 0 && bNaf[top] == 0)
+        {
+            top--;
+        }
+
+        SetIdentity(out r);
+        for (var i = top; i >= 0; i--)
+        {
+            var ad = aNaf[i];
+            var bd = bNaf[i];
+            if (ad == 0 && bd == 0)
+            {
+                PointDoubleP2(ref r);
+                continue;
+            }
+
+            PointDouble(ref r);
+
+            if (ad > 0)
+            {
+                PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
+            }
+            else if (ad < 0)
+            {
+                PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
+            }
+
+            if (bd > 0)
+            {
+                PointAddPrecomp(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+            }
+            else if (bd < 0)
+            {
+                PointAddPrecomp(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+            }
         }
     }
 

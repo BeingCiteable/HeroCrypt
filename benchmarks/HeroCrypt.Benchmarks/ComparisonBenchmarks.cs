@@ -85,18 +85,18 @@ public class ComparisonBenchmarks
     private Sha3Digest bcSha3_256 = null!;
 
     // Ed25519
-    private byte[] ed25519PrivateKey = [];
-    private byte[] ed25519PublicKey = [];
     private byte[] ed25519Signature = [];
     private readonly byte[] ed25519SigOutput = new byte[64];
+    private Ed25519KeyHandle ed25519PrivateHandle = null!;
+    private Ed25519KeyHandle ed25519PublicHandle = null!;
     private Ed25519Signer bcEd25519Signer = null!;
     private Ed25519Signer bcEd25519Verifier = null!;
 
     // Ed448
-    private byte[] ed448PrivateKey = [];
-    private byte[] ed448PublicKey = [];
     private byte[] ed448Signature = [];
     private readonly byte[] ed448SigOutput = new byte[114];
+    private Ed448KeyHandle ed448PrivateHandle = null!;
+    private Ed448KeyHandle ed448PublicHandle = null!;
     private Ed448Signer bcEd448Signer = null!;
     private Ed448Signer bcEd448Verifier = null!;
 
@@ -246,8 +246,10 @@ public class ComparisonBenchmarks
         AssertBytesEqual(digest32, bcDigest32, "SHA3-256 BouncyCastle");
 
         // Ed25519 setup & parity verification
-        (ed25519PrivateKey, ed25519PublicKey) = Crypto.GenerateEd25519KeyPair();
+        var (ed25519PrivateKey, ed25519PublicKey) = Crypto.GenerateEd25519KeyPair();
         ed25519Signature = Crypto.SignEd25519(ed25519PrivateKey, message);
+        ed25519PrivateHandle = Crypto.ImportEd25519PrivateKeyHandle(ed25519PrivateKey);
+        ed25519PublicHandle = Crypto.ImportEd25519PublicKeyHandle(ed25519PublicKey);
 
         bcEd25519Signer = new Ed25519Signer();
         bcEd25519Signer.Init(forSigning: true, new Ed25519PrivateKeyParameters(ed25519PrivateKey));
@@ -263,8 +265,10 @@ public class ComparisonBenchmarks
         }
 
         // Ed448 setup & parity verification
-        (ed448PrivateKey, ed448PublicKey) = Crypto.GenerateEd448KeyPair();
+        var (ed448PrivateKey, ed448PublicKey) = Crypto.GenerateEd448KeyPair();
         ed448Signature = Crypto.SignEd448(ed448PrivateKey, message);
+        ed448PrivateHandle = Crypto.ImportEd448PrivateKeyHandle(ed448PrivateKey);
+        ed448PublicHandle = Crypto.ImportEd448PublicKeyHandle(ed448PublicKey);
 
         bcEd448Signer = new Ed448Signer([]);
         bcEd448Signer.Init(forSigning: true, new Ed448PrivateKeyParameters(ed448PrivateKey));
@@ -381,6 +385,10 @@ public class ComparisonBenchmarks
     public void Cleanup()
     {
         aesGcmHandle.Dispose();
+        ed25519PrivateHandle.Dispose();
+        ed25519PublicHandle.Dispose();
+        ed448PrivateHandle.Dispose();
+        ed448PublicHandle.Dispose();
         bclAesGcm.Dispose();
         bclChaCha.Dispose();
         ecdsaPrivateHandle.Dispose();
@@ -551,7 +559,7 @@ public class ComparisonBenchmarks
     [Benchmark]
     public int Ed25519Sign_HeroCrypt()
     {
-        _ = Crypto.TrySignEd25519(ed25519PrivateKey, message, ed25519SigOutput, out var bytesWritten);
+        _ = ed25519PrivateHandle.TrySign(message, ed25519SigOutput, out var bytesWritten);
         return bytesWritten;
     }
 
@@ -564,7 +572,7 @@ public class ComparisonBenchmarks
 
     [Benchmark]
     public bool Ed25519Verify_HeroCrypt() =>
-        Crypto.VerifyEd25519(ed25519PublicKey, message, ed25519Signature);
+        ed25519PublicHandle.Verify(message, ed25519Signature);
 
     [Benchmark]
     public bool Ed25519Verify_BouncyCastle()
@@ -576,7 +584,7 @@ public class ComparisonBenchmarks
     [Benchmark]
     public int Ed448Sign_HeroCrypt()
     {
-        _ = Crypto.TrySignEd448(ed448PrivateKey, message, ed448SigOutput, out var bytesWritten);
+        _ = ed448PrivateHandle.TrySign(message, ed448SigOutput, out var bytesWritten);
         return bytesWritten;
     }
 
@@ -589,7 +597,7 @@ public class ComparisonBenchmarks
 
     [Benchmark]
     public bool Ed448Verify_HeroCrypt() =>
-        Crypto.VerifyEd448(ed448PublicKey, message, ed448Signature);
+        ed448PublicHandle.Verify(message, ed448Signature);
 
     [Benchmark]
     public bool Ed448Verify_BouncyCastle()

@@ -12,15 +12,15 @@ public class SignatureBenchmarks
 {
     private readonly byte[] message = new byte[256];
 
-    private byte[] ed25519PrivateKey = [];
-    private byte[] ed25519PublicKey = [];
     private byte[] ed25519Signature = [];
     private byte[] ed25519SigOutput = [];
+    private Ed25519KeyHandle ed25519PrivateHandle = null!;
+    private Ed25519KeyHandle ed25519PublicHandle = null!;
 
-    private byte[] ed448PrivateKey = [];
-    private byte[] ed448PublicKey = [];
     private byte[] ed448Signature = [];
     private byte[] ed448SigOutput = [];
+    private Ed448KeyHandle ed448PrivateHandle = null!;
+    private Ed448KeyHandle ed448PublicHandle = null!;
 
     private EcdsaKeyHandle ecdsaPrivateHandle = null!;
     private EcdsaKeyHandle ecdsaPublicHandle = null!;
@@ -44,13 +44,17 @@ public class SignatureBenchmarks
         var rng = new Random(42);
         rng.NextBytes(message);
 
-        (ed25519PrivateKey, ed25519PublicKey) = Crypto.GenerateEd25519KeyPair();
+        var (ed25519PrivateKey, ed25519PublicKey) = Crypto.GenerateEd25519KeyPair();
         ed25519SigOutput = new byte[64];
         ed25519Signature = Crypto.SignEd25519(ed25519PrivateKey, message);
+        ed25519PrivateHandle = Crypto.ImportEd25519PrivateKeyHandle(ed25519PrivateKey);
+        ed25519PublicHandle = Crypto.ImportEd25519PublicKeyHandle(ed25519PublicKey);
 
-        (ed448PrivateKey, ed448PublicKey) = Crypto.GenerateEd448KeyPair();
+        var (ed448PrivateKey, ed448PublicKey) = Crypto.GenerateEd448KeyPair();
         ed448SigOutput = new byte[114];
         ed448Signature = Crypto.SignEd448(ed448PrivateKey, message);
+        ed448PrivateHandle = Crypto.ImportEd448PrivateKeyHandle(ed448PrivateKey);
+        ed448PublicHandle = Crypto.ImportEd448PublicKeyHandle(ed448PublicKey);
 
         var (ecdsaPrivDer, ecdsaPubSpki) = Crypto.GenerateEcdsaKeyPair(256);
         ecdsaPrivateHandle = Crypto.ImportEcdsaPrivateKeyHandle(ecdsaPrivDer, 256);
@@ -74,6 +78,10 @@ public class SignatureBenchmarks
     [GlobalCleanup]
     public void Cleanup()
     {
+        ed25519PrivateHandle.Dispose();
+        ed25519PublicHandle.Dispose();
+        ed448PrivateHandle.Dispose();
+        ed448PublicHandle.Dispose();
         ecdsaPrivateHandle.Dispose();
         ecdsaPublicHandle.Dispose();
         rsaPrivateHandle.Dispose();
@@ -86,24 +94,24 @@ public class SignatureBenchmarks
     [Benchmark]
     public int Ed25519Sign()
     {
-        _ = Crypto.TrySignEd25519(ed25519PrivateKey, message, ed25519SigOutput, out var bytesWritten);
+        _ = ed25519PrivateHandle.TrySign(message, ed25519SigOutput, out var bytesWritten);
         return bytesWritten;
     }
 
     [Benchmark]
     public bool Ed25519Verify() =>
-        Crypto.VerifyEd25519(ed25519PublicKey, message, ed25519Signature);
+        ed25519PublicHandle.Verify(message, ed25519Signature);
 
     [Benchmark]
     public int Ed448Sign()
     {
-        _ = Crypto.TrySignEd448(ed448PrivateKey, message, ed448SigOutput, out var bytesWritten);
+        _ = ed448PrivateHandle.TrySign(message, ed448SigOutput, out var bytesWritten);
         return bytesWritten;
     }
 
     [Benchmark]
     public bool Ed448Verify() =>
-        Crypto.VerifyEd448(ed448PublicKey, message, ed448Signature);
+        ed448PublicHandle.Verify(message, ed448Signature);
 
     [Benchmark]
     public int EcdsaP256Sign()

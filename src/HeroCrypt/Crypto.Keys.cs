@@ -128,6 +128,46 @@ public static partial class Crypto
         MLDsaSecurityLevel? expectedLevel = null)
         => MLDsaKeyHandle.ImportPublicKey(publicKey, expectedLevel);
 
+    /// <summary>
+    /// Imports and expands an Ed25519 private key (32-byte seed, 64-byte expanded key, or RFC 8410 DER PKCS#8)
+    /// into a reusable zero-allocation signing and verification handle.
+    /// </summary>
+    /// <param name="privateKey">The Ed25519 private key bytes.</param>
+    /// <returns>A disposable <see cref="Ed25519KeyHandle"/> for repeated zero-allocation signing and verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Ed25519KeyHandle ImportEd25519PrivateKeyHandle(ReadOnlySpan<byte> privateKey)
+        => Ed25519KeyHandle.ImportPrivateKey(privateKey);
+
+    /// <summary>
+    /// Imports and strictly validates an Ed25519 public key (32-byte raw key or canonical 44-byte RFC 8410 DER SPKI)
+    /// into a reusable zero-allocation verification handle.
+    /// </summary>
+    /// <param name="publicKey">The Ed25519 public key bytes.</param>
+    /// <returns>A disposable <see cref="Ed25519KeyHandle"/> for repeated zero-allocation verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Ed25519KeyHandle ImportEd25519PublicKeyHandle(ReadOnlySpan<byte> publicKey)
+        => Ed25519KeyHandle.ImportPublicKey(publicKey);
+
+    /// <summary>
+    /// Imports and expands an Ed448 private key (57-byte seed, 114-byte expanded key, or RFC 8410 DER PKCS#8)
+    /// into a reusable zero-allocation signing and verification handle.
+    /// </summary>
+    /// <param name="privateKey">The Ed448 private key bytes.</param>
+    /// <returns>A disposable <see cref="Ed448KeyHandle"/> for repeated zero-allocation signing and verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Ed448KeyHandle ImportEd448PrivateKeyHandle(ReadOnlySpan<byte> privateKey)
+        => Ed448KeyHandle.ImportPrivateKey(privateKey);
+
+    /// <summary>
+    /// Imports and strictly validates an Ed448 public key (57-byte raw key or canonical 69-byte RFC 8410 DER SPKI)
+    /// into a reusable zero-allocation verification handle.
+    /// </summary>
+    /// <param name="publicKey">The Ed448 public key bytes.</param>
+    /// <returns>A disposable <see cref="Ed448KeyHandle"/> for repeated zero-allocation verification.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Ed448KeyHandle ImportEd448PublicKeyHandle(ReadOnlySpan<byte> publicKey)
+        => Ed448KeyHandle.ImportPublicKey(publicKey);
+
     // ═══════════════════════════════════════════════════════════════════════════
     // Key Conversion & Coordinate Extraction
     // ═══════════════════════════════════════════════════════════════════════════
