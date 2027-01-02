@@ -291,5 +291,29 @@ public class ScryptCoreTests
 
             Assert.True(builder.CalculateMemoryUsage() <= ScryptCore.DEFAULT_MAX_MEMORY);
         }
+
+#if NET8_0_OR_GREATER
+        [Theory]
+        [InlineData(16, 1)]
+        [InlineData(64, 4)]
+        [InlineData(128, 8)]
+        public void ROMix_Sse2MatchesScalarBitForBit(int n, int r)
+        {
+            if (!System.Runtime.Intrinsics.X86.Sse2.IsSupported)
+            {
+                return;
+            }
+
+            var rng = new Random(54321 + r);
+            var scalarBuf = new byte[128 * r];
+            rng.NextBytes(scalarBuf);
+            var sse2Buf = (byte[])scalarBuf.Clone();
+
+            ScryptCore.ROMixScalar(scalarBuf, n);
+            ScryptCore.ROMixSse2(sse2Buf, n);
+
+            CryptoAssertions.AssertBytesEqual(scalarBuf, sse2Buf);
+        }
+#endif
     }
 }

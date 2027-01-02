@@ -1,3 +1,11 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Primitives.Pbkdf2;
@@ -147,16 +155,10 @@ internal sealed class ScryptCore
         _ = password;
         _ = salt;
 
-        // Note: Allow empty passwords and salts for RFC test vectors
-        // Note: Allow low N values for test vectors and compatibility, but production should use N >= 16384
-
         if (n <= 0 || !BitOperations.IsPowerOfTwo(n))
         {
             throw new ArgumentException("N must be a power of 2 greater than 0", nameof(n));
         }
-
-        // Don't enforce minimum N - allow test vectors and compatibility scenarios
-        // Production code should use MIN_RECOMMENDED_N (16384) or higher
 
         if (r <= 0)
         {
@@ -273,190 +275,363 @@ internal sealed class ScryptCore
         var r = DEFAULT_R;
         var p = DEFAULT_P;
 
-        // Calculate N for target memory: N = targetBytes / (128 * r * p)
         var n = (int)(targetBytes / (128 * r * p));
 
-        // Round down to nearest power of 2
 #if !NETSTANDARD
         n = (int)Math.Pow(2, Math.Floor(Math.Log2(n)));
 #else
         n = (int)Math.Pow(2, Math.Floor(Math.Log(n) / Math.Log(2)));
 #endif
 
-        // Ensure minimum security
         n = Math.Max(n, MIN_RECOMMENDED_N);
 
         return (n, r, p);
     }
 
     /// <summary>
-    /// ROMix function - the core memory-hard component of scrypt
+    /// ROMix function - the core memory-hard component of scrypt (word-native, pooled buffers)
     /// </summary>
     /// <param name="block">128*r byte block to process</param>
     /// <param name="n">Number of iterations</param>
-    private void ROMix(Span<byte> block, int n)
+    internal static void ROMix(Span<byte> block, int n)
     {
-        var blockSize = block.Length;
-        var v = new byte[n * blockSize];
-        var x = new byte[blockSize];
-        var y = new byte[blockSize];
+#if NET8_0_OR_GREATER
+        if (Sse2.IsSupported)
+        {
+            ROMixSse2(block, n);
+            return;
+        }
+#endif
+        ROMixScalar(block, n);
+    }
+
+#if NET8_0_OR_GREATER
+    internal static void ROMixSse2(Span<byte> block, int n)
+    {
+        var wordCount = block.Length >> 2;
+        var vLen = checked(n * wordCount);
+        var vArr = ArrayPool<uint>.Shared.Rent(vLen);
+        var xArr = ArrayPool<uint>.Shared.Rent(wordCount);
+        var yArr = ArrayPool<uint>.Shared.Rent(wordCount);
+        var r = wordCount >> 5;
+        var mask = (uint)(n - 1);
 
         try
         {
-            // Step 1: Fill V array
-            block.CopyTo(x.AsSpan());
-            for (var i = 0; i < n; i++)
+            var v = vArr.AsSpan(0, vLen);
+            var x = xArr.AsSpan(0, wordCount);
+            var y = yArr.AsSpan(0, wordCount);
+
+            for (var i = 0; i < wordCount; i++)
             {
-                x.AsSpan().CopyTo(v.AsSpan(i * blockSize, blockSize));
-                BlockMix(x, y);
-                y.AsSpan().CopyTo(x.AsSpan());
+                x[i] = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(i << 2, 4));
             }
 
-            // Step 2: Second loop with random access
-            for (var i = 0; i < n; i++)
+            // Diagonalize every 16-word chunk once before entering ROMix loops
+            for (var off = 0; off < wordCount; off += 16)
             {
-                var j = Integerify(x) & (n - 1);
-                Xor(x, v.AsSpan(j * blockSize, blockSize), x);
-                BlockMix(x, y);
-                y.AsSpan().CopyTo(x.AsSpan());
+                DiagonalizeBlock(x.Slice(off, 16));
             }
 
-            x.AsSpan().CopyTo(block);
+            for (var i = 0; i < n; i++)
+            {
+                x.CopyTo(v.Slice(i * wordCount, wordCount));
+                BlockMixSse2(x, y, r);
+                (xArr, yArr) = (yArr, xArr);
+                x = xArr.AsSpan(0, wordCount);
+                y = yArr.AsSpan(0, wordCount);
+            }
+
+            var lastChunkOffset = wordCount - 16;
+            for (var i = 0; i < n; i++)
+            {
+                // Word 0 of the last 16-word chunk is invariant under diagonalization
+                var j = (int)(x[lastChunkOffset] & mask);
+                XorWords(x, v.Slice(j * wordCount, wordCount));
+                BlockMixSse2(x, y, r);
+                (xArr, yArr) = (yArr, xArr);
+                x = xArr.AsSpan(0, wordCount);
+                y = yArr.AsSpan(0, wordCount);
+            }
+
+            // Undiagonalize every 16-word chunk once before writing bytes out
+            for (var off = 0; off < wordCount; off += 16)
+            {
+                UndiagonalizeBlock(x.Slice(off, 16));
+            }
+
+            for (var i = 0; i < wordCount; i++)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(block.Slice(i << 2, 4), x[i]);
+            }
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(v);
-            SecureMemoryOperations.SecureClear(x);
-            SecureMemoryOperations.SecureClear(y);
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(vArr.AsSpan(0, vLen)));
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(xArr.AsSpan(0, wordCount)));
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(yArr.AsSpan(0, wordCount)));
+            ArrayPool<uint>.Shared.Return(vArr);
+            ArrayPool<uint>.Shared.Return(xArr);
+            ArrayPool<uint>.Shared.Return(yArr);
         }
     }
 
-    /// <summary>
-    /// BlockMix function using Salsa20/8 core
-    /// </summary>
-    /// <param name="input">Input block</param>
-    /// <param name="output">Output block</param>
-    private void BlockMix(ReadOnlySpan<byte> input, Span<byte> output)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void DiagonalizeBlock(Span<uint> b)
     {
-        var r = input.Length / 128;
-        var x = new byte[64];
-        var temp = new byte[64];
+        uint t0 = b[0], t1 = b[1], t2 = b[2], t3 = b[3];
+        uint t4 = b[4], t5 = b[5], t6 = b[6], t7 = b[7];
+        uint t8 = b[8], t9 = b[9], t10 = b[10], t11 = b[11];
+        uint t12 = b[12], t13 = b[13], t14 = b[14], t15 = b[15];
+
+        b[0] = t0; b[1] = t5; b[2] = t10; b[3] = t15;
+        b[4] = t4; b[5] = t9; b[6] = t14; b[7] = t3;
+        b[8] = t8; b[9] = t13; b[10] = t2; b[11] = t7;
+        b[12] = t12; b[13] = t1; b[14] = t6; b[15] = t11;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void UndiagonalizeBlock(Span<uint> b)
+    {
+        uint d0 = b[0], d1 = b[1], d2 = b[2], d3 = b[3];
+        uint d4 = b[4], d5 = b[5], d6 = b[6], d7 = b[7];
+        uint d8 = b[8], d9 = b[9], d10 = b[10], d11 = b[11];
+        uint d12 = b[12], d13 = b[13], d14 = b[14], d15 = b[15];
+
+        b[0] = d0; b[5] = d1; b[10] = d2; b[15] = d3;
+        b[4] = d4; b[9] = d5; b[14] = d6; b[3] = d7;
+        b[8] = d8; b[13] = d9; b[2] = d10; b[7] = d11;
+        b[12] = d12; b[1] = d13; b[6] = d14; b[11] = d15;
+    }
+
+    private static void BlockMixSse2(ReadOnlySpan<uint> input, Span<uint> output, int r)
+    {
+        ref var inRef = ref MemoryMarshal.GetReference(input);
+        ref var outRef = ref MemoryMarshal.GetReference(output);
+        var chunks = 2 * r;
+        var lastOff = (nuint)((chunks - 1) * 16);
+
+        var d0 = Vector128.LoadUnsafe(ref inRef, lastOff);
+        var d1 = Vector128.LoadUnsafe(ref inRef, lastOff + 4);
+        var d2 = Vector128.LoadUnsafe(ref inRef, lastOff + 8);
+        var d3 = Vector128.LoadUnsafe(ref inRef, lastOff + 12);
+
+        for (var i = 0; i < chunks; i++)
+        {
+            var inOff = (nuint)(i * 16);
+            d0 ^= Vector128.LoadUnsafe(ref inRef, inOff);
+            d1 ^= Vector128.LoadUnsafe(ref inRef, inOff + 4);
+            d2 ^= Vector128.LoadUnsafe(ref inRef, inOff + 8);
+            d3 ^= Vector128.LoadUnsafe(ref inRef, inOff + 12);
+
+            var o0 = d0;
+            var o1 = d1;
+            var o2 = d2;
+            var o3 = d3;
+
+            // 8 rounds (4 double rounds) in diagonalized layout
+            SalsaDoubleRoundDiagSse2(ref d0, ref d1, ref d2, ref d3);
+            SalsaDoubleRoundDiagSse2(ref d0, ref d1, ref d2, ref d3);
+            SalsaDoubleRoundDiagSse2(ref d0, ref d1, ref d2, ref d3);
+            SalsaDoubleRoundDiagSse2(ref d0, ref d1, ref d2, ref d3);
+
+            d0 += o0;
+            d1 += o1;
+            d2 += o2;
+            d3 += o3;
+
+            var outOff = (nuint)(((i & 1) == 0 ? i >> 1 : r + (i >> 1)) * 16);
+            d0.StoreUnsafe(ref outRef, outOff);
+            d1.StoreUnsafe(ref outRef, outOff + 4);
+            d2.StoreUnsafe(ref outRef, outOff + 8);
+            d3.StoreUnsafe(ref outRef, outOff + 12);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SalsaDoubleRoundDiagSse2(
+        ref Vector128<uint> d0,
+        ref Vector128<uint> d1,
+        ref Vector128<uint> d2,
+        ref Vector128<uint> d3)
+    {
+        // Column quarter-round: (d0, d1, d2, d3)
+        var t = d0 + d3;
+        d1 ^= Sse2.ShiftLeftLogical(t, 7) | Sse2.ShiftRightLogical(t, 25);
+        t = d1 + d0;
+        d2 ^= Sse2.ShiftLeftLogical(t, 9) | Sse2.ShiftRightLogical(t, 23);
+        t = d2 + d1;
+        d3 ^= Sse2.ShiftLeftLogical(t, 13) | Sse2.ShiftRightLogical(t, 19);
+        t = d3 + d2;
+        d0 ^= Sse2.ShiftLeftLogical(t, 18) | Sse2.ShiftRightLogical(t, 14);
+
+        // Transpose to row order
+        var b = Sse2.Shuffle(d3, 0x39);
+        var c = Sse2.Shuffle(d2, 0x4E);
+        var d = Sse2.Shuffle(d1, 0x93);
+
+        // Row quarter-round: (d0, b, c, d)
+        t = d0 + d;
+        b ^= Sse2.ShiftLeftLogical(t, 7) | Sse2.ShiftRightLogical(t, 25);
+        t = b + d0;
+        c ^= Sse2.ShiftLeftLogical(t, 9) | Sse2.ShiftRightLogical(t, 23);
+        t = c + b;
+        d ^= Sse2.ShiftLeftLogical(t, 13) | Sse2.ShiftRightLogical(t, 19);
+        t = d + c;
+        d0 ^= Sse2.ShiftLeftLogical(t, 18) | Sse2.ShiftRightLogical(t, 14);
+
+        // Undo transpose
+        d1 = Sse2.Shuffle(d, 0x39);
+        d2 = Sse2.Shuffle(c, 0x4E);
+        d3 = Sse2.Shuffle(b, 0x93);
+    }
+#endif
+
+    internal static void ROMixScalar(Span<byte> block, int n)
+    {
+        var wordCount = block.Length >> 2;
+        var vLen = checked(n * wordCount);
+        var vArr = ArrayPool<uint>.Shared.Rent(vLen);
+        var xArr = ArrayPool<uint>.Shared.Rent(wordCount);
+        var yArr = ArrayPool<uint>.Shared.Rent(wordCount);
+        var r = wordCount >> 5;
+        var mask = (uint)(n - 1);
 
         try
         {
-            // X = B[2r-1]
-            input.Slice((2 * r - 1) * 64, 64).CopyTo(x);
+            var v = vArr.AsSpan(0, vLen);
+            var x = xArr.AsSpan(0, wordCount);
+            var y = yArr.AsSpan(0, wordCount);
 
-            // Process each 64-byte block
-            for (var i = 0; i < 2 * r; i++)
+            for (var i = 0; i < wordCount; i++)
             {
-                // X = Salsa(X XOR B[i])
-                Xor(x, input.Slice(i * 64, 64), x);
-                Salsa208(x, temp);
-                temp.AsSpan().CopyTo(x.AsSpan());
+                x[i] = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(i << 2, 4));
+            }
 
-                // RFC 7914 Section 4: B' = (Y[0], Y[2], ..., Y[2r-2], Y[1], Y[3], ..., Y[2r-1])
-                var outputOffset = ((i & 1) == 0 ? i / 2 : r + i / 2) * 64;
-                x.AsSpan().CopyTo(output.Slice(outputOffset, 64));
+            for (var i = 0; i < n; i++)
+            {
+                x.CopyTo(v.Slice(i * wordCount, wordCount));
+                BlockMixScalar(x, y, r);
+                (xArr, yArr) = (yArr, xArr);
+                x = xArr.AsSpan(0, wordCount);
+                y = yArr.AsSpan(0, wordCount);
+            }
+
+            var lastChunkOffset = wordCount - 16;
+            for (var i = 0; i < n; i++)
+            {
+                var j = (int)(x[lastChunkOffset] & mask);
+                XorWords(x, v.Slice(j * wordCount, wordCount));
+                BlockMixScalar(x, y, r);
+                (xArr, yArr) = (yArr, xArr);
+                x = xArr.AsSpan(0, wordCount);
+                y = yArr.AsSpan(0, wordCount);
+            }
+
+            for (var i = 0; i < wordCount; i++)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(block.Slice(i << 2, 4), x[i]);
             }
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(x);
-            SecureMemoryOperations.SecureClear(temp);
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(vArr.AsSpan(0, vLen)));
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(xArr.AsSpan(0, wordCount)));
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(yArr.AsSpan(0, wordCount)));
+            ArrayPool<uint>.Shared.Return(vArr);
+            ArrayPool<uint>.Shared.Return(xArr);
+            ArrayPool<uint>.Shared.Return(yArr);
         }
     }
 
-    /// <summary>
-    /// Salsa20/8 core function (8 rounds instead of 20)
-    /// </summary>
-    /// <param name="input">64-byte input</param>
-    /// <param name="output">64-byte output</param>
-    private void Salsa208(ReadOnlySpan<byte> input, Span<byte> output)
+    private static void BlockMixScalar(ReadOnlySpan<uint> input, Span<uint> output, int r)
     {
-        Span<uint> x = stackalloc uint[16];
+        var chunks = 2 * r;
+        var lastOff = (chunks - 1) * 16;
 
-        // Convert bytes to words (little-endian)
-        for (var i = 0; i < 16; i++)
+        uint x0 = input[lastOff], x1 = input[lastOff + 1], x2 = input[lastOff + 2], x3 = input[lastOff + 3];
+        uint x4 = input[lastOff + 4], x5 = input[lastOff + 5], x6 = input[lastOff + 6], x7 = input[lastOff + 7];
+        uint x8 = input[lastOff + 8], x9 = input[lastOff + 9], x10 = input[lastOff + 10], x11 = input[lastOff + 11];
+        uint x12 = input[lastOff + 12], x13 = input[lastOff + 13], x14 = input[lastOff + 14], x15 = input[lastOff + 15];
+
+        for (var i = 0; i < chunks; i++)
         {
-            var offset = i * 4;
-            x[i] = (uint)(input[offset] | (input[offset + 1] << 8) | (input[offset + 2] << 16) | (input[offset + 3] << 24));
-        }
+            var inOff = i * 16;
+            x0 ^= input[inOff]; x1 ^= input[inOff + 1]; x2 ^= input[inOff + 2]; x3 ^= input[inOff + 3];
+            x4 ^= input[inOff + 4]; x5 ^= input[inOff + 5]; x6 ^= input[inOff + 6]; x7 ^= input[inOff + 7];
+            x8 ^= input[inOff + 8]; x9 ^= input[inOff + 9]; x10 ^= input[inOff + 10]; x11 ^= input[inOff + 11];
+            x12 ^= input[inOff + 12]; x13 ^= input[inOff + 13]; x14 ^= input[inOff + 14]; x15 ^= input[inOff + 15];
 
-        // Save original for addition later
-        Span<uint> original = stackalloc uint[16];
-        x.CopyTo(original);
+            uint o0 = x0, o1 = x1, o2 = x2, o3 = x3;
+            uint o4 = x4, o5 = x5, o6 = x6, o7 = x7;
+            uint o8 = x8, o9 = x9, o10 = x10, o11 = x11;
+            uint o12 = x12, o13 = x13, o14 = x14, o15 = x15;
 
-        // 8 rounds (4 double rounds)
-        for (var i = 0; i < 4; i++)
-        {
-            // Column rounds
-            QuarterRound(x, 0, 4, 8, 12);
-            QuarterRound(x, 5, 9, 13, 1);
-            QuarterRound(x, 10, 14, 2, 6);
-            QuarterRound(x, 15, 3, 7, 11);
+            for (var round = 0; round < 4; round++)
+            {
+                // Column rounds
+                QuarterRound(ref x0, ref x4, ref x8, ref x12);
+                QuarterRound(ref x5, ref x9, ref x13, ref x1);
+                QuarterRound(ref x10, ref x14, ref x2, ref x6);
+                QuarterRound(ref x15, ref x3, ref x7, ref x11);
 
-            // Row rounds
-            QuarterRound(x, 0, 1, 2, 3);
-            QuarterRound(x, 5, 6, 7, 4);
-            QuarterRound(x, 10, 11, 8, 9);
-            QuarterRound(x, 15, 12, 13, 14);
-        }
+                // Row rounds
+                QuarterRound(ref x0, ref x1, ref x2, ref x3);
+                QuarterRound(ref x5, ref x6, ref x7, ref x4);
+                QuarterRound(ref x10, ref x11, ref x8, ref x9);
+                QuarterRound(ref x15, ref x12, ref x13, ref x14);
+            }
 
-        // Add original values
-        for (var i = 0; i < 16; i++)
-        {
-            x[i] += original[i];
-        }
+            x0 += o0; x1 += o1; x2 += o2; x3 += o3;
+            x4 += o4; x5 += o5; x6 += o6; x7 += o7;
+            x8 += o8; x9 += o9; x10 += o10; x11 += o11;
+            x12 += o12; x13 += o13; x14 += o14; x15 += o15;
 
-        // Convert back to bytes (little-endian)
-        for (var i = 0; i < 16; i++)
-        {
-            var offset = i * 4;
-            var value = x[i];
-            output[offset] = (byte)value;
-            output[offset + 1] = (byte)(value >> 8);
-            output[offset + 2] = (byte)(value >> 16);
-            output[offset + 3] = (byte)(value >> 24);
+            var outOff = ((i & 1) == 0 ? i >> 1 : r + (i >> 1)) * 16;
+            output[outOff] = x0; output[outOff + 1] = x1; output[outOff + 2] = x2; output[outOff + 3] = x3;
+            output[outOff + 4] = x4; output[outOff + 5] = x5; output[outOff + 6] = x6; output[outOff + 7] = x7;
+            output[outOff + 8] = x8; output[outOff + 9] = x9; output[outOff + 10] = x10; output[outOff + 11] = x11;
+            output[outOff + 12] = x12; output[outOff + 13] = x13; output[outOff + 14] = x14; output[outOff + 15] = x15;
         }
     }
 
-    /// <summary>
-    /// Salsa20 quarter round function
-    /// </summary>
-    private void QuarterRound(Span<uint> x, int a, int b, int c, int d)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void QuarterRound(ref uint a, ref uint b, ref uint c, ref uint d)
     {
-        x[b] ^= BitOperations.RotateLeft(x[a] + x[d], 7);
-        x[c] ^= BitOperations.RotateLeft(x[b] + x[a], 9);
-        x[d] ^= BitOperations.RotateLeft(x[c] + x[b], 13);
-        x[a] ^= BitOperations.RotateLeft(x[d] + x[c], 18);
+        b ^= BitOperations.RotateLeft(a + d, 7);
+        c ^= BitOperations.RotateLeft(b + a, 9);
+        d ^= BitOperations.RotateLeft(c + b, 13);
+        a ^= BitOperations.RotateLeft(d + c, 18);
     }
 
-    /// <summary>
-    /// Integerify function - converts block to integer for indexing
-    /// </summary>
-    /// <param name="block">Block to convert</param>
-    /// <returns>Integer value</returns>
-    private int Integerify(ReadOnlySpan<byte> block)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void XorWords(Span<uint> dst, ReadOnlySpan<uint> src)
     {
-        var offset = block.Length - 64;
-        return block[offset] | (block[offset + 1] << 8) | (block[offset + 2] << 16) | (block[offset + 3] << 24);
-    }
-
-    /// <summary>
-    /// XOR two byte arrays
-    /// </summary>
-    /// <param name="a">First array</param>
-    /// <param name="b">Second array</param>
-    /// <param name="result">Result array</param>
-    private void Xor(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, Span<byte> result)
-    {
-        for (var i = 0; i < a.Length; i++)
+#if NET8_0_OR_GREATER
+        if (Vector256.IsHardwareAccelerated)
         {
-            result[i] = (byte)(a[i] ^ b[i]);
+            ref var dstRef = ref MemoryMarshal.GetReference(dst);
+            ref var srcRef = ref MemoryMarshal.GetReference(src);
+            var i = 0;
+            for (; i + 8 <= dst.Length; i += 8)
+            {
+                (Vector256.LoadUnsafe(ref dstRef, (nuint)i) ^ Vector256.LoadUnsafe(ref srcRef, (nuint)i))
+                    .StoreUnsafe(ref dstRef, (nuint)i);
+            }
+
+            for (; i < dst.Length; i++)
+            {
+                dst[i] ^= src[i];
+            }
+
+            return;
+        }
+#endif
+        for (var i = 0; i < dst.Length; i++)
+        {
+            dst[i] ^= src[i];
         }
     }
-
 }
 
 /// <summary>

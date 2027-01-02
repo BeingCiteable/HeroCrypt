@@ -589,4 +589,48 @@ public class ManagedSlhDsaTests
 
         return writer.Encode();
     }
+
+#if NET8_0_OR_GREATER
+    [Fact]
+    public void KeccakCore_Permute4Avx2_MatchesScalarBitForBit()
+    {
+        if (!System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+        {
+            return;
+        }
+
+        var rng = new Random(999);
+        var scalarStates = new ulong[4][];
+        var vecState = new System.Runtime.Intrinsics.Vector256<ulong>[HeroCrypt.Primitives.Sha.KeccakCore.StateLanes];
+        for (var lane = 0; lane < 4; lane++)
+        {
+            scalarStates[lane] = new ulong[HeroCrypt.Primitives.Sha.KeccakCore.StateLanes];
+            for (var i = 0; i < scalarStates[lane].Length; i++)
+            {
+                scalarStates[lane][i] = ((ulong)(uint)rng.Next() << 32) | (uint)rng.Next();
+            }
+        }
+
+        for (var i = 0; i < vecState.Length; i++)
+        {
+            vecState[i] = System.Runtime.Intrinsics.Vector256.Create(
+                scalarStates[0][i], scalarStates[1][i], scalarStates[2][i], scalarStates[3][i]);
+        }
+
+        for (var lane = 0; lane < 4; lane++)
+        {
+            HeroCrypt.Primitives.Sha.KeccakCore.Permute(scalarStates[lane]);
+        }
+
+        HeroCrypt.Primitives.Sha.KeccakCore.Permute4Avx2(vecState);
+
+        for (var lane = 0; lane < 4; lane++)
+        {
+            for (var i = 0; i < vecState.Length; i++)
+            {
+                Assert.Equal(scalarStates[lane][i], System.Runtime.Intrinsics.Vector256.GetElement(vecState[i], lane));
+            }
+        }
+    }
+#endif
 }
