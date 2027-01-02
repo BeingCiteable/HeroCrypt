@@ -34,14 +34,14 @@ public sealed class AesGcmKeyHandle : IDisposable
     private const int MaxTagSize = 16;
 
 #if !NETSTANDARD
-    private System.Security.Cryptography.AesGcm? aesGcm;
+    private AesGcm? aesGcm;
 #else
     private byte[]? keyBytes;
 #endif
     private HandleRefCount refCount = HandleRefCount.Create();
 
 #if !NETSTANDARD
-    private AesGcmKeyHandle(System.Security.Cryptography.AesGcm aesGcm, int keySizeInBits, int tagSizeInBytes)
+    private AesGcmKeyHandle(AesGcm aesGcm, int keySizeInBits, int tagSizeInBytes)
     {
         this.aesGcm = aesGcm;
         KeySizeInBits = keySizeInBits;
@@ -101,7 +101,7 @@ public sealed class AesGcmKeyHandle : IDisposable
         effectivePolicy.ValidateKeySize("AES-GCM", keySizeBits);
 
 #if !NETSTANDARD
-        var instance = new System.Security.Cryptography.AesGcm(key, tagSizeInBytes);
+        var instance = new AesGcm(key, tagSizeInBytes);
         return new AesGcmKeyHandle(instance, keySizeBits, tagSizeInBytes);
 #else
         return new AesGcmKeyHandle(key.ToArray(), keySizeBits, tagSizeInBytes);
