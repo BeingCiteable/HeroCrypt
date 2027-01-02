@@ -1,4 +1,10 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+#endif
 using HeroCrypt.Polyfills;
 using HeroCrypt.Primitives.Blake2b;
 using HeroCrypt.Security;
@@ -23,7 +29,18 @@ internal sealed class Argon2Core
     }
 
     private const int BLOCK_SIZE = 1024;
+    private const int BLOCK_WORDS = 128;
     private const int VERSION = 0x13; // Argon2 VERSION 19
+
+#if NET8_0_OR_GREATER
+    private static readonly Vector256<byte> Rot24Mask = Vector256.Create(
+        (byte)3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10,
+        3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10);
+
+    private static readonly Vector256<byte> Rot16Mask = Vector256.Create(
+        (byte)2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9,
+        2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9);
+#endif
 
     /// <summary>
     /// Computes an Argon2 hash using the specified parameters
@@ -103,16 +120,13 @@ internal sealed class Argon2Core
         // RFC 9106 Section 3.1: q = m' / p where m' = 4 * p * floor(m / (4 * p))
         var actualMemoryBlocks = context.ActualMemoryBlocks;
         var segmentLength = context.SegmentLength;
+        var totalWords = checked(actualMemoryBlocks * BLOCK_WORDS);
 
-        var memory = new Block[actualMemoryBlocks];
-        for (var i = 0; i < memory.Length; i++)
-        {
-            memory[i] = new Block();
-        }
-
+        var memory = ArrayPool<ulong>.Shared.Rent(totalWords);
         try
         {
-            InitializeMemory(context, memory);
+            var memSpan = memory.AsSpan(0, totalWords);
+            InitializeMemory(context, memSpan);
 
             for (var pass = 0; pass < context.Iterations; pass++)
             {
@@ -120,20 +134,17 @@ internal sealed class Argon2Core
                 {
                     for (var lane = 0; lane < context.Lanes; lane++)
                     {
-                        FillSegment(context, memory, pass, lane, slice, segmentLength);
+                        FillSegment(context, memSpan, pass, lane, slice, segmentLength);
                     }
                 }
             }
 
-            return Finalize(context, memory);
+            return Finalize(context, memSpan);
         }
         finally
         {
-            // Clear memory
-            foreach (var block in memory)
-            {
-                block?.Clear();
-            }
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(memory.AsSpan(0, totalWords)));
+            ArrayPool<ulong>.Shared.Return(memory);
         }
     }
 
@@ -141,54 +152,60 @@ internal sealed class Argon2Core
     /// Initialize memory with first two blocks per lane
     /// RFC 9106 Section 3.2
     /// </summary>
-    private void InitializeMemory(Argon2Context context, Block[] memory)
+    private void InitializeMemory(Argon2Context context, Span<ulong> memory)
     {
         var blake2bCore = new Blake2bCore(policy);
 
         // Calculate H_0 as per RFC 9106 Section 3.2
         var h0Input = BuildH0Input(context);
-        byte[] h0;
+        Span<byte> h0 = stackalloc byte[64];
+        Span<byte> blockInput = stackalloc byte[72];
 
         try
         {
-            h0 = blake2bCore.ComputeHash(h0Input, 64);
+            blake2bCore.ComputeHash(h0Input, h0);
+            h0.CopyTo(blockInput);
+
+            var blocksPerLane = context.BlocksPerLane;
+
+            // Initialize first two blocks of each lane
+            for (var lane = 0; lane < context.Lanes; lane++)
+            {
+                var startIdx = lane * blocksPerLane;
+
+                // B[i][0] = H'^(1024)(H_0 || LE32(0) || LE32(i))
+                BinaryHelpers.WriteInt32LittleEndian(blockInput, 64, 0);
+                BinaryHelpers.WriteInt32LittleEndian(blockInput, 68, lane);
+                var block0Data = blake2bCore.ComputeLongHash(blockInput, BLOCK_SIZE);
+                try
+                {
+                    BytesToBlock(block0Data, memory.Slice(startIdx * BLOCK_WORDS, BLOCK_WORDS));
+                }
+                finally
+                {
+                    SecureMemoryOperations.SecureClear(block0Data);
+                }
+
+                // B[i][1] = H'^(1024)(H_0 || LE32(1) || LE32(i))
+                BinaryHelpers.WriteInt32LittleEndian(blockInput, 64, 1);
+                BinaryHelpers.WriteInt32LittleEndian(blockInput, 68, lane);
+                var block1Data = blake2bCore.ComputeLongHash(blockInput, BLOCK_SIZE);
+                try
+                {
+                    BytesToBlock(block1Data, memory.Slice((startIdx + 1) * BLOCK_WORDS, BLOCK_WORDS));
+                }
+                finally
+                {
+                    SecureMemoryOperations.SecureClear(block1Data);
+                }
+            }
         }
         finally
         {
             SecureMemoryOperations.SecureClear(h0Input);
+            SecureMemoryOperations.SecureClear(h0);
+            SecureMemoryOperations.SecureClear(blockInput);
         }
-
-        var blocksPerLane = context.BlocksPerLane;
-
-        // Initialize first two blocks of each lane
-        for (var lane = 0; lane < context.Lanes; lane++)
-        {
-            var startIdx = lane * blocksPerLane;
-
-            // B[i][0] = H'^(1024)(H_0 || LE32(0) || LE32(i))
-            var block0Input = new byte[h0.Length + 8];
-            Array.Copy(h0, 0, block0Input, 0, h0.Length);
-            BinaryHelpers.WriteInt32LittleEndian(block0Input, h0.Length, 0);
-            BinaryHelpers.WriteInt32LittleEndian(block0Input, h0.Length + 4, lane);
-
-            var block0Data = blake2bCore.ComputeLongHash(block0Input, BLOCK_SIZE);
-            BytesToBlock(block0Data, memory[startIdx]);
-            SecureMemoryOperations.SecureClear(block0Input);
-            SecureMemoryOperations.SecureClear(block0Data);
-
-            // B[i][1] = H'^(1024)(H_0 || LE32(1) || LE32(i))
-            var block1Input = new byte[h0.Length + 8];
-            Array.Copy(h0, 0, block1Input, 0, h0.Length);
-            BinaryHelpers.WriteInt32LittleEndian(block1Input, h0.Length, 1);
-            BinaryHelpers.WriteInt32LittleEndian(block1Input, h0.Length + 4, lane);
-
-            var block1Data = blake2bCore.ComputeLongHash(block1Input, BLOCK_SIZE);
-            BytesToBlock(block1Data, memory[startIdx + 1]);
-            SecureMemoryOperations.SecureClear(block1Input);
-            SecureMemoryOperations.SecureClear(block1Data);
-        }
-
-        SecureMemoryOperations.SecureClear(h0);
     }
 
     /// <summary>
@@ -197,7 +214,7 @@ internal sealed class Argon2Core
     ///               LE32(length(P)) || P || LE32(length(S)) || S ||
     ///               LE32(length(K)) || K || LE32(length(X)) || X)
     /// </summary>
-    private byte[] BuildH0Input(Argon2Context context)
+    private static byte[] BuildH0Input(Argon2Context context)
     {
         var length = 40 +
                      context.Password.Length +
@@ -262,14 +279,16 @@ internal sealed class Argon2Core
     /// Fill a segment of memory blocks
     /// RFC 9106 Section 3.4
     /// </summary>
-    private void FillSegment(Argon2Context context, Block[] memory, int pass, int lane, int slice, int segmentLength)
+    private static void FillSegment(Argon2Context context, Span<ulong> memory, int pass, int lane, int slice, int segmentLength)
     {
         // Determine addressing mode
         var dataIndependentAddressing = context.Type == Argon2Type.Argon2i ||
                                        (context.Type == Argon2Type.Argon2id && pass == 0 && slice < 2);
 
         var blocksPerLane = context.BlocksPerLane;
-        var startingIndex = lane * blocksPerLane + slice * segmentLength;
+        var laneOffset = lane * blocksPerLane;
+        var laneEnd = laneOffset + blocksPerLane;
+        var startingIndex = laneOffset + (slice * segmentLength);
         var currentIndex = startingIndex;
 
         // Skip first two blocks in first segment of first pass
@@ -278,81 +297,60 @@ internal sealed class Argon2Core
             currentIndex += 2;
         }
 
-        // Initialize address generation for data-independent addressing
-        Block? addressBlock = null;
-        Block? inputBlock = null;
-        Block? zeroBlock = null;
-
-        // Reusable blocks for FillBlock
-        Block blockR = new Block(); // Initialize to avoid null checks (optimized out if not used? No, must initialize)
-        Block blockZ = new Block();
-        ulong[] permBuffer = new ulong[16];
-
-        if (dataIndependentAddressing)
-        {
-            addressBlock = new Block();
-            inputBlock = new Block();
-            zeroBlock = new Block();
-
-            // Initialize input block for address generation
-            inputBlock.Data[0] = (ulong)pass;
-            inputBlock.Data[1] = (ulong)lane;
-            inputBlock.Data[2] = (ulong)slice;
-            inputBlock.Data[3] = (ulong)context.ActualMemoryBlocks;
-            inputBlock.Data[4] = (ulong)context.Iterations;
-            inputBlock.Data[5] = (ulong)context.Type;
-            inputBlock.Data[6] = 1; // Counter for address generation (starts at 1 per RFC)
-
-            // Clear remaining positions
-            for (var j = 7; j < 128; j++)
-            {
-                inputBlock.Data[j] = 0;
-            }
-
-            // Generate initial addresses
-            GenerateAddresses(inputBlock, zeroBlock, addressBlock, blockR, blockZ, permBuffer);
-        }
-
-        // Process each block in the segment
-        var endIndex = startingIndex + segmentLength;
-
-        // Pre-allocate originalNext if needed (only if Pass > 0)
-        Block? originalNext = null;
-        if (pass > 0)
-        {
-            originalNext = new Block();
-        }
+        // Stack-allocated reusable scratch blocks (zero heap allocations)
+        Span<ulong> blockR = stackalloc ulong[BLOCK_WORDS];
+        Span<ulong> blockZ = stackalloc ulong[BLOCK_WORDS];
+        Span<ulong> addressBlock = dataIndependentAddressing ? stackalloc ulong[BLOCK_WORDS] : default;
+        Span<ulong> inputBlock = dataIndependentAddressing ? stackalloc ulong[BLOCK_WORDS] : default;
 
         try
         {
+            if (dataIndependentAddressing)
+            {
+                inputBlock.Clear();
+                inputBlock[0] = (ulong)pass;
+                inputBlock[1] = (ulong)lane;
+                inputBlock[2] = (ulong)slice;
+                inputBlock[3] = (ulong)context.ActualMemoryBlocks;
+                inputBlock[4] = (ulong)context.Iterations;
+                inputBlock[5] = (ulong)context.Type;
+                inputBlock[6] = 1; // Counter for address generation (starts at 1 per RFC)
+
+                GenerateAddresses(inputBlock, addressBlock, blockR, blockZ);
+            }
+
+            var endIndex = startingIndex + segmentLength;
+            var withXor = pass > 0;
+            var lanes = (ulong)context.Lanes;
+
             for (var i = currentIndex; i < endIndex; i++)
             {
                 var segmentIndex = i - startingIndex;
-                ulong pseudoRandom;
+                var prevBlockIndex = i - 1;
+                if (prevBlockIndex < laneOffset)
+                {
+                    prevBlockIndex = laneEnd - 1; // Wrap to end of lane
+                }
 
+                ulong pseudoRandom;
                 if (dataIndependentAddressing)
                 {
-                    var addressIndex = segmentIndex % 128;
+                    var addressIndex = segmentIndex & 127;
                     if (addressIndex == 0 && segmentIndex != 0)
                     {
-                        // Generate new addresses when needed
-                        GenerateAddresses(inputBlock!, zeroBlock!, addressBlock!, blockR, blockZ, permBuffer);
+                        GenerateAddresses(inputBlock, addressBlock, blockR, blockZ);
                     }
-                    pseudoRandom = addressBlock!.Data[addressIndex];
+
+                    pseudoRandom = addressBlock[addressIndex];
                 }
                 else
                 {
                     // Data-dependent addressing: use previous block's first word
-                    var prevIndex = i - 1;
-                    if (prevIndex < lane * blocksPerLane)
-                    {
-                        prevIndex = (lane + 1) * blocksPerLane - 1; // Wrap to end of lane
-                    }
-                    pseudoRandom = memory[prevIndex].Data[0];
+                    pseudoRandom = memory[prevBlockIndex * BLOCK_WORDS];
                 }
 
                 // Determine reference lane
-                var refLane = (int)((pseudoRandom >> 32) % (ulong)context.Lanes);
+                var refLane = (int)((pseudoRandom >> 32) % lanes);
 
                 // First slice of first pass can only reference same lane
                 if (pass == 0 && slice == 0)
@@ -361,30 +359,25 @@ internal sealed class Argon2Core
                 }
 
                 // Calculate reference block index
-                var refIndex = IndexAlpha(context, pass, lane, slice, segmentIndex, (uint)pseudoRandom, refLane == lane);
-                var refBlock = memory[refLane * blocksPerLane + refIndex];
+                var refIndex = IndexAlpha(context, pass, slice, segmentIndex, (uint)pseudoRandom, refLane == lane);
+                var refBlockIndex = (refLane * blocksPerLane) + refIndex;
 
-                // Get previous block
-                var prevBlockIndex = i - 1;
-                if (prevBlockIndex < lane * blocksPerLane)
-                {
-                    prevBlockIndex = (lane + 1) * blocksPerLane - 1; // Wrap to end of lane
-                }
-                var prevBlock = memory[prevBlockIndex];
+                var prevBlock = memory.Slice(prevBlockIndex * BLOCK_WORDS, BLOCK_WORDS);
+                var refBlock = memory.Slice(refBlockIndex * BLOCK_WORDS, BLOCK_WORDS);
+                var nextBlock = memory.Slice(i * BLOCK_WORDS, BLOCK_WORDS);
 
-                // Fill the current block
-                FillBlock(prevBlock, refBlock, memory[i], pass > 0, blockR, blockZ, originalNext, permBuffer);
+                FillBlock(prevBlock, refBlock, nextBlock, withXor, blockR, blockZ);
             }
         }
         finally
         {
-            blockR.Clear();
-            blockZ.Clear();
-            originalNext?.Clear();
-            addressBlock?.Clear();
-            inputBlock?.Clear();
-            zeroBlock?.Clear();
-            Array.Clear(permBuffer, 0, permBuffer.Length);
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(blockR));
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(blockZ));
+            if (dataIndependentAddressing)
+            {
+                SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(addressBlock));
+                SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(inputBlock));
+            }
         }
     }
 
@@ -392,10 +385,8 @@ internal sealed class Argon2Core
     /// IndexAlpha: Calculate block reference index
     /// RFC 9106 Section 3.4
     /// </summary>
-    private int IndexAlpha(Argon2Context context, int pass, int lane, int slice, int index, uint pseudoRandom, bool sameLane)
+    private static int IndexAlpha(Argon2Context context, int pass, int slice, int index, uint pseudoRandom, bool sameLane)
     {
-        _ = lane;
-
         var blocksPerLane = context.BlocksPerLane;
         var segmentLength = context.SegmentLength;
 
@@ -415,12 +406,12 @@ internal sealed class Argon2Core
                 if (sameLane)
                 {
                     // Same lane: all previous segments + current segment up to index
-                    referenceAreaSize = slice * segmentLength + index - 1;
+                    referenceAreaSize = (slice * segmentLength) + index - 1;
                 }
                 else
                 {
                     // Different lane: all previous complete segments
-                    referenceAreaSize = slice * segmentLength + ((index == 0) ? -1 : 0);
+                    referenceAreaSize = (slice * segmentLength) + (index == 0 ? -1 : 0);
                 }
             }
         }
@@ -435,7 +426,7 @@ internal sealed class Argon2Core
             else
             {
                 // Different lane: all blocks except current segment
-                referenceAreaSize = blocksPerLane - segmentLength + ((index == 0) ? -1 : 0);
+                referenceAreaSize = blocksPerLane - segmentLength + (index == 0 ? -1 : 0);
             }
         }
 
@@ -445,123 +436,317 @@ internal sealed class Argon2Core
         }
 
         // Apply mapping function: phi(x) = W * (1 - x^2 / 2^64)
-        // Use 64-bit arithmetic for precision
         var x = (ulong)pseudoRandom;
         var xSquared = x * x;
         var relativePosition = (ulong)referenceAreaSize - 1UL - (((ulong)referenceAreaSize * (xSquared >> 32)) >> 32);
 
         // Calculate starting position in lane
-        int startPosition = 0;
+        var startPosition = 0;
         if (pass != 0)
         {
             // For subsequent passes, start from next segment (wrapping to 0 for slice 3)
-            startPosition = ((slice + 1) % 4) * segmentLength;
+            startPosition = ((slice + 1) & 3) * segmentLength;
         }
 
         return (int)(((ulong)startPosition + relativePosition) % (ulong)blocksPerLane);
     }
 
     /// <summary>
-    /// FillBlock: Argon2 compression function
+    /// FillBlock: Argon2 compression function (fused XOR + permutation, zero originalNext copy)
     /// RFC 9106 Section 3.4
     /// </summary>
-    private void FillBlock(Block prevBlock, Block refBlock, Block nextBlock, bool withXor,
-        Block blockR, Block blockZ, Block? originalNext, ulong[] permBuffer)
+    private static void FillBlock(
+        ReadOnlySpan<ulong> prevBlock,
+        ReadOnlySpan<ulong> refBlock,
+        Span<ulong> nextBlock,
+        bool withXor,
+        Span<ulong> blockR,
+        Span<ulong> blockZ)
     {
-        // Save original nextBlock content if needed for XOR
-        if (withXor)
+#if NET8_0_OR_GREATER
+        if (Vector256.IsHardwareAccelerated)
         {
-            Array.Copy(nextBlock.Data, originalNext!.Data, 128);
-        }
+            ref var prevRef = ref MemoryMarshal.GetReference(prevBlock);
+            ref var refRef = ref MemoryMarshal.GetReference(refBlock);
+            ref var nextRef = ref MemoryMarshal.GetReference(nextBlock);
+            ref var rRef = ref MemoryMarshal.GetReference(blockR);
+            ref var zRef = ref MemoryMarshal.GetReference(blockZ);
 
-        // Step 1: R = prevBlock XOR refBlock
-        for (var i = 0; i < 128; i++)
-        {
-            blockR.Data[i] = prevBlock.Data[i] ^ refBlock.Data[i];
-        }
-
-        // Step 2: Z = R
-        Array.Copy(blockR.Data, blockZ.Data, 128);
-
-        // Step 3: Apply permutation P
-        ApplyBlake2bPermutation(blockZ, permBuffer);
-
-        // Step 4: Final result = Z XOR R
-        for (var i = 0; i < 128; i++)
-        {
-            nextBlock.Data[i] = blockZ.Data[i] ^ blockR.Data[i];
-        }
-
-        // Step 5: If this is not the first pass, XOR with original content
-        if (withXor)
-        {
-            for (var i = 0; i < 128; i++)
+            if (withXor)
             {
-                nextBlock.Data[i] ^= originalNext!.Data[i];
+                for (var i = 0; i < BLOCK_WORDS; i += 4)
+                {
+                    var r = Vector256.LoadUnsafe(ref prevRef, (nuint)i) ^ Vector256.LoadUnsafe(ref refRef, (nuint)i);
+                    r.StoreUnsafe(ref zRef, (nuint)i);
+                    (r ^ Vector256.LoadUnsafe(ref nextRef, (nuint)i)).StoreUnsafe(ref rRef, (nuint)i);
+                }
             }
+            else
+            {
+                for (var i = 0; i < BLOCK_WORDS; i += 4)
+                {
+                    var r = Vector256.LoadUnsafe(ref prevRef, (nuint)i) ^ Vector256.LoadUnsafe(ref refRef, (nuint)i);
+                    r.StoreUnsafe(ref zRef, (nuint)i);
+                    r.StoreUnsafe(ref rRef, (nuint)i);
+                }
+            }
+
+            ApplyBlake2bPermutation(blockZ);
+
+            for (var i = 0; i < BLOCK_WORDS; i += 4)
+            {
+                (Vector256.LoadUnsafe(ref zRef, (nuint)i) ^ Vector256.LoadUnsafe(ref rRef, (nuint)i))
+                    .StoreUnsafe(ref nextRef, (nuint)i);
+            }
+
+            return;
+        }
+#endif
+        if (withXor)
+        {
+            for (var i = 0; i < BLOCK_WORDS; i++)
+            {
+                var r = prevBlock[i] ^ refBlock[i];
+                blockZ[i] = r;
+                blockR[i] = r ^ nextBlock[i];
+            }
+        }
+        else
+        {
+            for (var i = 0; i < BLOCK_WORDS; i++)
+            {
+                var r = prevBlock[i] ^ refBlock[i];
+                blockZ[i] = r;
+                blockR[i] = r;
+            }
+        }
+
+        ApplyBlake2bPermutation(blockZ);
+
+        for (var i = 0; i < BLOCK_WORDS; i++)
+        {
+            nextBlock[i] = blockZ[i] ^ blockR[i];
         }
     }
 
     /// <summary>
-    /// Apply Blake2b-based permutation P to a block
-    /// RFC 9106 Section 3.4
+    /// Specialized FillBlock for address generation where prevBlock is all zeros.
+    /// Safe when <paramref name="refBlock"/> and <paramref name="nextBlock"/> alias.
     /// </summary>
-    private void ApplyBlake2bPermutation(Block block, ulong[] tempBuffer)
+    private static void FillBlockZeroFirst(
+        ReadOnlySpan<ulong> refBlock,
+        Span<ulong> nextBlock,
+        Span<ulong> blockR,
+        Span<ulong> blockZ)
     {
+        refBlock.CopyTo(blockR);
+        refBlock.CopyTo(blockZ);
+        ApplyBlake2bPermutation(blockZ);
+
+#if NET8_0_OR_GREATER
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ref var rRef = ref MemoryMarshal.GetReference(blockR);
+            ref var zRef = ref MemoryMarshal.GetReference(blockZ);
+            ref var nextRef = ref MemoryMarshal.GetReference(nextBlock);
+            for (var i = 0; i < BLOCK_WORDS; i += 4)
+            {
+                (Vector256.LoadUnsafe(ref zRef, (nuint)i) ^ Vector256.LoadUnsafe(ref rRef, (nuint)i))
+                    .StoreUnsafe(ref nextRef, (nuint)i);
+            }
+
+            return;
+        }
+#endif
+        for (var i = 0; i < BLOCK_WORDS; i++)
+        {
+            nextBlock[i] = blockZ[i] ^ blockR[i];
+        }
+    }
+
+    /// <summary>
+    /// Apply Blake2b-based permutation P to a 128-word block.
+    /// </summary>
+    internal static void ApplyBlake2bPermutation(Span<ulong> block)
+    {
+#if NET8_0_OR_GREATER
+        if (Avx2.IsSupported)
+        {
+            ApplyBlake2bPermutationAvx2(block);
+            return;
+        }
+#endif
+        ApplyBlake2bPermutationScalar(block);
+    }
+
+#if NET8_0_OR_GREATER
+    internal static void ApplyBlake2bPermutationAvx2(Span<ulong> block)
+    {
+        ref var bRef = ref MemoryMarshal.GetReference(block);
+
         // Apply column-wise mixing (8 columns of 16 elements each)
         for (var col = 0; col < 8; col++)
         {
-            for (var i = 0; i < 16; i++)
-            {
-                tempBuffer[i] = block.Data[col * 16 + i];
-            }
+            var baseIdx = (nuint)(col * 16);
+            var r0 = Vector256.LoadUnsafe(ref bRef, baseIdx);
+            var r1 = Vector256.LoadUnsafe(ref bRef, baseIdx + 4);
+            var r2 = Vector256.LoadUnsafe(ref bRef, baseIdx + 8);
+            var r3 = Vector256.LoadUnsafe(ref bRef, baseIdx + 12);
 
-            Blake2bRoundFunction(tempBuffer);
+            Blake2bRoundAvx2(ref r0, ref r1, ref r2, ref r3);
 
-            for (var i = 0; i < 16; i++)
-            {
-                block.Data[col * 16 + i] = tempBuffer[i];
-            }
+            r0.StoreUnsafe(ref bRef, baseIdx);
+            r1.StoreUnsafe(ref bRef, baseIdx + 4);
+            r2.StoreUnsafe(ref bRef, baseIdx + 8);
+            r3.StoreUnsafe(ref bRef, baseIdx + 12);
         }
 
-        // Apply row-wise mixing (8 rows of 16 elements each)
+        // Apply row-wise mixing (8 rows of 16 elements each: 2 elements from each column)
         for (var row = 0; row < 8; row++)
         {
-            // Extract row elements (2 elements from each column)
-            for (var col = 0; col < 8; col++)
-            {
-                tempBuffer[col * 2] = block.Data[col * 16 + row * 2];
-                tempBuffer[col * 2 + 1] = block.Data[col * 16 + row * 2 + 1];
-            }
+            var o = (nuint)(row * 2);
+            var r0 = Vector256.Create(
+                Vector128.LoadUnsafe(ref bRef, o),
+                Vector128.LoadUnsafe(ref bRef, o + 16));
+            var r1 = Vector256.Create(
+                Vector128.LoadUnsafe(ref bRef, o + 32),
+                Vector128.LoadUnsafe(ref bRef, o + 48));
+            var r2 = Vector256.Create(
+                Vector128.LoadUnsafe(ref bRef, o + 64),
+                Vector128.LoadUnsafe(ref bRef, o + 80));
+            var r3 = Vector256.Create(
+                Vector128.LoadUnsafe(ref bRef, o + 96),
+                Vector128.LoadUnsafe(ref bRef, o + 112));
 
-            Blake2bRoundFunction(tempBuffer);
+            Blake2bRoundAvx2(ref r0, ref r1, ref r2, ref r3);
 
-            // Write back row elements
-            for (var col = 0; col < 8; col++)
-            {
-                block.Data[col * 16 + row * 2] = tempBuffer[col * 2];
-                block.Data[col * 16 + row * 2 + 1] = tempBuffer[col * 2 + 1];
-            }
+            r0.GetLower().StoreUnsafe(ref bRef, o);
+            r0.GetUpper().StoreUnsafe(ref bRef, o + 16);
+            r1.GetLower().StoreUnsafe(ref bRef, o + 32);
+            r1.GetUpper().StoreUnsafe(ref bRef, o + 48);
+            r2.GetLower().StoreUnsafe(ref bRef, o + 64);
+            r2.GetUpper().StoreUnsafe(ref bRef, o + 80);
+            r3.GetLower().StoreUnsafe(ref bRef, o + 96);
+            r3.GetUpper().StoreUnsafe(ref bRef, o + 112);
         }
     }
 
-    /// <summary>
-    /// Blake2b round function for 16 64-bit words
-    /// This is the modified Blake2b round with Argon2's multiplication
-    /// </summary>
-    private void Blake2bRoundFunction(ulong[] v)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Blake2bRoundAvx2(
+        ref Vector256<ulong> r0,
+        ref Vector256<ulong> r1,
+        ref Vector256<ulong> r2,
+        ref Vector256<ulong> r3)
     {
         // Column step
-        GB(v, 0, 4, 8, 12);
-        GB(v, 1, 5, 9, 13);
-        GB(v, 2, 6, 10, 14);
-        GB(v, 3, 7, 11, 15);
+        GBAvx2(ref r0, ref r1, ref r2, ref r3);
+
+        // Diagonalize
+        r1 = Avx2.Permute4x64(r1, 0x39);
+        r2 = Avx2.Permute4x64(r2, 0x4E);
+        r3 = Avx2.Permute4x64(r3, 0x93);
 
         // Diagonal step
-        GB(v, 0, 5, 10, 15);
-        GB(v, 1, 6, 11, 12);
-        GB(v, 2, 7, 8, 13);
-        GB(v, 3, 4, 9, 14);
+        GBAvx2(ref r0, ref r1, ref r2, ref r3);
+
+        // Undiagonalize
+        r1 = Avx2.Permute4x64(r1, 0x93);
+        r2 = Avx2.Permute4x64(r2, 0x4E);
+        r3 = Avx2.Permute4x64(r3, 0x39);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void GBAvx2(
+        ref Vector256<ulong> a,
+        ref Vector256<ulong> b,
+        ref Vector256<ulong> c,
+        ref Vector256<ulong> d)
+    {
+        a = a + b + Vector256.ShiftLeft(Avx2.Multiply(a.AsUInt32(), b.AsUInt32()), 1);
+        d ^= a;
+        d = Avx2.Shuffle(d.AsUInt32(), 0xB1).AsUInt64(); // RotR 32
+
+        c = c + d + Vector256.ShiftLeft(Avx2.Multiply(c.AsUInt32(), d.AsUInt32()), 1);
+        b ^= c;
+        b = Avx2.Shuffle(b.AsByte(), Rot24Mask).AsUInt64(); // RotR 24
+
+        a = a + b + Vector256.ShiftLeft(Avx2.Multiply(a.AsUInt32(), b.AsUInt32()), 1);
+        d ^= a;
+        d = Avx2.Shuffle(d.AsByte(), Rot16Mask).AsUInt64(); // RotR 16
+
+        c = c + d + Vector256.ShiftLeft(Avx2.Multiply(c.AsUInt32(), d.AsUInt32()), 1);
+        b ^= c;
+        b = Vector256.ShiftRightLogical(b, 63) | Vector256.ShiftLeft(b, 1); // RotR 63
+    }
+#endif
+
+    internal static void ApplyBlake2bPermutationScalar(Span<ulong> block)
+    {
+        // Column-wise mixing (8 columns of 16 elements each)
+        for (var col = 0; col < 8; col++)
+        {
+            var o = col * 16;
+            ulong v0 = block[o], v1 = block[o + 1], v2 = block[o + 2], v3 = block[o + 3];
+            ulong v4 = block[o + 4], v5 = block[o + 5], v6 = block[o + 6], v7 = block[o + 7];
+            ulong v8 = block[o + 8], v9 = block[o + 9], v10 = block[o + 10], v11 = block[o + 11];
+            ulong v12 = block[o + 12], v13 = block[o + 13], v14 = block[o + 14], v15 = block[o + 15];
+
+            Blake2bRoundScalar(
+                ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+                ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15);
+
+            block[o] = v0; block[o + 1] = v1; block[o + 2] = v2; block[o + 3] = v3;
+            block[o + 4] = v4; block[o + 5] = v5; block[o + 6] = v6; block[o + 7] = v7;
+            block[o + 8] = v8; block[o + 9] = v9; block[o + 10] = v10; block[o + 11] = v11;
+            block[o + 12] = v12; block[o + 13] = v13; block[o + 14] = v14; block[o + 15] = v15;
+        }
+
+        // Row-wise mixing (8 rows of 16 elements each)
+        for (var row = 0; row < 8; row++)
+        {
+            var o = row * 2;
+            ulong v0 = block[o], v1 = block[o + 1];
+            ulong v2 = block[o + 16], v3 = block[o + 17];
+            ulong v4 = block[o + 32], v5 = block[o + 33];
+            ulong v6 = block[o + 48], v7 = block[o + 49];
+            ulong v8 = block[o + 64], v9 = block[o + 65];
+            ulong v10 = block[o + 80], v11 = block[o + 81];
+            ulong v12 = block[o + 96], v13 = block[o + 97];
+            ulong v14 = block[o + 112], v15 = block[o + 113];
+
+            Blake2bRoundScalar(
+                ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+                ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15);
+
+            block[o] = v0; block[o + 1] = v1;
+            block[o + 16] = v2; block[o + 17] = v3;
+            block[o + 32] = v4; block[o + 33] = v5;
+            block[o + 48] = v6; block[o + 49] = v7;
+            block[o + 64] = v8; block[o + 65] = v9;
+            block[o + 80] = v10; block[o + 81] = v11;
+            block[o + 96] = v12; block[o + 97] = v13;
+            block[o + 112] = v14; block[o + 113] = v15;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Blake2bRoundScalar(
+        ref ulong v0, ref ulong v1, ref ulong v2, ref ulong v3,
+        ref ulong v4, ref ulong v5, ref ulong v6, ref ulong v7,
+        ref ulong v8, ref ulong v9, ref ulong v10, ref ulong v11,
+        ref ulong v12, ref ulong v13, ref ulong v14, ref ulong v15)
+    {
+        // Column step
+        GB(ref v0, ref v4, ref v8, ref v12);
+        GB(ref v1, ref v5, ref v9, ref v13);
+        GB(ref v2, ref v6, ref v10, ref v14);
+        GB(ref v3, ref v7, ref v11, ref v15);
+
+        // Diagonal step
+        GB(ref v0, ref v5, ref v10, ref v15);
+        GB(ref v1, ref v6, ref v11, ref v12);
+        GB(ref v2, ref v7, ref v8, ref v13);
+        GB(ref v3, ref v4, ref v9, ref v14);
     }
 
     /// <summary>
@@ -569,92 +754,82 @@ internal sealed class Argon2Core
     /// RFC 9106 Section 3.4
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void GB(ulong[] v, int a, int b, int c, int d)
+    private static void GB(ref ulong a, ref ulong b, ref ulong c, ref ulong d)
     {
-        v[a] = v[a] + v[b] + 2 * Mul(v[a], v[b]);
-        v[d] = BitOperations.RotateRight(v[d] ^ v[a], 32);
-        v[c] = v[c] + v[d] + 2 * Mul(v[c], v[d]);
-        v[b] = BitOperations.RotateRight(v[b] ^ v[c], 24);
-        v[a] = v[a] + v[b] + 2 * Mul(v[a], v[b]);
-        v[d] = BitOperations.RotateRight(v[d] ^ v[a], 16);
-        v[c] = v[c] + v[d] + 2 * Mul(v[c], v[d]);
-        v[b] = BitOperations.RotateRight(v[b] ^ v[c], 63);
+        a = a + b + (2UL * Mul(a, b));
+        d = BitOperations.RotateRight(d ^ a, 32);
+        c = c + d + (2UL * Mul(c, d));
+        b = BitOperations.RotateRight(b ^ c, 24);
+        a = a + b + (2UL * Mul(a, b));
+        d = BitOperations.RotateRight(d ^ a, 16);
+        c = c + d + (2UL * Mul(c, d));
+        b = BitOperations.RotateRight(b ^ c, 63);
     }
 
     /// <summary>
     /// Multiplication function for Argon2: Mul(x,y) = (x &amp; 0xFFFFFFFF) * (y &amp; 0xFFFFFFFF)
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong Mul(ulong x, ulong y)
-    {
-        return (x & 0xFFFFFFFFUL) * (y & 0xFFFFFFFFUL);
-    }
+    private static ulong Mul(ulong x, ulong y) => (x & 0xFFFFFFFFUL) * (y & 0xFFFFFFFFUL);
 
     /// <summary>
-    /// Generate addresses for data-independent addressing (Argon2i)
+    /// Generate addresses for data-independent addressing (Argon2i / Argon2id)
     /// RFC 9106 Section 3.4
     /// </summary>
-    private void GenerateAddresses(Block input, Block zero, Block output,
-        Block blockR, Block blockZ, ulong[] permBuffer)
+    private static void GenerateAddresses(Span<ulong> input, Span<ulong> output, Span<ulong> blockR, Span<ulong> blockZ)
     {
-        FillBlock(zero, input, output, false, blockR, blockZ, null, permBuffer);
-        FillBlock(zero, output, output, false, blockR, blockZ, null, permBuffer);
-        input.Data[6]++; // Increment counter after generating addresses
+        FillBlockZeroFirst(input, output, blockR, blockZ);
+        FillBlockZeroFirst(output, output, blockR, blockZ);
+        input[6]++; // Increment counter after generating addresses
     }
 
-    private byte[] Finalize(Argon2Context context, Block[] memory)
+    private byte[] Finalize(Argon2Context context, ReadOnlySpan<ulong> memory)
     {
         var blake2bCore = new Blake2bCore(policy);
         var blocksPerLane = context.BlocksPerLane;
-        var finalBlock = new Block();
+        Span<ulong> finalBlock = stackalloc ulong[BLOCK_WORDS];
+        Span<byte> finalBlockBytes = stackalloc byte[BLOCK_SIZE];
 
-        for (var lane = 0; lane < context.Lanes; lane++)
-        {
-            var lastBlockInLane = memory[(lane + 1) * blocksPerLane - 1];
-            for (var i = 0; i < 128; i++)
-            {
-                finalBlock.Data[i] ^= lastBlockInLane.Data[i];
-            }
-        }
-
-        var finalBlockBytes = BlockToBytes(finalBlock);
         try
         {
+            for (var lane = 0; lane < context.Lanes; lane++)
+            {
+                var lastBlockInLane = memory.Slice((((lane + 1) * blocksPerLane) - 1) * BLOCK_WORDS, BLOCK_WORDS);
+                for (var i = 0; i < BLOCK_WORDS; i++)
+                {
+                    finalBlock[i] ^= lastBlockInLane[i];
+                }
+            }
+
+            BlockToBytes(finalBlock, finalBlockBytes);
             return blake2bCore.ComputeLongHash(finalBlockBytes, context.HashLength);
         }
         finally
         {
-            finalBlock.Clear();
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(finalBlock));
             SecureMemoryOperations.SecureClear(finalBlockBytes);
         }
     }
 
-    private byte[] BlockToBytes(Block block)
+    private static void BlockToBytes(ReadOnlySpan<ulong> block, Span<byte> bytes)
     {
-        var bytes = new byte[1024];
-        for (var i = 0; i < 128; i++)
+        for (var i = 0; i < BLOCK_WORDS; i++)
         {
-            BinaryHelpers.WriteUInt64LittleEndian(bytes, i * 8, block.Data[i]);
+            BinaryHelpers.WriteUInt64LittleEndian(bytes, i * 8, block[i]);
         }
-        return bytes;
     }
 
-    private void BytesToBlock(byte[] bytes, Block block)
+    private static void BytesToBlock(ReadOnlySpan<byte> bytes, Span<ulong> block)
     {
-        for (var i = 0; i < 128; i++)
+        for (var i = 0; i < BLOCK_WORDS; i++)
         {
-            block.Data[i] = BinaryHelpers.ReadUInt64LittleEndian(bytes, i * 8);
+            block[i] = BinaryHelpers.ReadUInt64LittleEndian(bytes, i * 8);
         }
     }
 
     /// <summary>
-    /// Represents a 1024-byte Argon2 memory block.
+    /// Represents parameters for an Argon2 computation.
     /// </summary>
-    /// <remarks>
-    /// Each block contains 128 64-bit words (1024 bytes total) and represents
-    /// the fundamental unit of memory manipulation in Argon2. Blocks are used
-    /// for mixing operations during the memory-hard hashing process.
-    /// </remarks>
     internal sealed class Argon2Context
     {
         public byte[] Password { get; init; } = [];
@@ -675,21 +850,5 @@ internal sealed class Argon2Core
 
         /// <summary>Gets the actual memory block count rounded down to a multiple of 4 * p (m').</summary>
         public int ActualMemoryBlocks => BlocksPerLane * Lanes;
-    }
-
-    /// <summary>
-    /// Represents a 1024-byte Argon2 memory block.
-    /// </summary>
-    private sealed class Block
-    {
-        /// <summary>
-        /// Block data as an array of 128 64-bit unsigned integers (1024 bytes total).
-        /// </summary>
-        public readonly ulong[] Data = new ulong[128];
-
-        public void Clear()
-        {
-            Array.Clear(Data, 0, Data.Length);
-        }
     }
 }

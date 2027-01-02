@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 #if NET8_0_OR_GREATER
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 #endif
 using HeroCrypt.Security;
 
@@ -406,6 +408,107 @@ internal static class KeccakCore
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong RotateLeft(ulong value, int shift) => (value << shift) | (value >> (64 - shift));
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Executes 4 independent Keccak-f[1600] permutations in parallel using AVX2 <see cref="Vector256{UInt64}"/> lanes.
+    /// </summary>
+    internal static void Permute4Avx2(Span<Vector256<ulong>> state)
+    {
+        Span<Vector256<ulong>> e = stackalloc Vector256<ulong>[StateLanes];
+        ref var aRef = ref MemoryMarshal.GetReference(state);
+        ref var eRef = ref MemoryMarshal.GetReference(e);
+        try
+        {
+            for (var round = 0; round < 24; round += 2)
+            {
+                KeccakRound4Avx2(ref aRef, ref eRef, RoundConstants[round]);
+                KeccakRound4Avx2(ref eRef, ref aRef, RoundConstants[round + 1]);
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(e));
+        }
+    }
+
+    private static void KeccakRound4Avx2(
+        ref Vector256<ulong> src,
+        ref Vector256<ulong> dst,
+        ulong roundConstant)
+    {
+        var bca = Unsafe.Add(ref src, 0) ^ Unsafe.Add(ref src, 5) ^ Unsafe.Add(ref src, 10) ^ Unsafe.Add(ref src, 15) ^ Unsafe.Add(ref src, 20);
+        var bce = Unsafe.Add(ref src, 1) ^ Unsafe.Add(ref src, 6) ^ Unsafe.Add(ref src, 11) ^ Unsafe.Add(ref src, 16) ^ Unsafe.Add(ref src, 21);
+        var bci = Unsafe.Add(ref src, 2) ^ Unsafe.Add(ref src, 7) ^ Unsafe.Add(ref src, 12) ^ Unsafe.Add(ref src, 17) ^ Unsafe.Add(ref src, 22);
+        var bco = Unsafe.Add(ref src, 3) ^ Unsafe.Add(ref src, 8) ^ Unsafe.Add(ref src, 13) ^ Unsafe.Add(ref src, 18) ^ Unsafe.Add(ref src, 23);
+        var bcu = Unsafe.Add(ref src, 4) ^ Unsafe.Add(ref src, 9) ^ Unsafe.Add(ref src, 14) ^ Unsafe.Add(ref src, 19) ^ Unsafe.Add(ref src, 24);
+
+        var da = bcu ^ RotateLeft4(bce, 1);
+        var de = bca ^ RotateLeft4(bci, 1);
+        var di = bce ^ RotateLeft4(bco, 1);
+        var @do = bci ^ RotateLeft4(bcu, 1);
+        var du = bco ^ RotateLeft4(bca, 1);
+
+        var b0 = Unsafe.Add(ref src, 0) ^ da;
+        var b1 = RotateLeft4(Unsafe.Add(ref src, 6) ^ de, 44);
+        var b2 = RotateLeft4(Unsafe.Add(ref src, 12) ^ di, 43);
+        var b3 = RotateLeft4(Unsafe.Add(ref src, 18) ^ @do, 21);
+        var b4 = RotateLeft4(Unsafe.Add(ref src, 24) ^ du, 14);
+        Unsafe.Add(ref dst, 0) = b0 ^ Avx2.AndNot(b1, b2) ^ Vector256.Create(roundConstant);
+        Unsafe.Add(ref dst, 1) = b1 ^ Avx2.AndNot(b2, b3);
+        Unsafe.Add(ref dst, 2) = b2 ^ Avx2.AndNot(b3, b4);
+        Unsafe.Add(ref dst, 3) = b3 ^ Avx2.AndNot(b4, b0);
+        Unsafe.Add(ref dst, 4) = b4 ^ Avx2.AndNot(b0, b1);
+
+        b0 = RotateLeft4(Unsafe.Add(ref src, 3) ^ @do, 28);
+        b1 = RotateLeft4(Unsafe.Add(ref src, 9) ^ du, 20);
+        b2 = RotateLeft4(Unsafe.Add(ref src, 10) ^ da, 3);
+        b3 = RotateLeft4(Unsafe.Add(ref src, 16) ^ de, 45);
+        b4 = RotateLeft4(Unsafe.Add(ref src, 22) ^ di, 61);
+        Unsafe.Add(ref dst, 5) = b0 ^ Avx2.AndNot(b1, b2);
+        Unsafe.Add(ref dst, 6) = b1 ^ Avx2.AndNot(b2, b3);
+        Unsafe.Add(ref dst, 7) = b2 ^ Avx2.AndNot(b3, b4);
+        Unsafe.Add(ref dst, 8) = b3 ^ Avx2.AndNot(b4, b0);
+        Unsafe.Add(ref dst, 9) = b4 ^ Avx2.AndNot(b0, b1);
+
+        b0 = RotateLeft4(Unsafe.Add(ref src, 1) ^ de, 1);
+        b1 = RotateLeft4(Unsafe.Add(ref src, 7) ^ di, 6);
+        b2 = RotateLeft4(Unsafe.Add(ref src, 13) ^ @do, 25);
+        b3 = RotateLeft4(Unsafe.Add(ref src, 19) ^ du, 8);
+        b4 = RotateLeft4(Unsafe.Add(ref src, 20) ^ da, 18);
+        Unsafe.Add(ref dst, 10) = b0 ^ Avx2.AndNot(b1, b2);
+        Unsafe.Add(ref dst, 11) = b1 ^ Avx2.AndNot(b2, b3);
+        Unsafe.Add(ref dst, 12) = b2 ^ Avx2.AndNot(b3, b4);
+        Unsafe.Add(ref dst, 13) = b3 ^ Avx2.AndNot(b4, b0);
+        Unsafe.Add(ref dst, 14) = b4 ^ Avx2.AndNot(b0, b1);
+
+        b0 = RotateLeft4(Unsafe.Add(ref src, 4) ^ du, 27);
+        b1 = RotateLeft4(Unsafe.Add(ref src, 5) ^ da, 36);
+        b2 = RotateLeft4(Unsafe.Add(ref src, 11) ^ de, 10);
+        b3 = RotateLeft4(Unsafe.Add(ref src, 17) ^ di, 15);
+        b4 = RotateLeft4(Unsafe.Add(ref src, 23) ^ @do, 56);
+        Unsafe.Add(ref dst, 15) = b0 ^ Avx2.AndNot(b1, b2);
+        Unsafe.Add(ref dst, 16) = b1 ^ Avx2.AndNot(b2, b3);
+        Unsafe.Add(ref dst, 17) = b2 ^ Avx2.AndNot(b3, b4);
+        Unsafe.Add(ref dst, 18) = b3 ^ Avx2.AndNot(b4, b0);
+        Unsafe.Add(ref dst, 19) = b4 ^ Avx2.AndNot(b0, b1);
+
+        b0 = RotateLeft4(Unsafe.Add(ref src, 2) ^ di, 62);
+        b1 = RotateLeft4(Unsafe.Add(ref src, 8) ^ @do, 55);
+        b2 = RotateLeft4(Unsafe.Add(ref src, 14) ^ du, 39);
+        b3 = RotateLeft4(Unsafe.Add(ref src, 15) ^ da, 41);
+        b4 = RotateLeft4(Unsafe.Add(ref src, 21) ^ de, 2);
+        Unsafe.Add(ref dst, 20) = b0 ^ Avx2.AndNot(b1, b2);
+        Unsafe.Add(ref dst, 21) = b1 ^ Avx2.AndNot(b2, b3);
+        Unsafe.Add(ref dst, 22) = b2 ^ Avx2.AndNot(b3, b4);
+        Unsafe.Add(ref dst, 23) = b3 ^ Avx2.AndNot(b4, b0);
+        Unsafe.Add(ref dst, 24) = b4 ^ Avx2.AndNot(b0, b1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<ulong> RotateLeft4(Vector256<ulong> value, int shift) =>
+        Vector256.ShiftLeft(value, shift) | Vector256.ShiftRightLogical(value, 64 - shift);
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void XorFullBlock(Span<ulong> state, ReadOnlySpan<byte> block)

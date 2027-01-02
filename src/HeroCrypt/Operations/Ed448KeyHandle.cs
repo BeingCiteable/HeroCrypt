@@ -34,7 +34,7 @@ public sealed class Ed448KeyHandle : IDisposable
     private uint[]? scalar14;
     private byte[]? noncePrefix57;
     private byte[]? publicKey57;
-    private Ed448Impl.PointCached[]? negAOddTable;
+    private Ed448Impl.PointPrecomp[]? negAOddTable;
     private readonly bool isSmallOrder;
     private HandleRefCount refCount = HandleRefCount.Create();
 
@@ -42,7 +42,7 @@ public sealed class Ed448KeyHandle : IDisposable
         uint[]? scalar14,
         byte[]? noncePrefix57,
         byte[] publicKey57,
-        Ed448Impl.PointCached[] negAOddTable,
+        Ed448Impl.PointPrecomp[] negAOddTable,
         bool isSmallOrder)
     {
         this.scalar14 = scalar14;

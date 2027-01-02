@@ -328,6 +328,34 @@ public class Argon2CoreTests
 
             CryptoAssertions.AssertBytesEqual(expected, actual);
         }
+
+#if NET8_0_OR_GREATER
+        [Fact]
+        public void ApplyBlake2bPermutation_Avx2MatchesScalarBitForBit()
+        {
+            if (!System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+            {
+                return;
+            }
+
+            var rng = new Random(12345);
+            var scalarBlock = new ulong[128];
+            var avx2Block = new ulong[128];
+            for (var i = 0; i < 128; i++)
+            {
+                var lo = (uint)rng.Next();
+                var hi = (uint)rng.Next();
+                var val = ((ulong)hi << 32) | lo;
+                scalarBlock[i] = val;
+                avx2Block[i] = val;
+            }
+
+            Argon2Core.ApplyBlake2bPermutationScalar(scalarBlock);
+            Argon2Core.ApplyBlake2bPermutationAvx2(avx2Block);
+
+            Assert.Equal(scalarBlock, avx2Block);
+        }
+#endif
     }
 
     // Helper for easier calling

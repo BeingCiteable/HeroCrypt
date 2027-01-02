@@ -42,31 +42,6 @@ internal static class ManagedSLHDsa
     private const uint AdrsTypeWotsPrf = 5;
     private const uint AdrsTypeForsPrf = 6;
 
-    // SHA-512 round constants (FIPS 180-4)
-    private static readonly ulong[] Sha512K =
-    [
-        0x428a2f98d728ae22UL, 0x7137449123ef65cdUL, 0xb5c0fbcfec4d3b2fUL, 0xe9b5dba58189dbbcUL,
-        0x3956c25bf348b538UL, 0x59f111f1b605d019UL, 0x923f82a4af194f9bUL, 0xab1c5ed5da6d8118UL,
-        0xd807aa98a3030242UL, 0x12835b0145706fbeUL, 0x243185be4ee4b28cUL, 0x550c7dc3d5ffb4e2UL,
-        0x72be5d74f27b896fUL, 0x80deb1fe3b1696b1UL, 0x9bdc06a725c71235UL, 0xc19bf174cf692694UL,
-        0xe49b69c19ef14ad2UL, 0xefbe4786384f25e3UL, 0x0fc19dc68b8cd5b5UL, 0x240ca1cc77ac9c65UL,
-        0x2de92c6f592b0275UL, 0x4a7484aa6ea6e483UL, 0x5cb0a9dcbd41fbd4UL, 0x76f988da831153b5UL,
-        0x983e5152ee66dfabUL, 0xa831c66d2db43210UL, 0xb00327c898fb213fUL, 0xbf597fc7beef0ee4UL,
-        0xc6e00bf33da88fc2UL, 0xd5a79147930aa725UL, 0x06ca6351e003826fUL, 0x142929670a0e6e70UL,
-        0x27b70a8546d22ffcUL, 0x2e1b21385c26c926UL, 0x4d2c6dfc5ac42aedUL, 0x53380d139d95b3dfUL,
-        0x650a73548baf63deUL, 0x766a0abb3c77b2a8UL, 0x81c2c92e47edaee6UL, 0x92722c851482353bUL,
-        0xa2bfe8a14cf10364UL, 0xa81a664bbc423001UL, 0xc24b8b70d0f89791UL, 0xc76c51a30654be30UL,
-        0xd192e819d6ef5218UL, 0xd69906245565a910UL, 0xf40e35855771202aUL, 0x106aa07032bbd1b8UL,
-        0x19a4c116b8d2d0c8UL, 0x1e376c085141ab53UL, 0x2748774cdf8eeb99UL, 0x34b0bcb5e19b48a8UL,
-        0x391c0cb3c5c95a63UL, 0x4ed8aa4ae3418acbUL, 0x5b9cca4f7763e373UL, 0x682e6ff3d6b2b8a3UL,
-        0x748f82ee5defb2fcUL, 0x78a5636f43172f60UL, 0x84c87814a1f0ab72UL, 0x8cc702081a6439ecUL,
-        0x90befffa23631e28UL, 0xa4506cebde82bde9UL, 0xbef9a3f7b2c67915UL, 0xc67178f2e372532bUL,
-        0xca273eceea26619cUL, 0xd186b8c721c0c207UL, 0xeada7dd6cde0eb1eUL, 0xf57d4f7fee6ed178UL,
-        0x06f067aa72176fbaUL, 0x0a637dc5a2c898a6UL, 0x113f9804bef90daeUL, 0x1b710b35131c471bUL,
-        0x28db77f523047d84UL, 0x32caab7b40c72493UL, 0x3c9ebe0a15c9bebcUL, 0x431d67c49c100d4cUL,
-        0x4cc5d4becb3e42b6UL, 0x597f299cfc657e2aUL, 0x5fcb6fab3ad6faecUL, 0x6c44198c4a475817UL
-    ];
-
     internal readonly struct Parameters
     {
         internal readonly SlhDsaCore.SecurityLevel Level;
@@ -721,12 +696,23 @@ internal static class ManagedSLHDsa
         {
             var i = 0;
 #if NET8_0_OR_GREATER
-            if (!p.IsShake && Avx2.IsSupported)
+            if (Avx2.IsSupported)
             {
-                for (; i < len; i += 8)
+                if (!p.IsShake)
                 {
-                    var count = Math.Min(8, len - i);
-                    WotsPkGenBatch8Avx2(in ctx, skSeed, adrs, skAdrs, i, count, tmpSlice.Slice(i * n, count * n));
+                    for (; i < len; i += 8)
+                    {
+                        var count = Math.Min(8, len - i);
+                        WotsPkGenBatch8Avx2(in ctx, skSeed, adrs, skAdrs, i, count, tmpSlice.Slice(i * n, count * n));
+                    }
+                }
+                else
+                {
+                    for (; i < len; i += 4)
+                    {
+                        var count = Math.Min(4, len - i);
+                        WotsPkGenBatch4ShakeAvx2(ctx.PkSeed, skSeed, adrs, skAdrs, i, count, tmpSlice.Slice(i * n, count * n));
+                    }
                 }
             }
 #endif
@@ -777,12 +763,23 @@ internal static class ManagedSLHDsa
         {
             var i = 0;
 #if NET8_0_OR_GREATER
-            if (!p.IsShake && Avx2.IsSupported)
+            if (Avx2.IsSupported)
             {
-                for (; i < len; i += 8)
+                if (!p.IsShake)
                 {
-                    var count = Math.Min(8, len - i);
-                    WotsSignBatch8Avx2(in ctx, skSeed, adrs, skAdrs, lengths, i, count, signature.Slice(i * n, count * n));
+                    for (; i < len; i += 8)
+                    {
+                        var count = Math.Min(8, len - i);
+                        WotsSignBatch8Avx2(in ctx, skSeed, adrs, skAdrs, lengths, i, count, signature.Slice(i * n, count * n));
+                    }
+                }
+                else
+                {
+                    for (; i < len; i += 4)
+                    {
+                        var count = Math.Min(4, len - i);
+                        WotsSignBatch4ShakeAvx2(ctx.PkSeed, skSeed, adrs, skAdrs, lengths, i, count, signature.Slice(i * n, count * n));
+                    }
                 }
             }
 #endif
@@ -822,12 +819,23 @@ internal static class ManagedSLHDsa
         {
             var i = 0;
 #if NET8_0_OR_GREATER
-            if (!p.IsShake && Avx2.IsSupported)
+            if (Avx2.IsSupported)
             {
-                for (; i < len; i += 8)
+                if (!p.IsShake)
                 {
-                    var count = Math.Min(8, len - i);
-                    WotsPkFromSigBatch8Avx2(in ctx, signature.Slice(i * n, count * n), adrs, lengths, i, count, tmpSlice.Slice(i * n, count * n));
+                    for (; i < len; i += 8)
+                    {
+                        var count = Math.Min(8, len - i);
+                        WotsPkFromSigBatch8Avx2(in ctx, signature.Slice(i * n, count * n), adrs, lengths, i, count, tmpSlice.Slice(i * n, count * n));
+                    }
+                }
+                else
+                {
+                    for (; i < len; i += 4)
+                    {
+                        var count = Math.Min(4, len - i);
+                        WotsPkFromSigBatch4ShakeAvx2(ctx.PkSeed, signature.Slice(i * n, count * n), adrs, lengths, i, count, tmpSlice.Slice(i * n, count * n));
+                    }
                 }
             }
 #endif
@@ -1115,10 +1123,19 @@ internal static class ManagedSLHDsa
     {
         var n = ctx.Params.N;
 #if NET8_0_OR_GREATER
-        if (!ctx.Params.IsShake && height == 3 && Avx2.IsSupported)
+        if (Avx2.IsSupported)
         {
-            ForsNodeHeight3Avx2(in ctx, skSeed, nodeIndex, adrs, output[..n]);
-            return;
+            if (!ctx.Params.IsShake && height == 3)
+            {
+                ForsNodeHeight3Avx2(in ctx, skSeed, nodeIndex, adrs, output[..n]);
+                return;
+            }
+
+            if (ctx.Params.IsShake && height == 2)
+            {
+                ForsNodeHeight2ShakeAvx2(in ctx, skSeed, nodeIndex, adrs, output[..n]);
+                return;
+            }
         }
 #endif
         if (height == 0)
@@ -1391,7 +1408,6 @@ internal static class ManagedSLHDsa
         internal Sha512State PkSeedSha512;
         internal byte[]? ScratchPool;
         internal int WotsScratchLen;
-        internal ulong[]? Sha512W;
 
         internal readonly Span<byte> WotsScratch => ScratchPool.AsSpan(0, WotsScratchLen);
 
@@ -1420,14 +1436,12 @@ internal static class ManagedSLHDsa
 
                 if (p.UseSha512)
                 {
-                    ctx.Sha512W = ArrayPool<ulong>.Shared.Rent(80);
-
                     // Precompute 128-byte SHA-512 midstate for PK.seed || toByte(0, 128 - n)
                     Span<byte> block128 = stackalloc byte[128];
                     block128.Clear();
                     pkSeed.CopyTo(block128);
                     ctx.PkSeedSha512 = Sha512State.Initial;
-                    Sha512CompressBlock(ref ctx.PkSeedSha512, block128, ctx.Sha512W.AsSpan(0, 80));
+                    Sha512CompressBlock(ref ctx.PkSeedSha512, block128);
                     SecureMemoryOperations.SecureClear(block128);
                 }
             }
@@ -1445,13 +1459,6 @@ internal static class ManagedSLHDsa
                 SecureMemoryOperations.SecureClear(ScratchPool.AsSpan(0, WotsScratchLen));
                 ArrayPool<byte>.Shared.Return(ScratchPool);
                 ScratchPool = null;
-            }
-
-            if (Sha512W != null)
-            {
-                SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(Sha512W.AsSpan(0, 80)));
-                ArrayPool<ulong>.Shared.Return(Sha512W);
-                Sha512W = null;
             }
         }
     }
@@ -2038,7 +2045,7 @@ internal static class ManagedSLHDsa
             BinaryPrimitives.WriteUInt64BigEndian(block.Slice(120, 8), (ulong)(128 + len) << 3);
 
             var state = ctx.PkSeedSha512;
-            Sha512CompressBlock(ref state, block, ctx.Sha512W.AsSpan(0, 80));
+            Sha512CompressBlock(ref state, block);
 
             WriteSha512Digest(in state, digest);
             digest[..output.Length].CopyTo(output);
@@ -3094,6 +3101,402 @@ internal static class ManagedSLHDsa
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<uint> RotR32Vec256(Vector256<uint> value, int bits) =>
         Vector256.ShiftRightLogical(value, bits) | Vector256.ShiftLeft(value, 32 - bits);
+
+    private static void WotsPkGenBatch4ShakeAvx2(
+        ReadOnlySpan<byte> pkSeed,
+        ReadOnlySpan<byte> skSeed,
+        ReadOnlySpan<byte> adrs,
+        ReadOnlySpan<byte> skAdrs,
+        int startChain,
+        int count,
+        Span<byte> output)
+    {
+        var n = pkSeed.Length;
+        var nLanes = n >> 3; // 2, 3, or 4
+        var adrsBase = nLanes;
+        var inputBase = nLanes + 4;
+        var padLane = inputBase + nLanes;
+
+        Span<Vector256<ulong>> state = stackalloc Vector256<ulong>[KeccakCore.StateLanes];
+        var adrs0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(0, 8)));
+        var adrs1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(8, 8)));
+        var adrs2Prf = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skAdrs.Slice(16, 8)));
+        var adrs2Hash = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(16, 8)));
+        ulong ch0 = BinaryPrimitives.ReverseEndianness((uint)startChain);
+        ulong ch1 = BinaryPrimitives.ReverseEndianness((uint)(startChain + 1));
+        ulong ch2 = BinaryPrimitives.ReverseEndianness((uint)(startChain + 2));
+        ulong ch3 = BinaryPrimitives.ReverseEndianness((uint)(startChain + 3));
+        var chainLow = Vector256.Create(ch0, ch1, ch2, ch3);
+
+        var p0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(0, 8)));
+        var p1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(8, 8)));
+        var p2 = nLanes >= 3 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(16, 8))) : Vector256<ulong>.Zero;
+        var p3 = nLanes == 4 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(24, 8))) : Vector256<ulong>.Zero;
+
+        var h0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(0, 8)));
+        var h1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(8, 8)));
+        var h2 = nLanes >= 3 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(16, 8))) : Vector256<ulong>.Zero;
+        var h3 = nLanes == 4 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(24, 8))) : Vector256<ulong>.Zero;
+
+        var suffix = Vector256.Create((ulong)KeccakCore.ShakeDomainSuffix);
+        var endBit = Vector256.Create(0x8000_0000_0000_0000UL);
+
+        try
+        {
+            // 4x PRF in parallel
+            PackAndPermute4Shake(state, nLanes, adrsBase, inputBase, padLane,
+                p0, p1, p2, p3, adrs0, adrs1, adrs2Prf, chainLow,
+                h0, h1, h2, h3, suffix, endBit);
+            h0 = state[0];
+            h1 = state[1];
+            h2 = nLanes >= 3 ? state[2] : Vector256<ulong>.Zero;
+            h3 = nLanes == 4 ? state[3] : Vector256<ulong>.Zero;
+
+            // 15 chain steps for all 4 chains in parallel
+            for (uint j = 0; j < W - 1; j++)
+            {
+                var adrs3 = chainLow | Vector256.Create((ulong)BinaryPrimitives.ReverseEndianness(j) << 32);
+                PackAndPermute4Shake(state, nLanes, adrsBase, inputBase, padLane,
+                    p0, p1, p2, p3, adrs0, adrs1, adrs2Hash, adrs3,
+                    h0, h1, h2, h3, suffix, endBit);
+                h0 = state[0];
+                h1 = state[1];
+                h2 = nLanes >= 3 ? state[2] : Vector256<ulong>.Zero;
+                h3 = nLanes == 4 ? state[3] : Vector256<ulong>.Zero;
+            }
+
+            ExtractBatch4ShakeOutput(h0, h1, h2, h3, nLanes, n, count, output);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(state));
+        }
+    }
+
+    private static void WotsSignBatch4ShakeAvx2(
+        ReadOnlySpan<byte> pkSeed,
+        ReadOnlySpan<byte> skSeed,
+        ReadOnlySpan<byte> adrs,
+        ReadOnlySpan<byte> skAdrs,
+        ReadOnlySpan<int> lengths,
+        int startChain,
+        int count,
+        Span<byte> output)
+    {
+        var n = pkSeed.Length;
+        var nLanes = n >> 3;
+        var adrsBase = nLanes;
+        var inputBase = nLanes + 4;
+        var padLane = inputBase + nLanes;
+
+        var l0 = count > 0 ? (ulong)lengths[startChain] : 0UL;
+        var l1 = count > 1 ? (ulong)lengths[startChain + 1] : 0UL;
+        var l2 = count > 2 ? (ulong)lengths[startChain + 2] : 0UL;
+        var l3 = count > 3 ? (ulong)lengths[startChain + 3] : 0UL;
+        var lenVec = Vector256.Create((long)l0, (long)l1, (long)l2, (long)l3);
+        var maxSteps = Math.Max(Math.Max(l0, l1), Math.Max(l2, l3));
+
+        Span<Vector256<ulong>> state = stackalloc Vector256<ulong>[KeccakCore.StateLanes];
+        var adrs0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(0, 8)));
+        var adrs1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(8, 8)));
+        var adrs2Prf = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skAdrs.Slice(16, 8)));
+        var adrs2Hash = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(16, 8)));
+        ulong ch0 = BinaryPrimitives.ReverseEndianness((uint)startChain);
+        ulong ch1 = BinaryPrimitives.ReverseEndianness((uint)(startChain + 1));
+        ulong ch2 = BinaryPrimitives.ReverseEndianness((uint)(startChain + 2));
+        ulong ch3 = BinaryPrimitives.ReverseEndianness((uint)(startChain + 3));
+        var chainLow = Vector256.Create(ch0, ch1, ch2, ch3);
+
+        var p0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(0, 8)));
+        var p1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(8, 8)));
+        var p2 = nLanes >= 3 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(16, 8))) : Vector256<ulong>.Zero;
+        var p3 = nLanes == 4 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(24, 8))) : Vector256<ulong>.Zero;
+
+        var h0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(0, 8)));
+        var h1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(8, 8)));
+        var h2 = nLanes >= 3 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(16, 8))) : Vector256<ulong>.Zero;
+        var h3 = nLanes == 4 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(24, 8))) : Vector256<ulong>.Zero;
+
+        var suffix = Vector256.Create((ulong)KeccakCore.ShakeDomainSuffix);
+        var endBit = Vector256.Create(0x8000_0000_0000_0000UL);
+
+        try
+        {
+            PackAndPermute4Shake(state, nLanes, adrsBase, inputBase, padLane,
+                p0, p1, p2, p3, adrs0, adrs1, adrs2Prf, chainLow,
+                h0, h1, h2, h3, suffix, endBit);
+            h0 = state[0];
+            h1 = state[1];
+            h2 = nLanes >= 3 ? state[2] : Vector256<ulong>.Zero;
+            h3 = nLanes == 4 ? state[3] : Vector256<ulong>.Zero;
+
+            for (uint j = 0; j < maxSteps; j++)
+            {
+                var adrs3 = chainLow | Vector256.Create((ulong)BinaryPrimitives.ReverseEndianness(j) << 32);
+                PackAndPermute4Shake(state, nLanes, adrsBase, inputBase, padLane,
+                    p0, p1, p2, p3, adrs0, adrs1, adrs2Hash, adrs3,
+                    h0, h1, h2, h3, suffix, endBit);
+
+                var active = Vector256.LessThan(Vector256.Create((long)j), lenVec).AsUInt64();
+                h0 = Vector256.ConditionalSelect(active, state[0], h0);
+                h1 = Vector256.ConditionalSelect(active, state[1], h1);
+                if (nLanes >= 3)
+                {
+                    h2 = Vector256.ConditionalSelect(active, state[2], h2);
+                    if (nLanes == 4)
+                    {
+                        h3 = Vector256.ConditionalSelect(active, state[3], h3);
+                    }
+                }
+            }
+
+            ExtractBatch4ShakeOutput(h0, h1, h2, h3, nLanes, n, count, output);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(state));
+        }
+    }
+
+    private static void WotsPkFromSigBatch4ShakeAvx2(
+        ReadOnlySpan<byte> pkSeed,
+        ReadOnlySpan<byte> sigSlice,
+        ReadOnlySpan<byte> adrs,
+        ReadOnlySpan<int> lengths,
+        int startChain,
+        int count,
+        Span<byte> output)
+    {
+        var n = pkSeed.Length;
+        var nLanes = n >> 3;
+        var adrsBase = nLanes;
+        var inputBase = nLanes + 4;
+        var padLane = inputBase + nLanes;
+
+        var st0 = count > 0 ? (uint)lengths[startChain] : W - 1;
+        var st1 = count > 1 ? (uint)lengths[startChain + 1] : W - 1;
+        var st2 = count > 2 ? (uint)lengths[startChain + 2] : W - 1;
+        var st3 = count > 3 ? (uint)lengths[startChain + 3] : W - 1;
+        var stepsVec = Vector256.Create(W - 1L - st0, W - 1L - st1, W - 1L - st2, W - 1L - st3);
+        var maxSteps = (W - 1) - Math.Min(Math.Min(st0, st1), Math.Min(st2, st3));
+
+        Span<Vector256<ulong>> state = stackalloc Vector256<ulong>[KeccakCore.StateLanes];
+        var adrs0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(0, 8)));
+        var adrs1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(8, 8)));
+        var adrs2Hash = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(16, 8)));
+        var c0 = (ulong)BinaryPrimitives.ReverseEndianness((uint)startChain);
+        var c1 = (ulong)BinaryPrimitives.ReverseEndianness((uint)(startChain + 1));
+        var c2 = (ulong)BinaryPrimitives.ReverseEndianness((uint)(startChain + 2));
+        var c3 = (ulong)BinaryPrimitives.ReverseEndianness((uint)(startChain + 3));
+
+        var p0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(0, 8)));
+        var p1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(8, 8)));
+        var p2 = nLanes >= 3 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(16, 8))) : Vector256<ulong>.Zero;
+        var p3 = nLanes == 4 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(24, 8))) : Vector256<ulong>.Zero;
+
+        var h0 = LoadBatch4ShakeLane(sigSlice, n, count, 0);
+        var h1 = LoadBatch4ShakeLane(sigSlice, n, count, 8);
+        var h2 = nLanes >= 3 ? LoadBatch4ShakeLane(sigSlice, n, count, 16) : Vector256<ulong>.Zero;
+        var h3 = nLanes == 4 ? LoadBatch4ShakeLane(sigSlice, n, count, 24) : Vector256<ulong>.Zero;
+
+        var suffix = Vector256.Create((ulong)KeccakCore.ShakeDomainSuffix);
+        var endBit = Vector256.Create(0x8000_0000_0000_0000UL);
+
+        try
+        {
+            for (uint step = 0; step < maxSteps; step++)
+            {
+                var adrs3 = Vector256.Create(
+                    c0 | ((ulong)BinaryPrimitives.ReverseEndianness(st0 + step) << 32),
+                    c1 | ((ulong)BinaryPrimitives.ReverseEndianness(st1 + step) << 32),
+                    c2 | ((ulong)BinaryPrimitives.ReverseEndianness(st2 + step) << 32),
+                    c3 | ((ulong)BinaryPrimitives.ReverseEndianness(st3 + step) << 32));
+                PackAndPermute4Shake(state, nLanes, adrsBase, inputBase, padLane,
+                    p0, p1, p2, p3, adrs0, adrs1, adrs2Hash, adrs3,
+                    h0, h1, h2, h3, suffix, endBit);
+
+                var active = Vector256.LessThan(Vector256.Create((long)step), stepsVec).AsUInt64();
+                h0 = Vector256.ConditionalSelect(active, state[0], h0);
+                h1 = Vector256.ConditionalSelect(active, state[1], h1);
+                if (nLanes >= 3)
+                {
+                    h2 = Vector256.ConditionalSelect(active, state[2], h2);
+                    if (nLanes == 4)
+                    {
+                        h3 = Vector256.ConditionalSelect(active, state[3], h3);
+                    }
+                }
+            }
+
+            ExtractBatch4ShakeOutput(h0, h1, h2, h3, nLanes, n, count, output);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(state));
+        }
+    }
+
+    private static void ForsNodeHeight2ShakeAvx2(
+        in HashContext ctx,
+        ReadOnlySpan<byte> skSeed,
+        uint nodeIndex,
+        Span<byte> adrs,
+        Span<byte> output)
+    {
+        var pkSeed = ctx.PkSeed;
+        var n = pkSeed.Length;
+        var nLanes = n >> 3;
+        var adrsBase = nLanes;
+        var inputBase = nLanes + 4;
+        var padLane = inputBase + nLanes;
+        var baseLeaf = nodeIndex << 2;
+
+        Span<byte> skAdrs = stackalloc byte[AdrsSize];
+        adrs.CopyTo(skAdrs);
+        SetTypeAndClear(skAdrs, AdrsTypeForsPrf);
+        SetKeyPairAddress(skAdrs, GetKeyPairAddress(adrs));
+        SetTreeHeight(adrs, 0);
+
+        Span<Vector256<ulong>> state = stackalloc Vector256<ulong>[KeccakCore.StateLanes];
+        var adrs0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(0, 8)));
+        var adrs1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(8, 8)));
+        var adrs2Prf = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skAdrs.Slice(16, 8)));
+        var adrs2Tree = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(adrs.Slice(16, 8)));
+        var adrs3 = Vector256.Create(
+            (ulong)BinaryPrimitives.ReverseEndianness(baseLeaf + 0U) << 32,
+            (ulong)BinaryPrimitives.ReverseEndianness(baseLeaf + 1U) << 32,
+            (ulong)BinaryPrimitives.ReverseEndianness(baseLeaf + 2U) << 32,
+            (ulong)BinaryPrimitives.ReverseEndianness(baseLeaf + 3U) << 32);
+
+        var p0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(0, 8)));
+        var p1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(8, 8)));
+        var p2 = nLanes >= 3 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(16, 8))) : Vector256<ulong>.Zero;
+        var p3 = nLanes == 4 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(pkSeed.Slice(24, 8))) : Vector256<ulong>.Zero;
+
+        var s0 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(0, 8)));
+        var s1 = Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(8, 8)));
+        var s2 = nLanes >= 3 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(16, 8))) : Vector256<ulong>.Zero;
+        var s3 = nLanes == 4 ? Vector256.Create(BinaryPrimitives.ReadUInt64LittleEndian(skSeed.Slice(24, 8))) : Vector256<ulong>.Zero;
+
+        var suffix = Vector256.Create((ulong)KeccakCore.ShakeDomainSuffix);
+        var endBit = Vector256.Create(0x8000_0000_0000_0000UL);
+
+        Span<byte> leaves = stackalloc byte[4 * MaxN];
+        var leavesSlice = leaves[..(4 * n)];
+        Span<byte> level1 = stackalloc byte[2 * MaxN];
+        var level1Slice = level1[..(2 * n)];
+
+        try
+        {
+            // 4x FORS PRF in parallel
+            PackAndPermute4Shake(state, nLanes, adrsBase, inputBase, padLane,
+                p0, p1, p2, p3, adrs0, adrs1, adrs2Prf, adrs3,
+                s0, s1, s2, s3, suffix, endBit);
+            var h0 = state[0];
+            var h1 = state[1];
+            var h2 = nLanes >= 3 ? state[2] : Vector256<ulong>.Zero;
+            var h3 = nLanes == 4 ? state[3] : Vector256<ulong>.Zero;
+
+            // 4x FORS leaf F in parallel
+            PackAndPermute4Shake(state, nLanes, adrsBase, inputBase, padLane,
+                p0, p1, p2, p3, adrs0, adrs1, adrs2Tree, adrs3,
+                h0, h1, h2, h3, suffix, endBit);
+            ExtractBatch4ShakeOutput(
+                state[0],
+                state[1],
+                nLanes >= 3 ? state[2] : Vector256<ulong>.Zero,
+                nLanes == 4 ? state[3] : Vector256<ulong>.Zero,
+                nLanes, n, 4, leavesSlice);
+
+            SetTreeHeight(adrs, 1);
+            SetTreeIndex(adrs, nodeIndex << 1);
+            ComputeH(in ctx, adrs, leavesSlice[..(2 * n)], level1Slice[..n]);
+            SetTreeIndex(adrs, (nodeIndex << 1) + 1U);
+            ComputeH(in ctx, adrs, leavesSlice.Slice(2 * n, 2 * n), level1Slice.Slice(n, n));
+
+            SetTreeHeight(adrs, 2);
+            SetTreeIndex(adrs, nodeIndex);
+            ComputeH(in ctx, adrs, level1Slice, output[..n]);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(state));
+            SecureMemoryOperations.SecureClear(leavesSlice);
+            SecureMemoryOperations.SecureClear(level1Slice);
+            SecureMemoryOperations.SecureClear(skAdrs);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PackAndPermute4Shake(
+        Span<Vector256<ulong>> state,
+        int nLanes, int adrsBase, int inputBase, int padLane,
+        Vector256<ulong> p0, Vector256<ulong> p1, Vector256<ulong> p2, Vector256<ulong> p3,
+        Vector256<ulong> adrs0, Vector256<ulong> adrs1, Vector256<ulong> adrs2, Vector256<ulong> adrs3,
+        Vector256<ulong> h0, Vector256<ulong> h1, Vector256<ulong> h2, Vector256<ulong> h3,
+        Vector256<ulong> suffix, Vector256<ulong> endBit)
+    {
+        state.Clear();
+        state[0] = p0;
+        state[1] = p1;
+        if (nLanes >= 3)
+        {
+            state[2] = p2;
+            if (nLanes == 4)
+            {
+                state[3] = p3;
+            }
+        }
+
+        state[adrsBase] = adrs0;
+        state[adrsBase + 1] = adrs1;
+        state[adrsBase + 2] = adrs2;
+        state[adrsBase + 3] = adrs3;
+
+        state[inputBase] = h0;
+        state[inputBase + 1] = h1;
+        if (nLanes >= 3)
+        {
+            state[inputBase + 2] = h2;
+            if (nLanes == 4)
+            {
+                state[inputBase + 3] = h3;
+            }
+        }
+
+        state[padLane] = suffix;
+        state[16] = endBit;
+
+        KeccakCore.Permute4Avx2(state);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<ulong> LoadBatch4ShakeLane(ReadOnlySpan<byte> input, int n, int count, int laneByteOffset) =>
+        Vector256.Create(
+            count > 0 ? BinaryPrimitives.ReadUInt64LittleEndian(input.Slice(laneByteOffset, 8)) : 0UL,
+            count > 1 ? BinaryPrimitives.ReadUInt64LittleEndian(input.Slice(n + laneByteOffset, 8)) : 0UL,
+            count > 2 ? BinaryPrimitives.ReadUInt64LittleEndian(input.Slice((2 * n) + laneByteOffset, 8)) : 0UL,
+            count > 3 ? BinaryPrimitives.ReadUInt64LittleEndian(input.Slice((3 * n) + laneByteOffset, 8)) : 0UL);
+
+    private static void ExtractBatch4ShakeOutput(
+        Vector256<ulong> h0, Vector256<ulong> h1, Vector256<ulong> h2, Vector256<ulong> h3,
+        int nLanes, int n, int count, Span<byte> output)
+    {
+        for (var lane = 0; lane < count; lane++)
+        {
+            var dest = output.Slice(lane * n, n);
+            BinaryPrimitives.WriteUInt64LittleEndian(dest.Slice(0, 8), h0.GetElement(lane));
+            BinaryPrimitives.WriteUInt64LittleEndian(dest.Slice(8, 8), h1.GetElement(lane));
+            if (nLanes >= 3)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(dest.Slice(16, 8), h2.GetElement(lane));
+                if (nLanes == 4)
+                {
+                    BinaryPrimitives.WriteUInt64LittleEndian(dest.Slice(24, 8), h3.GetElement(lane));
+                }
+            }
+        }
+    }
 #endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3240,77 +3643,42 @@ internal static class ManagedSLHDsa
 
     private static void Sha512CompressBlock(ref Sha512State state, ReadOnlySpan<byte> block)
     {
-        Span<ulong> w = stackalloc ulong[80];
-        try
-        {
-            Sha512CompressBlock(ref state, block, w);
-        }
-        finally
-        {
-            w.Clear();
-        }
-    }
-
-    private static void Sha512CompressBlock(ref Sha512State state, ReadOnlySpan<byte> block, Span<ulong> w)
-    {
 #if NET8_0_OR_GREATER
-        ref var wRef = ref MemoryMarshal.GetReference(w);
-        for (var i = 0; i < 16; i++)
-        {
-            Unsafe.Add(ref wRef, i) = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(i << 3, 8));
-        }
-
-        for (var i = 16; i < 80; i++)
-        {
-            var w15 = Unsafe.Add(ref wRef, i - 15);
-            var w2 = Unsafe.Add(ref wRef, i - 2);
-            var s0 = RotR64(w15, 1) ^ RotR64(w15, 8) ^ (w15 >> 7);
-            var s1 = RotR64(w2, 19) ^ RotR64(w2, 61) ^ (w2 >> 6);
-            Unsafe.Add(ref wRef, i) = Unsafe.Add(ref wRef, i - 16) + s0 + Unsafe.Add(ref wRef, i - 7) + s1;
-        }
-
-        var a = state.H0;
-        var b = state.H1;
-        var c = state.H2;
-        var d = state.H3;
-        var e = state.H4;
-        var f = state.H5;
-        var g = state.H6;
-        var h = state.H7;
-
-        ref var kRef = ref MemoryMarshal.GetReference(Sha512K.AsSpan());
-        for (var i = 0; i < 80; i++)
-        {
-            var s1 = RotR64(e, 14) ^ RotR64(e, 18) ^ RotR64(e, 41);
-            var ch = (e & f) ^ (~e & g);
-            var temp1 = h + s1 + ch + Unsafe.Add(ref kRef, i) + Unsafe.Add(ref wRef, i);
-            var s0 = RotR64(a, 28) ^ RotR64(a, 34) ^ RotR64(a, 39);
-            var maj = (a & b) ^ (a & c) ^ (b & c);
-            var temp2 = s0 + maj;
-
-            h = g;
-            g = f;
-            f = e;
-            e = d + temp1;
-            d = c;
-            c = b;
-            b = a;
-            a = temp1 + temp2;
-        }
+        ref var blockRef = ref MemoryMarshal.GetReference(block);
+        var w0 = ReadUInt64BigEndianFast(ref blockRef, 0);
+        var w1 = ReadUInt64BigEndianFast(ref blockRef, 8);
+        var w2 = ReadUInt64BigEndianFast(ref blockRef, 16);
+        var w3 = ReadUInt64BigEndianFast(ref blockRef, 24);
+        var w4 = ReadUInt64BigEndianFast(ref blockRef, 32);
+        var w5 = ReadUInt64BigEndianFast(ref blockRef, 40);
+        var w6 = ReadUInt64BigEndianFast(ref blockRef, 48);
+        var w7 = ReadUInt64BigEndianFast(ref blockRef, 56);
+        var w8 = ReadUInt64BigEndianFast(ref blockRef, 64);
+        var w9 = ReadUInt64BigEndianFast(ref blockRef, 72);
+        var w10 = ReadUInt64BigEndianFast(ref blockRef, 80);
+        var w11 = ReadUInt64BigEndianFast(ref blockRef, 88);
+        var w12 = ReadUInt64BigEndianFast(ref blockRef, 96);
+        var w13 = ReadUInt64BigEndianFast(ref blockRef, 104);
+        var w14 = ReadUInt64BigEndianFast(ref blockRef, 112);
+        var w15 = ReadUInt64BigEndianFast(ref blockRef, 120);
 #else
-        for (var i = 0; i < 16; i++)
-        {
-            w[i] = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(i << 3, 8));
-        }
-
-        for (var i = 16; i < 80; i++)
-        {
-            var w15 = w[i - 15];
-            var w2 = w[i - 2];
-            var s0 = RotR64(w15, 1) ^ RotR64(w15, 8) ^ (w15 >> 7);
-            var s1 = RotR64(w2, 19) ^ RotR64(w2, 61) ^ (w2 >> 6);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
+        var w0 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(0, 8));
+        var w1 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(8, 8));
+        var w2 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(16, 8));
+        var w3 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(24, 8));
+        var w4 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(32, 8));
+        var w5 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(40, 8));
+        var w6 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(48, 8));
+        var w7 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(56, 8));
+        var w8 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(64, 8));
+        var w9 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(72, 8));
+        var w10 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(80, 8));
+        var w11 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(88, 8));
+        var w12 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(96, 8));
+        var w13 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(104, 8));
+        var w14 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(112, 8));
+        var w15 = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(120, 8));
+#endif
 
         var a = state.H0;
         var b = state.H1;
@@ -3321,26 +3689,95 @@ internal static class ManagedSLHDsa
         var g = state.H6;
         var h = state.H7;
 
-        var k = Sha512K;
-        for (var i = 0; i < 80; i++)
-        {
-            var s1 = RotR64(e, 14) ^ RotR64(e, 18) ^ RotR64(e, 41);
-            var ch = (e & f) ^ (~e & g);
-            var temp1 = h + s1 + ch + k[i] + w[i];
-            var s0 = RotR64(a, 28) ^ RotR64(a, 34) ^ RotR64(a, 39);
-            var maj = (a & b) ^ (a & c) ^ (b & c);
-            var temp2 = s0 + maj;
+        // Rounds 0..15
+        Sha512Step(a, b, c, ref d, e, f, g, ref h, 0x428a2f98d728ae22UL, w0);
+        Sha512Step(h, a, b, ref c, d, e, f, ref g, 0x7137449123ef65cdUL, w1);
+        Sha512Step(g, h, a, ref b, c, d, e, ref f, 0xb5c0fbcfec4d3b2fUL, w2);
+        Sha512Step(f, g, h, ref a, b, c, d, ref e, 0xe9b5dba58189dbbcUL, w3);
+        Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x3956c25bf348b538UL, w4);
+        Sha512Step(d, e, f, ref g, h, a, b, ref c, 0x59f111f1b605d019UL, w5);
+        Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x923f82a4af194f9bUL, w6);
+        Sha512Step(b, c, d, ref e, f, g, h, ref a, 0xab1c5ed5da6d8118UL, w7);
+        Sha512Step(a, b, c, ref d, e, f, g, ref h, 0xd807aa98a3030242UL, w8);
+        Sha512Step(h, a, b, ref c, d, e, f, ref g, 0x12835b0145706fbeUL, w9);
+        Sha512Step(g, h, a, ref b, c, d, e, ref f, 0x243185be4ee4b28cUL, w10);
+        Sha512Step(f, g, h, ref a, b, c, d, ref e, 0x550c7dc3d5ffb4e2UL, w11);
+        Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x72be5d74f27b896fUL, w12);
+        Sha512Step(d, e, f, ref g, h, a, b, ref c, 0x80deb1fe3b1696b1UL, w13);
+        Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x9bdc06a725c71235UL, w14);
+        Sha512Step(b, c, d, ref e, f, g, h, ref a, 0xc19bf174cf692694UL, w15);
 
-            h = g;
-            g = f;
-            f = e;
-            e = d + temp1;
-            d = c;
-            c = b;
-            b = a;
-            a = temp1 + temp2;
-        }
-#endif
+        // Rounds 16..31
+        w0 = Sha512Schedule(w0, w1, w9, w14); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0xe49b69c19ef14ad2UL, w0);
+        w1 = Sha512Schedule(w1, w2, w10, w15); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0xefbe4786384f25e3UL, w1);
+        w2 = Sha512Schedule(w2, w3, w11, w0); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0x0fc19dc68b8cd5b5UL, w2);
+        w3 = Sha512Schedule(w3, w4, w12, w1); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0x240ca1cc77ac9c65UL, w3);
+        w4 = Sha512Schedule(w4, w5, w13, w2); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x2de92c6f592b0275UL, w4);
+        w5 = Sha512Schedule(w5, w6, w14, w3); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0x4a7484aa6ea6e483UL, w5);
+        w6 = Sha512Schedule(w6, w7, w15, w4); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x5cb0a9dcbd41fbd4UL, w6);
+        w7 = Sha512Schedule(w7, w8, w0, w5); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0x76f988da831153b5UL, w7);
+        w8 = Sha512Schedule(w8, w9, w1, w6); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0x983e5152ee66dfabUL, w8);
+        w9 = Sha512Schedule(w9, w10, w2, w7); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0xa831c66d2db43210UL, w9);
+        w10 = Sha512Schedule(w10, w11, w3, w8); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0xb00327c898fb213fUL, w10);
+        w11 = Sha512Schedule(w11, w12, w4, w9); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0xbf597fc7beef0ee4UL, w11);
+        w12 = Sha512Schedule(w12, w13, w5, w10); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0xc6e00bf33da88fc2UL, w12);
+        w13 = Sha512Schedule(w13, w14, w6, w11); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0xd5a79147930aa725UL, w13);
+        w14 = Sha512Schedule(w14, w15, w7, w12); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x06ca6351e003826fUL, w14);
+        w15 = Sha512Schedule(w15, w0, w8, w13); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0x142929670a0e6e70UL, w15);
+
+        // Rounds 32..47
+        w0 = Sha512Schedule(w0, w1, w9, w14); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0x27b70a8546d22ffcUL, w0);
+        w1 = Sha512Schedule(w1, w2, w10, w15); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0x2e1b21385c26c926UL, w1);
+        w2 = Sha512Schedule(w2, w3, w11, w0); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0x4d2c6dfc5ac42aedUL, w2);
+        w3 = Sha512Schedule(w3, w4, w12, w1); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0x53380d139d95b3dfUL, w3);
+        w4 = Sha512Schedule(w4, w5, w13, w2); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x650a73548baf63deUL, w4);
+        w5 = Sha512Schedule(w5, w6, w14, w3); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0x766a0abb3c77b2a8UL, w5);
+        w6 = Sha512Schedule(w6, w7, w15, w4); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x81c2c92e47edaee6UL, w6);
+        w7 = Sha512Schedule(w7, w8, w0, w5); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0x92722c851482353bUL, w7);
+        w8 = Sha512Schedule(w8, w9, w1, w6); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0xa2bfe8a14cf10364UL, w8);
+        w9 = Sha512Schedule(w9, w10, w2, w7); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0xa81a664bbc423001UL, w9);
+        w10 = Sha512Schedule(w10, w11, w3, w8); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0xc24b8b70d0f89791UL, w10);
+        w11 = Sha512Schedule(w11, w12, w4, w9); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0xc76c51a30654be30UL, w11);
+        w12 = Sha512Schedule(w12, w13, w5, w10); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0xd192e819d6ef5218UL, w12);
+        w13 = Sha512Schedule(w13, w14, w6, w11); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0xd69906245565a910UL, w13);
+        w14 = Sha512Schedule(w14, w15, w7, w12); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0xf40e35855771202aUL, w14);
+        w15 = Sha512Schedule(w15, w0, w8, w13); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0x106aa07032bbd1b8UL, w15);
+
+        // Rounds 48..63
+        w0 = Sha512Schedule(w0, w1, w9, w14); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0x19a4c116b8d2d0c8UL, w0);
+        w1 = Sha512Schedule(w1, w2, w10, w15); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0x1e376c085141ab53UL, w1);
+        w2 = Sha512Schedule(w2, w3, w11, w0); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0x2748774cdf8eeb99UL, w2);
+        w3 = Sha512Schedule(w3, w4, w12, w1); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0x34b0bcb5e19b48a8UL, w3);
+        w4 = Sha512Schedule(w4, w5, w13, w2); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x391c0cb3c5c95a63UL, w4);
+        w5 = Sha512Schedule(w5, w6, w14, w3); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0x4ed8aa4ae3418acbUL, w5);
+        w6 = Sha512Schedule(w6, w7, w15, w4); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x5b9cca4f7763e373UL, w6);
+        w7 = Sha512Schedule(w7, w8, w0, w5); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0x682e6ff3d6b2b8a3UL, w7);
+        w8 = Sha512Schedule(w8, w9, w1, w6); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0x748f82ee5defb2fcUL, w8);
+        w9 = Sha512Schedule(w9, w10, w2, w7); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0x78a5636f43172f60UL, w9);
+        w10 = Sha512Schedule(w10, w11, w3, w8); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0x84c87814a1f0ab72UL, w10);
+        w11 = Sha512Schedule(w11, w12, w4, w9); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0x8cc702081a6439ecUL, w11);
+        w12 = Sha512Schedule(w12, w13, w5, w10); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x90befffa23631e28UL, w12);
+        w13 = Sha512Schedule(w13, w14, w6, w11); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0xa4506cebde82bde9UL, w13);
+        w14 = Sha512Schedule(w14, w15, w7, w12); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0xbef9a3f7b2c67915UL, w14);
+        w15 = Sha512Schedule(w15, w0, w8, w13); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0xc67178f2e372532bUL, w15);
+
+        // Rounds 64..79
+        w0 = Sha512Schedule(w0, w1, w9, w14); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0xca273eceea26619cUL, w0);
+        w1 = Sha512Schedule(w1, w2, w10, w15); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0xd186b8c721c0c207UL, w1);
+        w2 = Sha512Schedule(w2, w3, w11, w0); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0xeada7dd6cde0eb1eUL, w2);
+        w3 = Sha512Schedule(w3, w4, w12, w1); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0xf57d4f7fee6ed178UL, w3);
+        w4 = Sha512Schedule(w4, w5, w13, w2); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x06f067aa72176fbaUL, w4);
+        w5 = Sha512Schedule(w5, w6, w14, w3); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0x0a637dc5a2c898a6UL, w5);
+        w6 = Sha512Schedule(w6, w7, w15, w4); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x113f9804bef90daeUL, w6);
+        w7 = Sha512Schedule(w7, w8, w0, w5); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0x1b710b35131c471bUL, w7);
+        w8 = Sha512Schedule(w8, w9, w1, w6); Sha512Step(a, b, c, ref d, e, f, g, ref h, 0x28db77f523047d84UL, w8);
+        w9 = Sha512Schedule(w9, w10, w2, w7); Sha512Step(h, a, b, ref c, d, e, f, ref g, 0x32caab7b40c72493UL, w9);
+        w10 = Sha512Schedule(w10, w11, w3, w8); Sha512Step(g, h, a, ref b, c, d, e, ref f, 0x3c9ebe0a15c9bebcUL, w10);
+        w11 = Sha512Schedule(w11, w12, w4, w9); Sha512Step(f, g, h, ref a, b, c, d, ref e, 0x431d67c49c100d4cUL, w11);
+        w12 = Sha512Schedule(w12, w13, w5, w10); Sha512Step(e, f, g, ref h, a, b, c, ref d, 0x4cc5d4becb3e42b6UL, w12);
+        w13 = Sha512Schedule(w13, w14, w6, w11); Sha512Step(d, e, f, ref g, h, a, b, ref c, 0x597f299cfc657e2aUL, w13);
+        w14 = Sha512Schedule(w14, w15, w7, w12); Sha512Step(c, d, e, ref f, g, h, a, ref b, 0x5fcb6fab3ad6faecUL, w14);
+        w15 = Sha512Schedule(w15, w0, w8, w13); Sha512Step(b, c, d, ref e, f, g, h, ref a, 0x6c44198c4a475817UL, w15);
 
         state.H0 += a;
         state.H1 += b;
@@ -3351,6 +3788,37 @@ internal static class ManagedSLHDsa
         state.H6 += g;
         state.H7 += h;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sha512Step(
+        ulong a, ulong b, ulong c, ref ulong d, ulong e, ulong f, ulong g, ref ulong h,
+        ulong k, ulong w)
+    {
+        var s1 = RotR64(e, 14) ^ RotR64(e, 18) ^ RotR64(e, 41);
+        var ch = (e & f) ^ (~e & g);
+        var temp1 = h + s1 + ch + k + w;
+        var s0 = RotR64(a, 28) ^ RotR64(a, 34) ^ RotR64(a, 39);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        d += temp1;
+        h = temp1 + s0 + maj;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Sha512Schedule(ulong w0, ulong w1, ulong w9, ulong w14)
+    {
+        var s0 = RotR64(w1, 1) ^ RotR64(w1, 8) ^ (w1 >> 7);
+        var s1 = RotR64(w14, 19) ^ RotR64(w14, 61) ^ (w14 >> 6);
+        return w0 + s0 + w9 + s1;
+    }
+
+#if NET8_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadUInt64BigEndianFast(ref byte source, nuint offset)
+    {
+        var value = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, offset));
+        return BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteSha512Digest(in Sha512State state, Span<byte> destination)

@@ -38,6 +38,11 @@ public class PqcBenchmarks
     private byte[] slhDsaSignature = [];
     private byte[] slhDsaSigOutput = [];
 
+    private SlhDsaCore.SlhDsaKeyPair slhDsaShakeKeyPair = null!;
+    private byte[] slhDsaShakePublicKey = [];
+    private byte[] slhDsaShakeSignature = [];
+    private byte[] slhDsaShakeSigOutput = [];
+
     [GlobalSetup]
     public void Setup()
     {
@@ -65,6 +70,11 @@ public class PqcBenchmarks
         slhDsaPublicKey = slhDsaKeyPair.ExportPublicKey();
         slhDsaSigOutput = new byte[slhDsaKeyPair.SignatureSizeInBytes];
         slhDsaSignature = slhDsaKeyPair.Sign(message);
+
+        slhDsaShakeKeyPair = slhDsaCore.GenerateKeyPair(SlhDsaCore.SecurityLevel.SlhDsaShake128f);
+        slhDsaShakePublicKey = slhDsaShakeKeyPair.ExportPublicKey();
+        slhDsaShakeSigOutput = new byte[slhDsaShakeKeyPair.SignatureSizeInBytes];
+        slhDsaShakeSignature = slhDsaShakeKeyPair.Sign(message);
     }
 
     [GlobalCleanup]
@@ -74,6 +84,7 @@ public class PqcBenchmarks
         mlDsaKeyPair.Dispose();
         xWingKeyPair.Dispose();
         slhDsaKeyPair.Dispose();
+        slhDsaShakeKeyPair.Dispose();
     }
 
     [Benchmark]
@@ -139,4 +150,15 @@ public class PqcBenchmarks
     [Benchmark]
     public bool SlhDsaSha2_128fVerify() =>
         slhDsaCore.VerifyRaw(SlhDsaCore.SecurityLevel.SlhDsa128f, slhDsaPublicKey, message, slhDsaSignature);
+
+    [Benchmark]
+    public int SlhDsaShake_128fSign()
+    {
+        _ = slhDsaShakeKeyPair.TrySign(message, slhDsaShakeSigOutput, out var bytesWritten);
+        return bytesWritten;
+    }
+
+    [Benchmark]
+    public bool SlhDsaShake_128fVerify() =>
+        slhDsaCore.VerifyRaw(SlhDsaCore.SecurityLevel.SlhDsaShake128f, slhDsaShakePublicKey, message, slhDsaShakeSignature);
 }
