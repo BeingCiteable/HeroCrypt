@@ -295,66 +295,57 @@ internal sealed class AsconCore
         AsconVariant variant)
     {
         var is128a = variant == AsconVariant.Ascon128a;
-        Span<ulong> state = stackalloc ulong[7];
+        var k0 = ReadUInt64BigEndian(key, 0);
+        var k1 = ReadUInt64BigEndian(key, 8);
+        var x0 = is128a ? IvAscon128a : IvAscon128;
+        var x1 = k0;
+        var x2 = k1;
+        var x3 = ReadUInt64BigEndian(nonce, 0);
+        var x4 = ReadUInt64BigEndian(nonce, 8);
 
-        try
+        // Initialization: p^12(S) ^ (0^192 || K)
+        Permute12(ref x0, ref x1, ref x2, ref x3, ref x4);
+        x3 ^= k0;
+        x4 ^= k1;
+
+        // Associated data
+        if (!associatedData.IsEmpty)
         {
-            state[5] = ReadUInt64BigEndian(key, 0);
-            state[6] = ReadUInt64BigEndian(key, 8);
-            state[0] = is128a ? IvAscon128a : IvAscon128;
-            state[1] = state[5];
-            state[2] = state[6];
-            state[3] = ReadUInt64BigEndian(nonce, 0);
-            state[4] = ReadUInt64BigEndian(nonce, 8);
-
-            // Initialization: p^12(S) ^ (0^192 || K)
-            Permute12(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4]);
-            state[3] ^= state[5];
-            state[4] ^= state[6];
-
-            // Associated data
-            if (!associatedData.IsEmpty)
-            {
-                if (is128a)
-                {
-                    AbsorbAssociatedData128a(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], associatedData);
-                }
-                else
-                {
-                    AbsorbAssociatedData128(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], associatedData);
-                }
-            }
-
-            // Domain separation
-            state[4] ^= 1UL;
-
-            // Plaintext encryption
             if (is128a)
             {
-                EncryptPlaintext128a(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], plaintext, ciphertext);
-                // Finalization for Ascon-128a: key XORed at x2, x3
-                state[2] ^= state[5];
-                state[3] ^= state[6];
+                AbsorbAssociatedData128a(ref x0, ref x1, ref x2, ref x3, ref x4, associatedData);
             }
             else
             {
-                EncryptPlaintext128(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], plaintext, ciphertext);
-                // Finalization for Ascon-128: key XORed at x1, x2
-                state[1] ^= state[5];
-                state[2] ^= state[6];
+                AbsorbAssociatedData128(ref x0, ref x1, ref x2, ref x3, ref x4, associatedData);
             }
-
-            Permute12(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4]);
-            state[3] ^= state[5];
-            state[4] ^= state[6];
-
-            WriteUInt64BigEndian(tag, 0, state[3]);
-            WriteUInt64BigEndian(tag, 8, state[4]);
         }
-        finally
+
+        // Domain separation
+        x4 ^= 1UL;
+
+        // Plaintext encryption
+        if (is128a)
         {
-            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(state));
+            EncryptPlaintext128a(ref x0, ref x1, ref x2, ref x3, ref x4, plaintext, ciphertext);
+            // Finalization for Ascon-128a: key XORed at x2, x3
+            x2 ^= k0;
+            x3 ^= k1;
         }
+        else
+        {
+            EncryptPlaintext128(ref x0, ref x1, ref x2, ref x3, ref x4, plaintext, ciphertext);
+            // Finalization for Ascon-128: key XORed at x1, x2
+            x1 ^= k0;
+            x2 ^= k1;
+        }
+
+        Permute12(ref x0, ref x1, ref x2, ref x3, ref x4);
+        x3 ^= k0;
+        x4 ^= k1;
+
+        WriteUInt64BigEndian(tag, 0, x3);
+        WriteUInt64BigEndian(tag, 8, x4);
     }
 
     private static bool DecryptUnvalidated(
@@ -367,60 +358,59 @@ internal sealed class AsconCore
         AsconVariant variant)
     {
         var is128a = variant == AsconVariant.Ascon128a;
-        Span<ulong> state = stackalloc ulong[7];
         Span<byte> expectedTag = stackalloc byte[TagSize];
 
         try
         {
-            state[5] = ReadUInt64BigEndian(key, 0);
-            state[6] = ReadUInt64BigEndian(key, 8);
-            state[0] = is128a ? IvAscon128a : IvAscon128;
-            state[1] = state[5];
-            state[2] = state[6];
-            state[3] = ReadUInt64BigEndian(nonce, 0);
-            state[4] = ReadUInt64BigEndian(nonce, 8);
+            var k0 = ReadUInt64BigEndian(key, 0);
+            var k1 = ReadUInt64BigEndian(key, 8);
+            var x0 = is128a ? IvAscon128a : IvAscon128;
+            var x1 = k0;
+            var x2 = k1;
+            var x3 = ReadUInt64BigEndian(nonce, 0);
+            var x4 = ReadUInt64BigEndian(nonce, 8);
 
             // Initialization
-            Permute12(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4]);
-            state[3] ^= state[5];
-            state[4] ^= state[6];
+            Permute12(ref x0, ref x1, ref x2, ref x3, ref x4);
+            x3 ^= k0;
+            x4 ^= k1;
 
             // Associated data
             if (!associatedData.IsEmpty)
             {
                 if (is128a)
                 {
-                    AbsorbAssociatedData128a(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], associatedData);
+                    AbsorbAssociatedData128a(ref x0, ref x1, ref x2, ref x3, ref x4, associatedData);
                 }
                 else
                 {
-                    AbsorbAssociatedData128(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], associatedData);
+                    AbsorbAssociatedData128(ref x0, ref x1, ref x2, ref x3, ref x4, associatedData);
                 }
             }
 
             // Domain separation
-            state[4] ^= 1UL;
+            x4 ^= 1UL;
 
             // Ciphertext decryption
             if (is128a)
             {
-                DecryptCiphertext128a(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], ciphertext, plaintext);
-                state[2] ^= state[5];
-                state[3] ^= state[6];
+                DecryptCiphertext128a(ref x0, ref x1, ref x2, ref x3, ref x4, ciphertext, plaintext);
+                x2 ^= k0;
+                x3 ^= k1;
             }
             else
             {
-                DecryptCiphertext128(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4], ciphertext, plaintext);
-                state[1] ^= state[5];
-                state[2] ^= state[6];
+                DecryptCiphertext128(ref x0, ref x1, ref x2, ref x3, ref x4, ciphertext, plaintext);
+                x1 ^= k0;
+                x2 ^= k1;
             }
 
-            Permute12(ref state[0], ref state[1], ref state[2], ref state[3], ref state[4]);
-            state[3] ^= state[5];
-            state[4] ^= state[6];
+            Permute12(ref x0, ref x1, ref x2, ref x3, ref x4);
+            x3 ^= k0;
+            x4 ^= k1;
 
-            WriteUInt64BigEndian(expectedTag, 0, state[3]);
-            WriteUInt64BigEndian(expectedTag, 8, state[4]);
+            WriteUInt64BigEndian(expectedTag, 0, x3);
+            WriteUInt64BigEndian(expectedTag, 8, x4);
 
             if (!SecureMemoryOperations.ConstantTimeEquals(tag, expectedTag))
             {
@@ -433,7 +423,6 @@ internal sealed class AsconCore
         finally
         {
             SecureMemoryOperations.SecureClear(expectedTag);
-            SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(state));
         }
     }
 
@@ -666,17 +655,28 @@ internal sealed class AsconCore
         x2 = ~x2;
 
         // Linear diffusion layer
+#if NET5_0_OR_GREATER
+        x0 ^= System.Numerics.BitOperations.RotateRight(x0, 19) ^ System.Numerics.BitOperations.RotateRight(x0, 28);
+        x1 ^= System.Numerics.BitOperations.RotateRight(x1, 61) ^ System.Numerics.BitOperations.RotateRight(x1, 39);
+        x2 ^= System.Numerics.BitOperations.RotateRight(x2, 1) ^ System.Numerics.BitOperations.RotateRight(x2, 6);
+        x3 ^= System.Numerics.BitOperations.RotateRight(x3, 10) ^ System.Numerics.BitOperations.RotateRight(x3, 17);
+        x4 ^= System.Numerics.BitOperations.RotateRight(x4, 7) ^ System.Numerics.BitOperations.RotateRight(x4, 41);
+#else
         x0 ^= BitOperations.RotateRight(x0, 19) ^ BitOperations.RotateRight(x0, 28);
         x1 ^= BitOperations.RotateRight(x1, 61) ^ BitOperations.RotateRight(x1, 39);
         x2 ^= BitOperations.RotateRight(x2, 1) ^ BitOperations.RotateRight(x2, 6);
         x3 ^= BitOperations.RotateRight(x3, 10) ^ BitOperations.RotateRight(x3, 17);
         x4 ^= BitOperations.RotateRight(x4, 7) ^ BitOperations.RotateRight(x4, 41);
+#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong ReadUInt64BigEndian(ReadOnlySpan<byte> source, int offset)
     {
-#if NETSTANDARD2_0
+#if NET8_0_OR_GREATER
+        var value = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref MemoryMarshal.GetReference(source), (nuint)offset));
+        return BitConverter.IsLittleEndian ? System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(value) : value;
+#elif NETSTANDARD2_0
         return ((ulong)source[offset] << 56)
             | ((ulong)source[offset + 1] << 48)
             | ((ulong)source[offset + 2] << 40)
@@ -693,7 +693,14 @@ internal sealed class AsconCore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteUInt64BigEndian(Span<byte> destination, int offset, ulong value)
     {
-#if NETSTANDARD2_0
+#if NET8_0_OR_GREATER
+        if (BitConverter.IsLittleEndian)
+        {
+            value = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(value);
+        }
+
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetReference(destination), (nuint)offset), value);
+#elif NETSTANDARD2_0
         destination[offset] = (byte)(value >> 56);
         destination[offset + 1] = (byte)(value >> 48);
         destination[offset + 2] = (byte)(value >> 40);

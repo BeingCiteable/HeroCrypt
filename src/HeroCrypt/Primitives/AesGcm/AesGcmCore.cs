@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+#if NET8_0_OR_GREATER
+using HeroCrypt.Primitives.Common;
+#endif
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.AesGcm;
@@ -34,6 +37,9 @@ internal sealed class AesGcmCore
 {
     private const int NONCE_SIZE = 12;
     private const int TAG_SIZE = 16;
+#if NET8_0_OR_GREATER
+    private const int HardwareOneShotThreshold = 16384;
+#endif
 
     private SecurityPolicyOptions? Policy { get; }
 
@@ -116,8 +122,18 @@ internal sealed class AesGcmCore
 #if NETSTANDARD
         ManagedAesGcm.Encrypt(key, nonce, plaintext, ciphertext[..plaintext.Length], tag[..TAG_SIZE], associatedData);
 #else
+        var ciphertextOut = ciphertext[..plaintext.Length];
+        if (HardwareAes.IsSupported
+            && ManagedAesGcm.IsHardwareGHashSupported
+            && plaintext.Length <= HardwareOneShotThreshold
+            && (!plaintext.Overlaps(ciphertextOut, out var overlapOffset) || overlapOffset == 0))
+        {
+            ManagedAesGcm.Encrypt(key, nonce, plaintext, ciphertextOut, tag[..TAG_SIZE], associatedData);
+            return true;
+        }
+
         using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
-        aesGcm.Encrypt(nonce, plaintext, ciphertext[..plaintext.Length], tag[..TAG_SIZE], associatedData);
+        aesGcm.Encrypt(nonce, plaintext, ciphertextOut, tag[..TAG_SIZE], associatedData);
 #endif
         return true;
     }
@@ -154,6 +170,14 @@ internal sealed class AesGcmCore
 #if NETSTANDARD
         return ManagedAesGcm.TryDecrypt(key, nonce, ciphertext, tag, plaintextOut, associatedData);
 #else
+        if (HardwareAes.IsSupported
+            && ManagedAesGcm.IsHardwareGHashSupported
+            && ciphertext.Length <= HardwareOneShotThreshold
+            && (!ciphertext.Overlaps(plaintextOut, out var overlapOffset) || overlapOffset == 0))
+        {
+            return ManagedAesGcm.TryDecrypt(key, nonce, ciphertext, tag, plaintextOut, associatedData);
+        }
+
         try
         {
             using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
@@ -231,8 +255,17 @@ internal sealed class AesGcmCore
 #if NETSTANDARD
         ManagedAesGcm.Encrypt(key, nonceArray, plaintext, ciphertextOnly, tag, associatedData);
 #else
-        using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
-        aesGcm.Encrypt(nonceArray, plaintext, ciphertextOnly, tag, associatedData);
+        if (HardwareAes.IsSupported
+            && ManagedAesGcm.IsHardwareGHashSupported
+            && plaintext.Length <= HardwareOneShotThreshold)
+        {
+            ManagedAesGcm.Encrypt(key, nonceArray, plaintext, ciphertextOnly, tag, associatedData);
+        }
+        else
+        {
+            using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);
+            aesGcm.Encrypt(nonceArray, plaintext, ciphertextOnly, tag, associatedData);
+        }
 #endif
 
         return new AesGcmEncryptionResult
@@ -284,6 +317,19 @@ internal sealed class AesGcmCore
 
         return plaintext;
 #else
+        if (HardwareAes.IsSupported
+            && ManagedAesGcm.IsHardwareGHashSupported
+            && ciphertextOnly.Length <= HardwareOneShotThreshold)
+        {
+            if (!ManagedAesGcm.TryDecrypt(key, nonce, ciphertextOnly, tag, plaintext, associatedData))
+            {
+                SecureMemoryOperations.SecureClear(plaintext);
+                throw new CryptographicException("AES-GCM decryption failed: authentication tag mismatch.");
+            }
+
+            return plaintext;
+        }
+
         try
         {
             using var aesGcm = new System.Security.Cryptography.AesGcm(key, TAG_SIZE);

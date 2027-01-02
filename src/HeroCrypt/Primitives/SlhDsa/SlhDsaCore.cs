@@ -672,9 +672,20 @@ public sealed class SlhDsaCore
         ReadOnlySpan<byte> signature,
         ReadOnlySpan<byte> context = default)
     {
+        ValidateSecurityLevel(level);
+        EnsureAllowed();
         ValidateContext(context);
+#if NET10_0_OR_GREATER
+        if (!SystemSlhDsa.IsSupported)
+        {
+            return ManagedSLHDsa.VerifyRaw(level, publicKey, data, signature, context);
+        }
+
         using var key = ImportRawPublicKey(level, publicKey);
         return key.VerifyData(data, signature, context);
+#else
+        return ManagedSLHDsa.VerifyRaw(level, publicKey, data, signature, context);
+#endif
     }
 
 #if NET10_0_OR_GREATER
