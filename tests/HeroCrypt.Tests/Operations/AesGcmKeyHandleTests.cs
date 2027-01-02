@@ -47,12 +47,15 @@ public class AesGcmKeyHandleTests
         Assert.Equal(SamplePlaintext, pt);
 
 #if !NETSTANDARD
-        using var bcl = new AesGcm(key, tagSize);
-        var bclCt = new byte[SamplePlaintext.Length];
-        var bclTag = new byte[tagSize];
-        bcl.Encrypt(nonce, SamplePlaintext, bclCt, bclTag, SampleAad);
-        Assert.Equal(bclCt, ct);
-        Assert.Equal(bclTag, tag);
+        if (AesGcm.IsSupported)
+        {
+            using var bcl = new AesGcm(key, 16);
+            var bclCt = new byte[SamplePlaintext.Length];
+            var bclTag = new byte[16];
+            bcl.Encrypt(nonce, SamplePlaintext, bclCt, bclTag, SampleAad);
+            Assert.Equal(bclCt, ct);
+            Assert.Equal(bclTag.AsSpan(0, tagSize).ToArray(), tag);
+        }
 #endif
         if (tagSize == 16)
         {

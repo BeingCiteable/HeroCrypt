@@ -4,9 +4,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-#if NETSTANDARD
 using HeroCrypt.Primitives.AesGcm;
-#endif
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Operations;
@@ -20,9 +18,11 @@ namespace HeroCrypt.Operations;
 /// Import once via <see cref="ImportKey"/> (or <see cref="Crypto.ImportAesGcmKeyHandle"/>) and reuse
 /// across hot-path encryption and decryption calls. On .NET 8+, <see cref="TryEncrypt"/> and
 /// <see cref="TryDecrypt"/> borrow a BCL <c>System.Security.Cryptography.AesGcm</c> instance from a
-/// lock-free fast slot (backed by a bounded overflow pool for concurrent callers) so each instance is
-/// used exclusively by one call at a time with zero heap allocations (0 B/op) on uncontended paths.
-/// On .NET Standard 2.0/2.1, operations execute on HeroCrypt's constant-time pure-managed
+/// lock-free fast slot (backed by a bounded overflow pool for concurrent callers) when native AES-GCM
+/// supports the requested tag size, so each instance is used exclusively by one call at a time with
+/// zero heap allocations (0 B/op) on uncontended paths. When native AES-GCM is unavailable or does not
+/// support the requested tag size (such as 12–15 byte tags on macOS/Apple platforms), or on .NET Standard
+/// 2.0/2.1, operations transparently execute on HeroCrypt's constant-time pure-managed
 /// <c>ManagedAesGcm</c> implementation.
 /// </para>
 /// <para>
@@ -41,6 +41,7 @@ public sealed class AesGcmKeyHandle : IDisposable
 #if !NETSTANDARD
     private static readonly int MaxOverflowInstances = Math.Max(4, Environment.ProcessorCount * 2);
 
+    private readonly bool useManaged;
     private AesGcm? fastSlot;
     private ConcurrentBag<AesGcm>? overflowPool;
     private int overflowCount;
@@ -49,9 +50,10 @@ public sealed class AesGcmKeyHandle : IDisposable
     private HandleRefCount refCount = HandleRefCount.Create();
 
 #if !NETSTANDARD
-    private AesGcmKeyHandle(AesGcm aesGcm, byte[] keyBytes, int keySizeInBits, int tagSizeInBytes)
+    private AesGcmKeyHandle(AesGcm? aesGcm, byte[] keyBytes, int keySizeInBits, int tagSizeInBytes)
     {
         fastSlot = aesGcm;
+        useManaged = aesGcm == null;
         this.keyBytes = keyBytes;
         KeySizeInBits = keySizeInBits;
         TagSizeInBytes = tagSizeInBytes;
@@ -110,7 +112,7 @@ public sealed class AesGcmKeyHandle : IDisposable
         effectivePolicy.ValidateKeySize("AES-GCM", keySizeBits);
 
 #if !NETSTANDARD
-        var instance = new AesGcm(key, tagSizeInBytes);
+        var instance = IsNativeTagSizeSupported(tagSizeInBytes) ? new AesGcm(key, tagSizeInBytes) : null;
         return new AesGcmKeyHandle(instance, key.ToArray(), keySizeBits, tagSizeInBytes);
 #else
         return new AesGcmKeyHandle(key.ToArray(), keySizeBits, tagSizeInBytes);
@@ -150,14 +152,21 @@ public sealed class AesGcmKeyHandle : IDisposable
             }
 
 #if !NETSTANDARD
-            var cipher = RentCipher();
-            try
+            if (useManaged)
             {
-                cipher.Encrypt(nonce, plaintext, ciphertext[..plaintext.Length], tag[..TagSizeInBytes], associatedData);
+                ManagedAesGcm.Encrypt(keyBytes!, nonce, plaintext, ciphertext[..plaintext.Length], tag[..TagSizeInBytes], associatedData);
             }
-            finally
+            else
             {
-                ReturnCipher(cipher);
+                var cipher = RentCipher();
+                try
+                {
+                    cipher.Encrypt(nonce, plaintext, ciphertext[..plaintext.Length], tag[..TagSizeInBytes], associatedData);
+                }
+                finally
+                {
+                    ReturnCipher(cipher);
+                }
             }
 #else
             ManagedAesGcm.Encrypt(keyBytes!, nonce, plaintext, ciphertext[..plaintext.Length], tag[..TagSizeInBytes], associatedData);
@@ -216,6 +225,11 @@ public sealed class AesGcmKeyHandle : IDisposable
             }
 
 #if !NETSTANDARD
+            if (useManaged)
+            {
+                return ManagedAesGcm.TryDecrypt(keyBytes!, nonce, ciphertext, tag, plaintextOut, associatedData);
+            }
+
             var cipher = RentCipher();
             try
             {
@@ -276,6 +290,24 @@ public sealed class AesGcmKeyHandle : IDisposable
     }
 
 #if !NETSTANDARD
+    private static bool IsNativeTagSizeSupported(int tagSizeInBytes)
+    {
+        if (!AesGcm.IsSupported)
+        {
+            return false;
+        }
+
+        var sizes = AesGcm.TagByteSizes;
+        if (tagSizeInBytes < sizes.MinSize || tagSizeInBytes > sizes.MaxSize)
+        {
+            return false;
+        }
+
+        return sizes.SkipSize == 0
+            ? tagSizeInBytes == sizes.MinSize
+            : (tagSizeInBytes - sizes.MinSize) % sizes.SkipSize == 0;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private AesGcm RentCipher()
     {
