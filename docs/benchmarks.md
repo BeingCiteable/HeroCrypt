@@ -114,10 +114,10 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Gen0 | Gen1 | Allocated | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `Ed25519Sign_HeroCrypt` | 41,620.0 ns | 48,980.0 ns | 2,685.00 ns | - | - | - | 0 B; **`Ed25519KeyHandle`**, **135.4× vs v1.6.0**, **1.26× faster than BC** |
-| `Ed25519Sign_BouncyCastle` | 52,360.0 ns | 26,270.0 ns | 1,440.00 ns | 0.1831 | - | 1,976 B | `Ed25519Signer` |
-| `Ed25519Verify_HeroCrypt` | 144,030.0 ns | 315,600.0 ns | 17,299.00 ns | - | - | - | 0 B; **`Ed25519KeyHandle`**, **38.8× vs v1.6.0** (0 B vs 5.5 KB) |
-| `Ed25519Verify_BouncyCastle` | 103,340.0 ns | 73,300.0 ns | 4,018.00 ns | 0.4883 | - | 5,537 B | `Ed25519Signer` |
+| `Ed25519Sign_HeroCrypt` | 39,460.0 ns | 33,320.0 ns | 1,827.00 ns | - | - | - | 0 B; **`Ed25519KeyHandle`**, **142.8× vs v1.6.0**, **1.15× faster than BC** |
+| `Ed25519Sign_BouncyCastle` | 45,280.0 ns | 148,820.0 ns | 8,157.00 ns | 0.1831 | - | 1,976 B | `Ed25519Signer` |
+| `Ed25519Verify_HeroCrypt` | 85,340.0 ns | 16,810.0 ns | 921.00 ns | - | - | - | 0 B; **`Ed25519KeyHandle`**, **65.5× vs v1.6.0**, parity with BC (`0 B` vs `5.5 KB`) |
+| `Ed25519Verify_BouncyCastle` | 77,590.0 ns | 84,970.0 ns | 4,657.00 ns | 0.6104 | - | 5,536 B | `Ed25519Signer` |
 | `Ed448Sign_HeroCrypt` | 266,370.0 ns | 617,630.0 ns | 33,854.00 ns | - | - | - | 0 B; **`Ed448KeyHandle`**, **1.61× faster than BC** (same-run) |
 | `Ed448Sign_BouncyCastle` | 427,870.0 ns | 118,530.0 ns | 6,497.00 ns | 0.9766 | - | 10,369 B | `Ed448Signer` |
 | `Ed448Verify_HeroCrypt` | 553,280.0 ns | 1,516,300.0 ns | 83,114.00 ns | - | - | - | 0 B; **`Ed448KeyHandle`**, **1.56× faster than BC** (same-run) |
@@ -208,8 +208,8 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 
 | Method | Mean | Error | StdDev | Allocated |
 | --- | ---: | ---: | ---: | ---: |
-| `Ed25519Sign` | 62.13 μs | 12.78 μs | 0.701 μs | - |
-| `Ed25519Verify` | 147.63 μs | 81.70 μs | 4.478 μs | - |
+| `Ed25519Sign` | 37.33 μs | 30.41 μs | 1.667 μs | - |
+| `Ed25519Verify` | 77.16 μs | 125.21 μs | 6.863 μs | - |
 | `Ed448Sign` | 213.91 μs | 69.01 μs | 3.782 μs | - |
 | `Ed448Verify` | 602.94 μs | 65.34 μs | 3.582 μs | - |
 | `EcdsaP256Sign` | 390.76 μs | 138.45 μs | 7.589 μs | 210 B |
@@ -228,11 +228,11 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `MLKem768Decapsulate` | 50.02 μs | 44.51 μs | 2.440 μs | - | - |
 | `MLDsa65Sign` | 1,736.32 μs | 918.60 μs | 50.352 μs | - | - |
 | `MLDsa65Verify` | 512.42 μs | 1,074.84 μs | 58.915 μs | - | 74 B |
-| `XWingGenerateKeyPair` | 158.45 μs | 220.65 μs | 12.095 μs | 0.7324 | 6,610 B |
-| `XWingEncapsulate` | 329.52 μs | 777.85 μs | 42.636 μs | - | 75 B |
-| `XWingDecapsulate` | 175.31 μs | 126.36 μs | 6.926 μs | - | - |
-| `SlhDsaSha2_128fSign` | 28,543.66 μs | 27,102.41 μs | 1,485.575 μs | - | - |
-| `SlhDsaSha2_128fVerify` | 4,971.02 μs | 4,303.88 μs | 235.910 μs | - | - |
+| `XWingGenerateKeyPair` | 133.8 μs | 290.04 μs | 15.90 μs | 0.7324 | 6,609 B |
+| `XWingEncapsulate` | 223.2 μs | 195.61 μs | 10.72 μs | - | 73 B |
+| `XWingDecapsulate` | 119.8 μs | 13.34 μs | 0.73 μs | - | - |
+| `SlhDsaSha2_128fSign` | 14,426.6 μs | 4,503.07 μs | 246.83 μs | - | - |
+| `SlhDsaSha2_128fVerify` | 1,675.9 μs | 2,080.91 μs | 114.06 μs | - | - |
 
 ## Key Takeaways & Known Optimization Targets (Identified by `v1.6.0` Baseline)
 
@@ -259,8 +259,8 @@ Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.1
 | `Blake3` (`1024 B`) | 40.67 μs | **2.32 μs** | **17.5×** | **6.7× faster than BC** (`16.42 μs` vs `2.46 μs`) | **- (`0 B`)** |
 | `Blake3` (`64 B`) | 2.60 μs | **0.30 μs** | **8.8×** | — | **- (`0 B`)** |
 | `Sha3_256` (`1024 B`) | 6.99 μs | **3.73 μs** | **1.9×** | **1.25× faster than BC** (`4.67 μs`) | **- (`0 B`)** |
-| `Ed25519Sign` (`256 B`, `Ed25519KeyHandle`) | 5,633.5 μs | **41.6 μs** | **135.4×** | **1.26× faster than BC** (`52.4 μs` / `1,976 B`) | **- (`0 B`)** |
-| `Ed25519Verify` (`256 B`, `Ed25519KeyHandle`) | 5,586.5 μs | **144.0 μs** | **38.8×** | BC `103.3 μs` (`5,537 B`) — `0 B` vs `5.5 KB` | **- (`0 B`)** |
+| `Ed25519Sign` (`256 B`, `Ed25519KeyHandle`) | 5,633.5 μs | **39.5 μs** *(37.3 μs)* | **142.8×** | **1.15× faster than BC** (`45.3 μs` / `1,976 B`) | **- (`0 B`)** |
+| `Ed25519Verify` (`256 B`, `Ed25519KeyHandle`) | 5,586.5 μs | **85.3 μs** *(77.2 μs)* | **65.5×** | **Parity with BC** (`77.6 μs` / `5,536 B`) — `0 B` vs `5.5 KB` | **- (`0 B`)** |
 | `Ed448Sign` (`256 B`, `Ed448KeyHandle`) | 12,494.3 μs | **266.4 μs** | **46.9×** | **1.61× faster than BC** (`427.9 μs` / `10,369 B`, same-run) | **- (`0 B`)** |
 | `Ed448Verify` (`256 B`, `Ed448KeyHandle`) | 13,343.7 μs | **553.3 μs** | **24.1×** | **1.56× faster than BC** (`860.7 μs` / `8,754 B`, same-run) | **- (`0 B`)** |
 | `AesOcbEncrypt` / `Decrypt` (`1024 B`) | 20.60 / 31.17 μs (`456/736 B`) | **0.79 / 0.90 μs** | **25.9× / 34.5×** | `HardwareAes` 4-way pipelined AES-NI/ARMv8 | **- (`0 B`)** |
@@ -273,12 +273,15 @@ Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.1
 | `AesGcmDecrypt` (one-shot `64 B` / `1024 B`) | 1.63 / 2.35 μs (`40 B`) | **0.49 / 1.19 μs** | **3.4× / 2.0×** | Hardware one-shot `<= 16 KB` + 4-block CLMUL GHASH | **- (`0 B`)** |
 | `Ascon128aEncrypt` (`64 B` / `1024 B`) | 0.86 / 5.40 μs | **0.33 / 2.14 μs** | **2.6× / 2.5×** | Register-local state + unaligned BE loads | **- (`0 B`)** |
 | `Ascon128aDecrypt` (`64 B` / `1024 B`) | 1.19 / 5.91 μs | **0.47 / 2.54 μs** | **2.5× / 2.3×** | Register-local state + unaligned BE loads | **- (`0 B`)** |
-| `SlhDsaSha2_128fSign` (`256 B`) | 69.57 ms | **28.54 ms** | **2.44×** | 8-way AVX2 SHA-256 + ARM64 `ArmSha256` + unrolled scalar | **- (`0 B`)** |
-| `SlhDsaSha2_128fVerify` (`256 B`) | 4.37 ms (`404 B`) | **4.97 ms** *(CI noise)* | — | Stateless `ManagedSLHDsa.VerifyRaw` (zero alloc) | **- (`0 B`)** |
+| `SlhDsaSha2_128fSign` (`256 B`) | 69.57 ms | **14.43 ms** | **4.82×** | Zero-spill 8-way AVX2 `WotsPkGen` / `WotsSign` + `ArmSha256` | **- (`0 B`)** |
+| `SlhDsaSha2_128fVerify` (`256 B`) | 4.37 ms (`404 B`) | **1.68 ms** | **2.61×** | Zero-spill 8-way AVX2 `WotsPkFromSig` + stateless `VerifyRaw` | **- (`0 B`)** |
 | `MLKem768` KeyGen / Encap / Decap | 200.9 / 97.7 / 69.7 μs | **126.7 / 28.9 / 35.6 μs** | **1.6–3.4×** | `KeccakCore` unroll + `MLKemPublicKey` handle (**2.3–2.9× faster than BC**) | `4,938 / 0 / 0 B` |
-| `XWing` KeyGen / Encap / Decap | 407.7 / 563.2 / 364.5 μs | **158.5 / 329.5 / 175.3 μs** | **1.7–2.6×** | Cached `MLKemCore` (`-23 B` alloc) + `Fe51` X25519 | `6,610 / 75 / 0 B` |
+| `XWing` KeyGen / Encap / Decap | 407.7 / 563.2 / 364.5 μs | **133.8 / 223.2 / 119.8 μs** | **2.5–3.0×** | Cached `MLKemCore` + single-accum `Fe51` X25519 | `6,609 / 73 / 0 B` |
 
 **What changed:**
+- **`Ed25519` & `Curve25519Core` (Wave 7):** Converted `FeMul`/`FeSqr` on `.NET 8+` to sequential single-accumulator `(lo, hi)` (10 → 2 live GPRs), expanded `BaseOddTable` to 64 affine entries (width-8 wNAF via batch inversion), switched `Ed25519KeyHandle` `-A` table to 32 affine `PointPrecomp` entries (width-7 wNAF), and added `P2` (7M/8M) final point additions (**`Ed25519Sign` `37.3–39.5 μs / 0 B`, `142.8×` vs v1.6.0; `Ed25519Verify` `77.2–85.3 μs / 0 B`, `65.5×` vs v1.6.0, parity with BC**; **`XWing` `223.2 / 119.8 μs`, `2.5–3.0×` vs v1.6.0**).
+- **`ManagedSLHDsa` (Wave 7):** Refactored `Sha256CompressBlock8` to use a caller-owned `stackalloc Vector256<uint>[16]` circular buffer (eliminating YMM register spilling), eliminated scalar tail chains in `WotsPkGen`, and added 8-way masked AVX2 `WotsSignBatch8Avx2` & `WotsPkFromSigBatch8Avx2` (**`SlhDsaSha2_128fSign` `14.43 ms / 0 B`, `4.82×` vs v1.6.0; `Verify` `1.68 ms / 0 B`, `2.61×` vs v1.6.0**).
+- **`Blake2sCore` (Wave 7):** Fully unrolled all 10 RFC 7693 rounds with register-local `v0..v15`/`m0..m15`, `.NET 8+` unaligned little-endian loads, and zero `m`/`v` stackallocs or `Incremental` heap arrays.
 - **`ManagedSLHDsa` & `SlhDsaCore.VerifyRaw`:** Added 8-way AVX2 SIMD SHA-256 (`WotsPkGenBatch8Avx2` & `ForsNodeHeight3Avx2`), ARM64 hardware `System.Runtime.Intrinsics.Arm.Sha256`, unrolled register-local scalar SHA-256 (eliminating `IncrementalHash` / `Sha256W` pool), and stateless zero-allocation `ManagedSLHDsa.VerifyRaw` (`SlhDsaSha2_128fSign` **2.44× faster**, `VerifyRaw` **`0 B/op`** vs `404 B`).
 - **`AsconCore`:** Eliminated `stackalloc ulong[7]` state array in favor of register-local `ulong` variables, unaligned big-endian `Unsafe.ReadUnaligned`/`WriteUnaligned` loads/stores on `.NET 8+`, and direct `System.Numerics.BitOperations.RotateRight` (**2.3–2.6× faster, `0 B/op`**).
 - **`ManagedAesGcm` & `AesGcmCore`:** Upgraded CLMUL/PMULL GHASH to **4-block (64 B) aggregated Karatsuba** reduction and routed `.NET 8+` one-shot `Crypto.TryEncryptAesGcm` / `TryDecryptAesGcm` (`<= 16 KB`, non-overlapping or in-place) through `HardwareAes` + 4-block GHASH (**2.0–5.5× faster, `0 B/op`** vs `40–80 B`).

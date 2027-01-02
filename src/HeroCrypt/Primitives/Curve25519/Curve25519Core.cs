@@ -516,41 +516,50 @@ internal sealed class Curve25519Core
         ulong b1_19 = b1 * 19, b2_19 = b2 * 19, b3_19 = b3 * 19, b4_19 = b4 * 19;
 
 #if NET8_0_OR_GREATER
-        ulong h0Hi = Math.BigMul(a0, b0, out ulong h0Lo);
-        MulAcc(ref h0Lo, ref h0Hi, a1, b4_19);
-        MulAcc(ref h0Lo, ref h0Hi, a2, b3_19);
-        MulAcc(ref h0Lo, ref h0Hi, a3, b2_19);
-        MulAcc(ref h0Lo, ref h0Hi, a4, b1_19);
+        ulong hi = Math.BigMul(a0, b0, out ulong lo);
+        MulAcc(ref lo, ref hi, a1, b4_19);
+        MulAcc(ref lo, ref hi, a2, b3_19);
+        MulAcc(ref lo, ref hi, a3, b2_19);
+        MulAcc(ref lo, ref hi, a4, b1_19);
+        ulong r0 = lo & Mask51;
+        ulong c = (lo >> 51) | (hi << 13);
 
-        ulong h1Hi = Math.BigMul(a0, b1, out ulong h1Lo);
-        MulAcc(ref h1Lo, ref h1Hi, a1, b0);
-        MulAcc(ref h1Lo, ref h1Hi, a2, b4_19);
-        MulAcc(ref h1Lo, ref h1Hi, a3, b3_19);
-        MulAcc(ref h1Lo, ref h1Hi, a4, b2_19);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b1);
+        MulAcc(ref lo, ref hi, a1, b0);
+        MulAcc(ref lo, ref hi, a2, b4_19);
+        MulAcc(ref lo, ref hi, a3, b3_19);
+        MulAcc(ref lo, ref hi, a4, b2_19);
+        ulong r1 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h2Hi = Math.BigMul(a0, b2, out ulong h2Lo);
-        MulAcc(ref h2Lo, ref h2Hi, a1, b1);
-        MulAcc(ref h2Lo, ref h2Hi, a2, b0);
-        MulAcc(ref h2Lo, ref h2Hi, a3, b4_19);
-        MulAcc(ref h2Lo, ref h2Hi, a4, b3_19);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b2);
+        MulAcc(ref lo, ref hi, a1, b1);
+        MulAcc(ref lo, ref hi, a2, b0);
+        MulAcc(ref lo, ref hi, a3, b4_19);
+        MulAcc(ref lo, ref hi, a4, b3_19);
+        ulong r2 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h3Hi = Math.BigMul(a0, b3, out ulong h3Lo);
-        MulAcc(ref h3Lo, ref h3Hi, a1, b2);
-        MulAcc(ref h3Lo, ref h3Hi, a2, b1);
-        MulAcc(ref h3Lo, ref h3Hi, a3, b0);
-        MulAcc(ref h3Lo, ref h3Hi, a4, b4_19);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b3);
+        MulAcc(ref lo, ref hi, a1, b2);
+        MulAcc(ref lo, ref hi, a2, b1);
+        MulAcc(ref lo, ref hi, a3, b0);
+        MulAcc(ref lo, ref hi, a4, b4_19);
+        ulong r3 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h4Hi = Math.BigMul(a0, b4, out ulong h4Lo);
-        MulAcc(ref h4Lo, ref h4Hi, a1, b3);
-        MulAcc(ref h4Lo, ref h4Hi, a2, b2);
-        MulAcc(ref h4Lo, ref h4Hi, a3, b1);
-        MulAcc(ref h4Lo, ref h4Hi, a4, b0);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0, b4);
+        MulAcc(ref lo, ref hi, a1, b3);
+        MulAcc(ref lo, ref hi, a2, b2);
+        MulAcc(ref lo, ref hi, a3, b1);
+        MulAcc(ref lo, ref hi, a4, b0);
+        ulong r4 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
-        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
-        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
-        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
-        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
         r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
         r1 += c;
 
@@ -584,31 +593,40 @@ internal sealed class Curve25519Core
         ulong a1_38 = a1 * 38, a2_38 = a2 * 38, a3_38 = a3 * 38, a4_19 = a4 * 19;
 
 #if NET8_0_OR_GREATER
-        ulong h0Hi = Math.BigMul(a0, a0, out ulong h0Lo);
-        MulAcc(ref h0Lo, ref h0Hi, a1_38, a4);
-        MulAcc(ref h0Lo, ref h0Hi, a2_38, a3);
+        ulong hi = Math.BigMul(a0, a0, out ulong lo);
+        MulAcc(ref lo, ref hi, a1_38, a4);
+        MulAcc(ref lo, ref hi, a2_38, a3);
+        ulong r0 = lo & Mask51;
+        ulong c = (lo >> 51) | (hi << 13);
 
-        ulong h1Hi = Math.BigMul(a0_2, a1, out ulong h1Lo);
-        MulAcc(ref h1Lo, ref h1Hi, a2_38, a4);
-        MulAcc(ref h1Lo, ref h1Hi, a3 * 19, a3);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a1);
+        MulAcc(ref lo, ref hi, a2_38, a4);
+        MulAcc(ref lo, ref hi, a3 * 19, a3);
+        ulong r1 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h2Hi = Math.BigMul(a0_2, a2, out ulong h2Lo);
-        MulAcc(ref h2Lo, ref h2Hi, a1, a1);
-        MulAcc(ref h2Lo, ref h2Hi, a3_38, a4);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a2);
+        MulAcc(ref lo, ref hi, a1, a1);
+        MulAcc(ref lo, ref hi, a3_38, a4);
+        ulong r2 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h3Hi = Math.BigMul(a0_2, a3, out ulong h3Lo);
-        MulAcc(ref h3Lo, ref h3Hi, a1_2, a2);
-        MulAcc(ref h3Lo, ref h3Hi, a4_19, a4);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a3);
+        MulAcc(ref lo, ref hi, a1_2, a2);
+        MulAcc(ref lo, ref hi, a4_19, a4);
+        ulong r3 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong h4Hi = Math.BigMul(a0_2, a4, out ulong h4Lo);
-        MulAcc(ref h4Lo, ref h4Hi, a1_2, a3);
-        MulAcc(ref h4Lo, ref h4Hi, a2, a2);
+        lo = c; hi = 0;
+        MulAcc(ref lo, ref hi, a0_2, a4);
+        MulAcc(ref lo, ref hi, a1_2, a3);
+        MulAcc(ref lo, ref hi, a2, a2);
+        ulong r4 = lo & Mask51;
+        c = (lo >> 51) | (hi << 13);
 
-        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
-        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
-        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
-        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
-        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
         r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
         r1 += c;
 
