@@ -1,5 +1,10 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
@@ -267,6 +272,13 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData)
     {
+#if NET8_0_OR_GREATER
+        if (HardwareAes.IsSupported)
+        {
+            EncryptHardware(ciphertext, tag, plaintext, key, nonce, associatedData);
+            return;
+        }
+#endif
         // Split key into K1 (MAC key) and K2 (CTR key)
         var keyLength = key.Length / 2;
         var k1 = key[..keyLength];
@@ -314,6 +326,12 @@ internal sealed class AesSivCore
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData)
     {
+#if NET8_0_OR_GREATER
+        if (HardwareAes.IsSupported)
+        {
+            return DecryptHardware(plaintext, ciphertext, receivedSiv, key, nonce, associatedData);
+        }
+#endif
         // Split key into K1 (MAC key) and K2 (CTR key)
         var keyLength = key.Length / 2;
         var k1 = key[..keyLength];
@@ -724,6 +742,338 @@ internal sealed class AesSivCore
             ArrayPool<byte>.Shared.Return(keyBuffer);
         }
     }
+
+#if NET8_0_OR_GREATER
+    private static void EncryptHardware(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        var keyLength = key.Length / 2;
+        var k1Aes = new HardwareAes(key[..keyLength]);
+        Vector128<byte> sivVec;
+        try
+        {
+            sivVec = S2VHardware(ref k1Aes, associatedData, plaintext, nonce);
+        }
+        finally
+        {
+            k1Aes.Dispose();
+        }
+        Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(tag), sivVec);
+
+        if (!plaintext.IsEmpty)
+        {
+            var k2Aes = new HardwareAes(key.Slice(keyLength, keyLength));
+            try
+            {
+                ApplyCtrHardware(ref k2Aes, ciphertext, plaintext, sivVec);
+            }
+            finally
+            {
+                k2Aes.Dispose();
+            }
+        }
+    }
+
+    private static bool DecryptHardware(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> receivedSiv,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        var keyLength = key.Length / 2;
+        var succeeded = false;
+        Span<byte> expectedSiv = stackalloc byte[SivSize];
+        try
+        {
+            if (!ciphertext.IsEmpty)
+            {
+                var k2Aes = new HardwareAes(key.Slice(keyLength, keyLength));
+                try
+                {
+                    var sivVec = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(receivedSiv));
+                    ApplyCtrHardware(ref k2Aes, plaintext, ciphertext, sivVec);
+                }
+                finally
+                {
+                    k2Aes.Dispose();
+                }
+            }
+
+            var k1Aes = new HardwareAes(key[..keyLength]);
+            Vector128<byte> computed;
+            try
+            {
+                computed = S2VHardware(ref k1Aes, associatedData, plaintext, nonce);
+            }
+            finally
+            {
+                k1Aes.Dispose();
+            }
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(expectedSiv), computed);
+
+            succeeded = SecureMemoryOperations.ConstantTimeEquals(receivedSiv, expectedSiv);
+            return succeeded;
+        }
+        finally
+        {
+            if (!succeeded)
+            {
+                SecureMemoryOperations.SecureClear(plaintext);
+            }
+
+            SecureMemoryOperations.SecureClear(expectedSiv);
+        }
+    }
+
+    private static Vector128<byte> S2VHardware(
+        ref HardwareAes aes,
+        ReadOnlySpan<byte> associatedData,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> nonce)
+    {
+        var lVec = aes.EncryptBlock(Vector128<byte>.Zero);
+        var cmacK1 = DoubleVec(lVec);
+        var cmacK2 = DoubleVec(cmacK1);
+
+        var d = ComputeCmacHardware(ref aes, [], cmacK1, cmacK2, zeroBlock: true);
+
+        if (associatedData.Length > 0)
+        {
+            d = DoubleVec(d) ^ ComputeCmacHardware(ref aes, associatedData, cmacK1, cmacK2, zeroBlock: false);
+        }
+
+        if (nonce.Length > 0)
+        {
+            d = DoubleVec(d) ^ ComputeCmacHardware(ref aes, nonce, cmacK1, cmacK2, zeroBlock: false);
+        }
+
+        if (plaintext.Length >= BlockSize)
+        {
+            return ComputeCmacXorEndHardware(ref aes, plaintext, d, cmacK1, cmacK2);
+        }
+
+        Span<byte> t = stackalloc byte[BlockSize];
+        t.Clear();
+        plaintext.CopyTo(t);
+        t[plaintext.Length] = 0x80;
+        var tVec = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(t)) ^ DoubleVec(d);
+        Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(t), tVec);
+        var result = ComputeCmacHardware(ref aes, t, cmacK1, cmacK2, zeroBlock: false);
+        SecureMemoryOperations.SecureClear(t);
+        return result;
+    }
+
+    private static Vector128<byte> ComputeCmacHardware(
+        ref HardwareAes aes,
+        scoped ReadOnlySpan<byte> data,
+        Vector128<byte> k1Vec,
+        Vector128<byte> k2Vec,
+        bool zeroBlock)
+    {
+        if (zeroBlock)
+        {
+            return aes.EncryptBlock(k1Vec);
+        }
+
+        var n = (data.Length + BlockSize - 1) / BlockSize;
+        if (n == 0)
+        {
+            n = 1;
+        }
+
+        var lastBlockComplete = data.Length > 0 && data.Length % BlockSize == 0;
+        var mac = Vector128<byte>.Zero;
+        ref var dataRef = ref MemoryMarshal.GetReference(data);
+
+        for (var i = 0; i < n - 1; i++)
+        {
+            mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref dataRef, i * BlockSize)));
+        }
+
+        var lastStart = (n - 1) * BlockSize;
+        var lastLen = data.Length - lastStart;
+        if (lastBlockComplete)
+        {
+            var lastVec = Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref dataRef, lastStart));
+            return aes.EncryptBlock(mac ^ lastVec ^ k1Vec);
+        }
+
+        Span<byte> lastBlock = stackalloc byte[BlockSize];
+        lastBlock.Clear();
+        if (lastLen > 0)
+        {
+            data.Slice(lastStart, lastLen).CopyTo(lastBlock);
+        }
+
+        if (lastLen < BlockSize)
+        {
+            lastBlock[lastLen] = 0x80;
+        }
+
+        var tailVec = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(lastBlock));
+        SecureMemoryOperations.SecureClear(lastBlock);
+        return aes.EncryptBlock(mac ^ tailVec ^ k2Vec);
+    }
+
+    private static Vector128<byte> ComputeCmacXorEndHardware(
+        ref HardwareAes aes,
+        ReadOnlySpan<byte> plaintext,
+        Vector128<byte> dVec,
+        Vector128<byte> k1Vec,
+        Vector128<byte> k2Vec)
+    {
+        var mac = Vector128<byte>.Zero;
+        var fullBlocks = plaintext.Length / BlockSize;
+        var remainder = plaintext.Length - (fullBlocks * BlockSize);
+        ref var ptRef = ref MemoryMarshal.GetReference(plaintext);
+
+        for (var i = 0; i < fullBlocks - 1; i++)
+        {
+            mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref ptRef, i * BlockSize)));
+        }
+
+        if (remainder == 0)
+        {
+            var last = Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref ptRef, (fullBlocks - 1) * BlockSize));
+            return aes.EncryptBlock(mac ^ last ^ dVec ^ k1Vec);
+        }
+
+        Span<byte> dBytes = stackalloc byte[BlockSize];
+        Span<byte> block = stackalloc byte[BlockSize];
+        try
+        {
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(dBytes), dVec);
+            var tailInPenultimate = BlockSize - remainder;
+            plaintext.Slice((fullBlocks - 1) * BlockSize, BlockSize).CopyTo(block);
+            for (var j = 0; j < tailInPenultimate; j++)
+            {
+                block[remainder + j] ^= dBytes[j];
+            }
+
+            mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(block)));
+
+            block.Clear();
+            plaintext.Slice(fullBlocks * BlockSize, remainder).CopyTo(block);
+            for (var j = 0; j < remainder; j++)
+            {
+                block[j] ^= dBytes[tailInPenultimate + j];
+            }
+            block[remainder] = 0x80;
+            return aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(block)) ^ k2Vec);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(dBytes);
+            SecureMemoryOperations.SecureClear(block);
+        }
+    }
+
+    private static void ApplyCtrHardware(
+        ref HardwareAes aes,
+        Span<byte> destination,
+        ReadOnlySpan<byte> source,
+        Vector128<byte> ivVec)
+    {
+        // RFC 5297 Section 2.6: clear bit 63 (byte 8) and bit 31 (byte 12)
+        var counterVec = ivVec
+            .WithElement(8, (byte)(ivVec.GetElement(8) & 0x7F))
+            .WithElement(12, (byte)(ivVec.GetElement(12) & 0x7F));
+
+        var counterHi = counterVec.AsUInt64().GetElement(0);
+        var counterLo = BinaryPrimitives.ReverseEndianness(counterVec.AsUInt64().GetElement(1));
+        var offset = 0;
+        ref var srcRef = ref MemoryMarshal.GetReference(source);
+        ref var dstRef = ref MemoryMarshal.GetReference(destination);
+
+        while (offset + (BlockSize * 4) <= source.Length)
+        {
+            var b0 = Vector128.Create(counterHi, BinaryPrimitives.ReverseEndianness(counterLo)).AsByte();
+            var b1 = Vector128.Create(counterHi, BinaryPrimitives.ReverseEndianness(unchecked(counterLo + 1UL))).AsByte();
+            var b2 = Vector128.Create(counterHi, BinaryPrimitives.ReverseEndianness(unchecked(counterLo + 2UL))).AsByte();
+            var b3 = Vector128.Create(counterHi, BinaryPrimitives.ReverseEndianness(unchecked(counterLo + 3UL))).AsByte();
+            var prevLo = counterLo;
+            counterLo = unchecked(counterLo + 4UL);
+            if (counterLo < prevLo)
+            {
+                b1 = IncrementCounterVecSlow(b0, 1);
+                b2 = IncrementCounterVecSlow(b0, 2);
+                b3 = IncrementCounterVecSlow(b0, 3);
+                counterHi = b3.AsUInt64().GetElement(0);
+                counterLo = unchecked(BinaryPrimitives.ReverseEndianness(b3.AsUInt64().GetElement(1)) + 1UL);
+                if (counterLo == 0)
+                {
+                    counterHi = BinaryPrimitives.ReverseEndianness(unchecked(BinaryPrimitives.ReverseEndianness(counterHi) + 1UL));
+                }
+            }
+
+            aes.EncryptBlocks4(ref b0, ref b1, ref b2, ref b3);
+
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset)) ^ b0);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset + 16), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset + 16)) ^ b1);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset + 32), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset + 32)) ^ b2);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset + 48), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset + 48)) ^ b3);
+            offset += BlockSize * 4;
+        }
+
+        while (offset + BlockSize <= source.Length)
+        {
+            var ks = aes.EncryptBlock(Vector128.Create(counterHi, BinaryPrimitives.ReverseEndianness(counterLo)).AsByte());
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset)) ^ ks);
+            offset += BlockSize;
+            counterLo = unchecked(counterLo + 1UL);
+            if (counterLo == 0)
+            {
+                counterHi = BinaryPrimitives.ReverseEndianness(unchecked(BinaryPrimitives.ReverseEndianness(counterHi) + 1UL));
+            }
+        }
+
+        var rem = source.Length - offset;
+        if (rem > 0)
+        {
+            Span<byte> ksBytes = stackalloc byte[BlockSize];
+            var ks = aes.EncryptBlock(Vector128.Create(counterHi, BinaryPrimitives.ReverseEndianness(counterLo)).AsByte());
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(ksBytes), ks);
+            for (var i = 0; i < rem; i++)
+            {
+                destination[offset + i] = (byte)(source[offset + i] ^ ksBytes[i]);
+            }
+
+            SecureMemoryOperations.SecureClear(ksBytes);
+        }
+    }
+
+    private static Vector128<byte> IncrementCounterVecSlow(Vector128<byte> start, int delta)
+    {
+        Span<byte> buf = stackalloc byte[BlockSize];
+        Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(buf), start);
+        for (var i = 0; i < delta; i++)
+        {
+            IncrementCounter(buf);
+        }
+
+        return Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(buf));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> DoubleVec(Vector128<byte> input)
+    {
+        var msb = (uint)(input.GetElement(0) >> 7);
+        var hi = BinaryPrimitives.ReverseEndianness(input.AsUInt64().GetElement(0));
+        var lo = BinaryPrimitives.ReverseEndianness(input.AsUInt64().GetElement(1));
+        var hiOut = (hi << 1) | (lo >> 63);
+        var loOut = (lo << 1) ^ (0x87UL & (0UL - msb));
+        return Vector128.Create(
+            BinaryPrimitives.ReverseEndianness(hiOut),
+            BinaryPrimitives.ReverseEndianness(loOut)).AsByte();
+    }
+#endif
 
     /// <summary>
     /// Validates AES-SIV key size.

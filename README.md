@@ -289,7 +289,7 @@ Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJI
 | `ECDSA P-256` Verify (`256 B`) | **328.0 μs** (`209 B`) | BCL `361.3 μs` (`266 B`) | **Parity, 21% less alloc** |
 | `Ascon-128a` Encrypt (`1024 B`) | **5.40 μs** (`0 B`) | — | **`64 B` in `0.86 μs` (`0 B`)** |
 
-> **Transparency:** Waves 1–3 delivered **1.9×–71.6×** speedups across `AES-GCM`, `ChaCha20-Poly1305`, `BLAKE2b`, `BLAKE3`, `SHA3-256`, `Ed25519`, `Ed448`, `ML-KEM-768`, and `X-Wing` while keeping `0 B/op`. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
+> **Transparency:** Waves 1–4 delivered **1.9×–71.6×** speedups across `AES-GCM`, `AES-OCB` (**34.5×**), `AES-GCM-SIV` (**18.6×**), `AES-EAX` (**11.0×**), `AES-CCM` (**11.7×**), `AES-SIV` (**13.7×**), `ChaCha20-Poly1305`, `BLAKE2b`, `BLAKE3`, `SHA3-256`, `HKDF-SHA256` (**2.3×**), `Ed25519`, `Ed448`, `ML-KEM-768`, and `X-Wing` (**2.2–3.3×**) — all at **`0 B/op`** on their hot paths. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
 
 ## Security Policy Levels
 

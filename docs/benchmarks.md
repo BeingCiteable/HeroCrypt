@@ -156,16 +156,16 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `ChaCha20Poly1305Decrypt` | 64 | 994.7 ns | 1,334.3 ns | 73.14 ns | - | - |
 | `XChaCha20Poly1305Encrypt` | 64 | 1,193.4 ns | 1,038.3 ns | 56.91 ns | - | - |
 | `XChaCha20Poly1305Decrypt` | 64 | 1,299.0 ns | 2,602.8 ns | 142.67 ns | - | - |
-| `AesGcmSivEncrypt` | 64 | 7,288.8 ns | 7,986.9 ns | 437.79 ns | 0.0839 | 728 B |
-| `AesGcmSivDecrypt` | 64 | 7,726.8 ns | 5,539.2 ns | 303.62 ns | 0.0763 | 728 B |
-| `AesEaxEncrypt` | 64 | 4,734.7 ns | 16,738.3 ns | 917.48 ns | 0.0534 | 456 B |
-| `AesEaxDecrypt` | 64 | 5,201.2 ns | 12,614.0 ns | 691.42 ns | 0.0534 | 456 B |
-| `AesOcbEncrypt` | 64 | 4,000.6 ns | 7,023.2 ns | 384.96 ns | 0.0534 | 456 B |
-| `AesOcbDecrypt` | 64 | 7,077.1 ns | 5,951.4 ns | 326.22 ns | 0.0839 | 736 B |
-| `AesCcmEncrypt` | 64 | 4,211.6 ns | 9,250.4 ns | 507.05 ns | 0.0534 | 456 B |
-| `AesCcmDecrypt` | 64 | 4,249.8 ns | 1,163.9 ns | 63.80 ns | 0.0534 | 456 B |
-| `AesSivEncrypt` | 64 | 5,631.4 ns | 3,614.3 ns | 198.11 ns | 0.0839 | 728 B |
-| `AesSivDecrypt` | 64 | 5,861.3 ns | 4,944.0 ns | 271.00 ns | 0.0839 | 728 B |
+| `AesGcmSivEncrypt` | 64 | 607.4 ns | 358.9 ns | 19.67 ns | - | - |
+| `AesGcmSivDecrypt` | 64 | 1,049.9 ns | 567.2 ns | 31.09 ns | - | - |
+| `AesEaxEncrypt` | 64 | 520.0 ns | 961.7 ns | 52.71 ns | - | - |
+| `AesEaxDecrypt` | 64 | 780.8 ns | 1,318.7 ns | 72.28 ns | - | - |
+| `AesOcbEncrypt` | 64 | 475.7 ns | 402.6 ns | 22.07 ns | - | - |
+| `AesOcbDecrypt` | 64 | 617.9 ns | 614.3 ns | 33.67 ns | - | - |
+| `AesCcmEncrypt` | 64 | 617.0 ns | 1,114.7 ns | 61.10 ns | - | - |
+| `AesCcmDecrypt` | 64 | 763.3 ns | 642.6 ns | 35.22 ns | - | - |
+| `AesSivEncrypt` | 64 | 627.8 ns | 595.2 ns | 32.63 ns | - | - |
+| `AesSivDecrypt` | 64 | 740.3 ns | 1,100.3 ns | 60.31 ns | - | - |
 | `Ascon128aEncrypt` | 64 | 860.7 ns | 1,035.2 ns | 56.74 ns | - | - |
 | `Ascon128aDecrypt` | 64 | 1,194.3 ns | 1,519.0 ns | 83.26 ns | - | - |
 | `AesGcmEncrypt` | 1024 | 2,434.8 ns | 836.6 ns | 45.86 ns | 0.0076 | 80 B |
@@ -174,16 +174,16 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `ChaCha20Poly1305Decrypt` | 1024 | 2,121.4 ns | 562.1 ns | 30.81 ns | - | - |
 | `XChaCha20Poly1305Encrypt` | 1024 | 2,425.5 ns | 3,021.9 ns | 165.64 ns | - | - |
 | `XChaCha20Poly1305Decrypt` | 1024 | 2,469.6 ns | 2,451.0 ns | 134.35 ns | - | - |
-| `AesGcmSivEncrypt` | 1024 | 33,695.9 ns | 33,950.9 ns | 1,860.96 ns | 0.0610 | 728 B |
-| `AesGcmSivDecrypt` | 1024 | 33,803.7 ns | 24,893.8 ns | 1,364.52 ns | 0.0610 | 728 B |
-| `AesEaxEncrypt` | 1024 | 23,031.9 ns | 10,006.5 ns | 548.49 ns | 0.0305 | 456 B |
-| `AesEaxDecrypt` | 1024 | 22,308.2 ns | 10,089.3 ns | 553.03 ns | 0.0305 | 456 B |
-| `AesOcbEncrypt` | 1024 | 20,600.2 ns | 13,140.8 ns | 720.29 ns | 0.0305 | 456 B |
-| `AesOcbDecrypt` | 1024 | 31,169.4 ns | 49,504.8 ns | 2,713.53 ns | 0.0610 | 736 B |
-| `AesCcmEncrypt` | 1024 | 29,501.6 ns | 91,867.4 ns | 5,035.56 ns | - | 456 B |
-| `AesCcmDecrypt` | 1024 | 27,054.9 ns | 26,681.0 ns | 1,462.48 ns | 0.0305 | 456 B |
-| `AesSivEncrypt` | 1024 | 32,041.4 ns | 62,577.0 ns | 3,430.06 ns | 0.0610 | 728 B |
-| `AesSivDecrypt` | 1024 | 33,076.0 ns | 60,306.1 ns | 3,305.58 ns | 0.0610 | 728 B |
+| `AesGcmSivEncrypt` | 1024 | 1,809.1 ns | 956.3 ns | 52.42 ns | - | - |
+| `AesGcmSivDecrypt` | 1024 | 1,838.6 ns | 1,715.8 ns | 94.05 ns | - | - |
+| `AesEaxEncrypt` | 1024 | 2,097.8 ns | 1,585.4 ns | 86.90 ns | - | - |
+| `AesEaxDecrypt` | 1024 | 2,542.2 ns | 1,702.4 ns | 93.31 ns | - | - |
+| `AesOcbEncrypt` | 1024 | 794.4 ns | 875.2 ns | 47.97 ns | - | - |
+| `AesOcbDecrypt` | 1024 | 903.4 ns | 713.5 ns | 39.11 ns | - | - |
+| `AesCcmEncrypt` | 1024 | 2,527.0 ns | 1,927.6 ns | 105.66 ns | - | - |
+| `AesCcmDecrypt` | 1024 | 2,624.9 ns | 805.6 ns | 44.16 ns | - | - |
+| `AesSivEncrypt` | 1024 | 2,421.5 ns | 2,224.0 ns | 121.90 ns | - | - |
+| `AesSivDecrypt` | 1024 | 2,413.6 ns | 1,124.2 ns | 61.62 ns | - | - |
 | `Ascon128aEncrypt` | 1024 | 5,400.7 ns | 11,407.7 ns | 625.30 ns | - | - |
 | `Ascon128aDecrypt` | 1024 | 5,911.1 ns | 4,641.5 ns | 254.42 ns | - | - |
 
@@ -196,13 +196,13 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `Blake3` | 64 | 295.0 ns | 122.8 ns | 6.73 ns | - | - |
 | `Sha3_256` | 64 | 698.1 ns | 365.9 ns | 20.06 ns | - | - |
 | `HmacSha256` | 64 | 760.4 ns | 783.9 ns | 42.97 ns | - | - |
-| `HkdfSha256` | 64 | 2,433.2 ns | 3,619.5 ns | 198.40 ns | 0.0038 | 32 B |
+| `HkdfSha256` | 64 | 1,042.0 ns | 817.9 ns | 44.80 ns | - | - |
 | `Sha256` | 1024 | 1,908.6 ns | 757.0 ns | 41.49 ns | - | - |
 | `Blake2b` | 1024 | 2,096.3 ns | 40.12 ns | 2.20 ns | - | - |
 | `Blake3` | 1024 | 2,321.3 ns | 1,482.2 ns | 81.24 ns | - | - |
 | `Sha3_256` | 1024 | 4,013.3 ns | 3,485.9 ns | 191.08 ns | - | - |
 | `HmacSha256` | 1024 | 1,973.0 ns | 2,431.9 ns | 133.30 ns | - | - |
-| `HkdfSha256` | 1024 | 3,300.1 ns | 3,789.6 ns | 207.72 ns | 0.0038 | 32 B |
+| `HkdfSha256` | 1024 | 1,635.0 ns | 393.4 ns | 21.60 ns | - | - |
 
 ### `SignatureBenchmarks`
 
@@ -228,9 +228,9 @@ All **111/111 benchmarks** executed cleanly with exit code `0`.
 | `MLKem768Decapsulate` | 50.54 μs | 36.92 μs | 2.024 μs | - | - |
 | `MLDsa65Sign` | 1,736.32 μs | 918.60 μs | 50.352 μs | - | - |
 | `MLDsa65Verify` | 512.42 μs | 1,074.84 μs | 58.915 μs | - | 74 B |
-| `XWingGenerateKeyPair` | 248.18 μs | 82.07 μs | 4.498 μs | 0.4883 | 6,612 B |
-| `XWingEncapsulate` | 444.82 μs | 386.41 μs | 21.181 μs | - | 407 B |
-| `XWingDecapsulate` | 242.07 μs | 202.54 μs | 11.102 μs | - | 195 B |
+| `XWingGenerateKeyPair` | 122.2 μs | 138.3 μs | 7.58 μs | 0.7324 | 6,609 B |
+| `XWingEncapsulate` | 257.9 μs | 376.7 μs | 20.65 μs | - | 98 B |
+| `XWingDecapsulate` | 138.7 μs | 262.9 μs | 14.41 μs | - | - |
 | `SlhDsaSha2_128fSign` | 69,568.15 μs | 45,820.78 μs | 2,511.591 μs | - | - |
 | `SlhDsaSha2_128fVerify` | 4,372.22 μs | 10,405.33 μs | 570.351 μs | - | 404 B |
 
@@ -263,10 +263,19 @@ Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.1
 | `Ed25519Verify` (`256 B`) | 5,586.5 μs | **129.4 μs** | **43.2×** | BC `123.5 μs` (`5,537 B`) — **parity: 1.05×** | **- (`0 B`)** |
 | `Ed448Sign` (`256 B`) | 12,494.3 μs | **196.5 μs** | **63.6×** | BC `168.6 μs` (`10,369 B`) — gap cut 35× → **1.17×** | **- (`0 B`)** |
 | `Ed448Verify` (`256 B`) | 13,343.7 μs | **353.2 μs** | **37.8×** | **1.21× faster than BC** (`426.4 μs` / `8,754 B`) | **- (`0 B`)** |
+| `AesOcbEncrypt` / `Decrypt` (`1024 B`) | 20.60 / 31.17 μs (`456/736 B`) | **0.79 / 0.90 μs** | **25.9× / 34.5×** | `HardwareAes` 4-way pipelined AES-NI/ARMv8 | **- (`0 B`)** |
+| `AesGcmSivEncrypt` / `Decrypt` (`1024 B`) | 33.70 / 33.80 μs (`728 B`) | **1.81 / 1.84 μs** | **18.6× / 18.4×** | `HardwareAes` + CLMUL Karatsuba POLYVAL | **- (`0 B`)** |
+| `AesEaxEncrypt` / `Decrypt` (`1024 B`) | 23.03 / 22.31 μs (`456 B`) | **2.10 / 2.54 μs** | **11.0× / 8.8×** | `HardwareAes` OMAC + 4-way CTR | **- (`0 B`)** |
+| `AesCcmEncrypt` / `Decrypt` (`1024 B`) | 29.50 / 27.05 μs (`456 B`) | **2.53 / 2.62 μs** | **11.7× / 10.3×** | `HardwareAes` CBC-MAC + 4-way CTR | **- (`0 B`)** |
+| `AesSivEncrypt` / `Decrypt` (`1024 B`) | 32.04 / 33.08 μs (`728 B`) | **2.42 / 2.41 μs** | **13.2× / 13.7×** | `HardwareAes` S2V + 4-way CTR | **- (`0 B`)** |
+| `HkdfSha256` (`64 B` / `1024 B`) | 2.43 / 3.30 μs (`32 B`) | **1.04 / 1.64 μs** | **2.3× / 2.0×** | `HMACSHA256.HashData` + `stackalloc` | **- (`0 B`)** |
 | `MLKem768` KeyGen / Encap / Decap | 200.9 / 97.7 / 69.7 μs | **126.0 / 76.0 / 50.5 μs** | **1.3–1.6×** | `KeccakCore` unroll bonus | `4,937 / 73 / 0 B` |
-| `XWing` KeyGen / Encap / Decap | 407.7 / 563.2 / 364.5 μs | **248.2 / 444.8 / 242.1 μs** | **1.3–1.6×** | `KeccakCore` unroll bonus | `6,612 / 407 / 195 B` |
+| `XWing` KeyGen / Encap / Decap | 407.7 / 563.2 / 364.5 μs | **122.2 / 257.9 / 138.7 μs** | **2.2–3.3×** | `KeccakCore` + `Fe51` X25519 + `stackalloc` | `6,609 / 98 / 0 B` |
 
 **What changed:**
+- **`HardwareAes` (AES-NI / ARMv8 Crypto, `.NET 8+`):** Zero-allocation, stack-only `ref struct` using `[InlineArray(15)]` round keys, constant-time hardware `SubWord` key expansion (zero S-box tables), and 4-way interleaved `EncryptBlocks4` / `DecryptBlocks4` — wired into `AES-GCM-SIV` (with PCLMULQDQ/PMULL Karatsuba POLYVAL), `AES-OCB`, `AES-EAX`, `AES-CCM`, `AES-SIV`, and `AES-CMAC` (`0 B/op`, **5.6×–34.5×** speedup).
+- **`Curve25519Core` (`X25519`) & `XWingCore`:** Upgraded X25519 field arithmetic from 10-limb `Long10` to 5-limb radix-2^51 `Fe51` (`Math.BigMul` on `.NET 8+`) and replaced heap temporaries in `XWingCore.Encapsulate` / `Decapsulate` with `stackalloc` (**1.7–2.0×** Wave 4 speedup; `XWingDecapsulate` now **`0 B/op`**).
+- **`HkdfCore` / `HkdfBuilder`:** Added `internal static` methods to remove per-call `new HkdfCore(...)` allocations and wired `HMACSHA256/384/512.HashData` + `stackalloc` fast paths on `.NET 8+` (bypassing internal BCL `HKDF.DeriveKey` allocations: **2.0–2.3× faster, `0 B/op`**).
 - **`AesGcmKeyHandle` (`Crypto.ImportAesGcmKeyHandle`):** Thread-safe, ref-counted reusable AES-GCM handle caching `System.Security.Cryptography.AesGcm` on `.NET 8+` (`0 B/op`, exact BCL parity) and managing zeroized key bytes for `ManagedAesGcm` on `.NET Standard 2.0/2.1`.
 - **`KeccakCore.Permute`:** Standard 25-register, 2-round unrolled Keccak-f[1600] with compile-time rotations (zero `stackalloc`/`SecureClear`) plus unaligned `Unsafe.ReadUnaligned<ulong>` / `WriteUnaligned<ulong>` block loads/stores on `.NET 8+` — accelerating `SHA3-256`, `SHAKE128/256`, `Ed448`, `ML-KEM`, `X-Wing`, `ManagedMLDsa`, and `SLH-DSA`.
 - **`SecureMemoryOperations.SecureClear`:** Uses `CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(...))` on `.NET 5+` / `.NET Standard 2.1+` instead of per-element `Volatile.Write` + `Thread.MemoryBarrier()`.
@@ -279,4 +288,4 @@ Measured on the same machine, SDK, runtime, and toolchain (`BenchmarkDotNet v0.1
 ### Optimization Targets (Remaining)
 
 1. **`ML-DSA-65` Sign (`1,541.1 μs` vs BouncyCastle `494.1 μs`, `0 B` vs `126 KB`):** On Windows `.NET 11`, `MLDsaKeyHandle` delegates to OS-native CNG hedged signing (so latency is bounded by the OS provider, not managed code). `ManagedMLDsa.KeyState` now caches expanded NTT matrices for portable TFMs and macOS.
-2. **One-shot `AesOcb`/`AesCcm`/`AesSiv`:** Explore pooled `Aes` / reusable handles to drop the remaining `456–736 B` on the `1.6.0` AEAD Span APIs (similar to `AesGcmKeyHandle`).
+2. **Ed25519 / Ed448 Sign parity edge:** Fixed-base comb tables can push `Ed25519Sign` (`78.7 μs` vs BC `58.5 μs`) and `Ed448Sign` (`196.5 μs` vs BC `168.6 μs`) past BouncyCastle while staying `0 B/op`.

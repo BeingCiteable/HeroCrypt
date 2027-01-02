@@ -40,10 +40,21 @@ internal sealed class HkdfCore
         ReadOnlySpan<byte> salt,
         ReadOnlySpan<byte> info,
         int length,
-        HashAlgorithmName hashAlgorithm)
+        HashAlgorithmName hashAlgorithm) =>
+        DeriveKeyStatic(ikm, salt, info, length, hashAlgorithm, policy);
+
+    /// <summary>
+    /// Stateless HKDF key derivation (Extract + Expand) returning a newly allocated array.
+    /// </summary>
+    internal static byte[] DeriveKeyStatic(
+        ReadOnlySpan<byte> ikm,
+        ReadOnlySpan<byte> salt,
+        ReadOnlySpan<byte> info,
+        int length,
+        HashAlgorithmName hashAlgorithm,
+        SecurityPolicyOptions? policy = null)
     {
-        // Validate hash algorithm against security policy (blocks SHA-1 at Standard+ level)
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         if (length <= 0)
         {
@@ -82,9 +93,21 @@ internal sealed class HkdfCore
         ReadOnlySpan<byte> salt,
         ReadOnlySpan<byte> info,
         Span<byte> output,
-        HashAlgorithmName hashAlgorithm)
+        HashAlgorithmName hashAlgorithm) =>
+        DeriveKeyStatic(ikm, salt, info, output, hashAlgorithm, policy);
+
+    /// <summary>
+    /// Stateless HKDF key derivation directly into a caller-provided buffer (0 B/op on .NET 8+).
+    /// </summary>
+    internal static void DeriveKeyStatic(
+        ReadOnlySpan<byte> ikm,
+        ReadOnlySpan<byte> salt,
+        ReadOnlySpan<byte> info,
+        Span<byte> output,
+        HashAlgorithmName hashAlgorithm,
+        SecurityPolicyOptions? policy = null)
     {
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         if (output.IsEmpty)
         {
@@ -118,9 +141,23 @@ internal sealed class HkdfCore
         Span<byte> output,
         int length,
         HashAlgorithmName hashAlgorithm,
-        out int bytesWritten)
+        out int bytesWritten) =>
+        TryDeriveKeyStatic(ikm, salt, info, output, length, hashAlgorithm, out bytesWritten, policy);
+
+    /// <summary>
+    /// Stateless attempt to perform HKDF key derivation directly into a caller-provided buffer (0 B/op on .NET 8+).
+    /// </summary>
+    internal static bool TryDeriveKeyStatic(
+        ReadOnlySpan<byte> ikm,
+        ReadOnlySpan<byte> salt,
+        ReadOnlySpan<byte> info,
+        Span<byte> output,
+        int length,
+        HashAlgorithmName hashAlgorithm,
+        out int bytesWritten,
+        SecurityPolicyOptions? policy = null)
     {
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         if (ikm.IsEmpty)
         {
@@ -162,6 +199,21 @@ internal sealed class HkdfCore
         }
 
 #if NET8_0_OR_GREATER
+        if (info.Length <= 256 && IsSupportedStaticHmac(hashAlgorithm))
+        {
+            Span<byte> prk = stackalloc byte[hashLength];
+            try
+            {
+                ExtractInto(ikm, salt, prk, hashAlgorithm, hashLength);
+                ExpandInto(prk, info, output, hashAlgorithm, hashLength);
+                return;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(prk);
+            }
+        }
+
         HKDF.DeriveKey(hashAlgorithm, ikm, output, salt, info);
 #else
         Span<byte> prk = stackalloc byte[hashLength];
@@ -187,10 +239,19 @@ internal sealed class HkdfCore
     public byte[] Extract(
         ReadOnlySpan<byte> ikm,
         ReadOnlySpan<byte> salt,
-        HashAlgorithmName hashAlgorithm)
+        HashAlgorithmName hashAlgorithm) =>
+        ExtractStatic(ikm, salt, hashAlgorithm, policy);
+
+    /// <summary>
+    /// Stateless HKDF-Extract returning a newly allocated PRK array.
+    /// </summary>
+    internal static byte[] ExtractStatic(
+        ReadOnlySpan<byte> ikm,
+        ReadOnlySpan<byte> salt,
+        HashAlgorithmName hashAlgorithm,
+        SecurityPolicyOptions? policy = null)
     {
-        // Validate hash algorithm against security policy (blocks SHA-1 at Standard+ level)
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         int hashLength = HashAlgorithmHelper.GetHashLength(hashAlgorithm);
         byte[] prk = new byte[hashLength];
@@ -210,9 +271,20 @@ internal sealed class HkdfCore
         ReadOnlySpan<byte> ikm,
         ReadOnlySpan<byte> salt,
         Span<byte> prk,
-        HashAlgorithmName hashAlgorithm)
+        HashAlgorithmName hashAlgorithm) =>
+        ExtractStatic(ikm, salt, prk, hashAlgorithm, policy);
+
+    /// <summary>
+    /// Stateless HKDF-Extract directly into a caller-provided buffer.
+    /// </summary>
+    internal static int ExtractStatic(
+        ReadOnlySpan<byte> ikm,
+        ReadOnlySpan<byte> salt,
+        Span<byte> prk,
+        HashAlgorithmName hashAlgorithm,
+        SecurityPolicyOptions? policy = null)
     {
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         int hashLength = HashAlgorithmHelper.GetHashLength(hashAlgorithm);
         if (prk.Length < hashLength)
@@ -238,9 +310,21 @@ internal sealed class HkdfCore
         ReadOnlySpan<byte> salt,
         Span<byte> prk,
         HashAlgorithmName hashAlgorithm,
-        out int bytesWritten)
+        out int bytesWritten) =>
+        TryExtractStatic(ikm, salt, prk, hashAlgorithm, out bytesWritten, policy);
+
+    /// <summary>
+    /// Stateless attempt to perform HKDF-Extract directly into a caller-provided buffer.
+    /// </summary>
+    internal static bool TryExtractStatic(
+        ReadOnlySpan<byte> ikm,
+        ReadOnlySpan<byte> salt,
+        Span<byte> prk,
+        HashAlgorithmName hashAlgorithm,
+        out int bytesWritten,
+        SecurityPolicyOptions? policy = null)
     {
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         if (ikm.IsEmpty)
         {
@@ -275,6 +359,18 @@ internal sealed class HkdfCore
         }
 
 #if NET8_0_OR_GREATER
+        if (IsSupportedStaticHmac(hashAlgorithm))
+        {
+            Span<byte> zeroSalt = stackalloc byte[hashLength];
+            if (salt.IsEmpty)
+            {
+                zeroSalt.Clear();
+            }
+
+            TryComputeHmacStatic(hashAlgorithm, salt.IsEmpty ? zeroSalt : salt, ikm, destination);
+            return;
+        }
+
         HKDF.Extract(hashAlgorithm, ikm, salt, destination);
 #else
         // If salt is empty, use zero-filled salt of hash length
@@ -322,10 +418,20 @@ internal sealed class HkdfCore
         ReadOnlySpan<byte> prk,
         ReadOnlySpan<byte> info,
         int length,
-        HashAlgorithmName hashAlgorithm)
+        HashAlgorithmName hashAlgorithm) =>
+        ExpandStatic(prk, info, length, hashAlgorithm, policy);
+
+    /// <summary>
+    /// Stateless HKDF-Expand returning a newly allocated OKM array.
+    /// </summary>
+    internal static byte[] ExpandStatic(
+        ReadOnlySpan<byte> prk,
+        ReadOnlySpan<byte> info,
+        int length,
+        HashAlgorithmName hashAlgorithm,
+        SecurityPolicyOptions? policy = null)
     {
-        // Validate hash algorithm against security policy (blocks SHA-1 at Standard+ level)
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         if (length <= 0)
         {
@@ -362,9 +468,20 @@ internal sealed class HkdfCore
         ReadOnlySpan<byte> prk,
         ReadOnlySpan<byte> info,
         Span<byte> output,
-        HashAlgorithmName hashAlgorithm)
+        HashAlgorithmName hashAlgorithm) =>
+        ExpandStatic(prk, info, output, hashAlgorithm, policy);
+
+    /// <summary>
+    /// Stateless HKDF-Expand directly into a caller-provided buffer.
+    /// </summary>
+    internal static void ExpandStatic(
+        ReadOnlySpan<byte> prk,
+        ReadOnlySpan<byte> info,
+        Span<byte> output,
+        HashAlgorithmName hashAlgorithm,
+        SecurityPolicyOptions? policy = null)
     {
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         if (output.IsEmpty)
         {
@@ -396,9 +513,22 @@ internal sealed class HkdfCore
         Span<byte> output,
         int length,
         HashAlgorithmName hashAlgorithm,
-        out int bytesWritten)
+        out int bytesWritten) =>
+        TryExpandStatic(prk, info, output, length, hashAlgorithm, out bytesWritten, policy);
+
+    /// <summary>
+    /// Stateless attempt to perform HKDF-Expand directly into a caller-provided buffer.
+    /// </summary>
+    internal static bool TryExpandStatic(
+        ReadOnlySpan<byte> prk,
+        ReadOnlySpan<byte> info,
+        Span<byte> output,
+        int length,
+        HashAlgorithmName hashAlgorithm,
+        out int bytesWritten,
+        SecurityPolicyOptions? policy = null)
     {
-        policy.ValidateHash(hashAlgorithm.Name ?? "Unknown");
+        SecurityPolicy.GetEffective(policy).ValidateHash(hashAlgorithm.Name ?? "Unknown");
 
         if (prk.IsEmpty)
         {
@@ -442,6 +572,52 @@ internal sealed class HkdfCore
         }
 
 #if NET8_0_OR_GREATER
+        if (info.Length <= 256 && IsSupportedStaticHmac(hashAlgorithm))
+        {
+            var outLength = output.Length;
+            var blockCount = (outLength + hashLength - 1) / hashLength;
+            Span<byte> input = stackalloc byte[hashLength + info.Length + 1];
+            Span<byte> tBuf = stackalloc byte[hashLength];
+            try
+            {
+                var prevLen = 0;
+                for (var i = 1; i <= blockCount; i++)
+                {
+                    var offset = 0;
+                    if (prevLen > 0)
+                    {
+                        tBuf.CopyTo(input);
+                        offset = hashLength;
+                    }
+
+                    if (!info.IsEmpty)
+                    {
+                        info.CopyTo(input[offset..]);
+                        offset += info.Length;
+                    }
+
+                    input[offset] = (byte)i;
+                    TryComputeHmacStatic(hashAlgorithm, prk, input[..(offset + 1)], tBuf);
+                    prevLen = hashLength;
+
+                    var copyLen = Math.Min(hashLength, outLength - ((i - 1) * hashLength));
+                    tBuf[..copyLen].CopyTo(output.Slice((i - 1) * hashLength, copyLen));
+                }
+
+                return;
+            }
+            catch
+            {
+                SecureMemoryOperations.SecureClear(output);
+                throw;
+            }
+            finally
+            {
+                SecureMemoryOperations.SecureClear(input);
+                SecureMemoryOperations.SecureClear(tBuf);
+            }
+        }
+
         if (prk.Length >= hashLength)
         {
             HKDF.Expand(hashAlgorithm, prk, output, info);
@@ -504,6 +680,33 @@ internal sealed class HkdfCore
             SecureMemoryOperations.SecureClear(t.AsSpan());
         }
     }
+
+#if NET8_0_OR_GREATER
+    private static bool IsSupportedStaticHmac(HashAlgorithmName hashAlgorithm) =>
+        hashAlgorithm == HashAlgorithmName.SHA256 ||
+        hashAlgorithm == HashAlgorithmName.SHA384 ||
+        hashAlgorithm == HashAlgorithmName.SHA512;
+
+    private static void TryComputeHmacStatic(
+        HashAlgorithmName hashAlgorithm,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> data,
+        Span<byte> destination)
+    {
+        if (hashAlgorithm == HashAlgorithmName.SHA256)
+        {
+            HMACSHA256.HashData(key, data, destination);
+        }
+        else if (hashAlgorithm == HashAlgorithmName.SHA384)
+        {
+            HMACSHA384.HashData(key, data, destination);
+        }
+        else if (hashAlgorithm == HashAlgorithmName.SHA512)
+        {
+            HMACSHA512.HashData(key, data, destination);
+        }
+    }
+#endif
 
     /// <summary>
     /// Validates HKDF parameters
