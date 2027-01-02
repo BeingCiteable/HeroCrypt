@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using HeroCrypt.Security;
 
 namespace HeroCrypt.Primitives.Sha;
@@ -30,18 +33,6 @@ internal static class KeccakCore
         0x000000008000808BUL, 0x800000000000008BUL, 0x8000000000008089UL, 0x8000000000008003UL,
         0x8000000000008002UL, 0x8000000000000080UL, 0x000000000000800AUL, 0x800000008000000AUL,
         0x8000000080008081UL, 0x8000000000008080UL, 0x0000000080000001UL, 0x8000000080008008UL
-    ];
-
-    private static readonly int[] RhoOffsets =
-    [
-        1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14,
-        27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44
-    ];
-
-    private static readonly int[] PiLanes =
-    [
-        10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4,
-        15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1
     ];
 
     /// <summary>
@@ -258,74 +249,159 @@ internal static class KeccakCore
         }
     }
 
-    internal static void Permute(Span<ulong> a)
+    internal static void Permute(Span<ulong> state)
     {
-        Span<ulong> c = stackalloc ulong[5];
-        Span<ulong> d = stackalloc ulong[5];
-        Span<ulong> row = stackalloc ulong[5];
+        // Standard 25-register, 2-round unrolled Keccak-f[1600] (zero stackalloc, compile-time rotations)
+        var aba = state[0]; var abe = state[1]; var abi = state[2]; var abo = state[3]; var abu = state[4];
+        var aga = state[5]; var age = state[6]; var agi = state[7]; var ago = state[8]; var agu = state[9];
+        var aka = state[10]; var ake = state[11]; var aki = state[12]; var ako = state[13]; var aku = state[14];
+        var ama = state[15]; var ame = state[16]; var ami = state[17]; var amo = state[18]; var amu = state[19];
+        var asa = state[20]; var ase = state[21]; var asi = state[22]; var aso = state[23]; var asu = state[24];
 
-        try
+        for (var round = 0; round < 24; round += 2)
         {
-            for (var round = 0; round < 24; round++)
-            {
-                // Theta
-                c[0] = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20];
-                c[1] = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21];
-                c[2] = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22];
-                c[3] = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23];
-                c[4] = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24];
+            // Round r: a -> e
+            var bca = aba ^ aga ^ aka ^ ama ^ asa;
+            var bce = abe ^ age ^ ake ^ ame ^ ase;
+            var bci = abi ^ agi ^ aki ^ ami ^ asi;
+            var bco = abo ^ ago ^ ako ^ amo ^ aso;
+            var bcu = abu ^ agu ^ aku ^ amu ^ asu;
 
-                d[0] = c[4] ^ RotateLeft(c[1], 1);
-                d[1] = c[0] ^ RotateLeft(c[2], 1);
-                d[2] = c[1] ^ RotateLeft(c[3], 1);
-                d[3] = c[2] ^ RotateLeft(c[4], 1);
-                d[4] = c[3] ^ RotateLeft(c[0], 1);
+            var da = bcu ^ RotateLeft(bce, 1);
+            var de = bca ^ RotateLeft(bci, 1);
+            var di = bce ^ RotateLeft(bco, 1);
+            var @do = bci ^ RotateLeft(bcu, 1);
+            var du = bco ^ RotateLeft(bca, 1);
 
-                for (var y = 0; y < 25; y += 5)
-                {
-                    a[y] ^= d[0];
-                    a[y + 1] ^= d[1];
-                    a[y + 2] ^= d[2];
-                    a[y + 3] ^= d[3];
-                    a[y + 4] ^= d[4];
-                }
+            aba ^= da; var b0 = aba;
+            age ^= de; var b1 = RotateLeft(age, 44);
+            aki ^= di; var b2 = RotateLeft(aki, 43);
+            amo ^= @do; var b3 = RotateLeft(amo, 21);
+            asu ^= du; var b4 = RotateLeft(asu, 14);
+            var eba = b0 ^ (~b1 & b2) ^ RoundConstants[round];
+            var ebe = b1 ^ (~b2 & b3);
+            var ebi = b2 ^ (~b3 & b4);
+            var ebo = b3 ^ (~b4 & b0);
+            var ebu = b4 ^ (~b0 & b1);
 
-                // Rho and Pi
-                var current = a[1];
-                for (var i = 0; i < 24; i++)
-                {
-                    var target = PiLanes[i];
-                    var temp = a[target];
-                    a[target] = RotateLeft(current, RhoOffsets[i]);
-                    current = temp;
-                }
+            abo ^= @do; b0 = RotateLeft(abo, 28);
+            agu ^= du; b1 = RotateLeft(agu, 20);
+            aka ^= da; b2 = RotateLeft(aka, 3);
+            ame ^= de; b3 = RotateLeft(ame, 45);
+            asi ^= di; b4 = RotateLeft(asi, 61);
+            var ega = b0 ^ (~b1 & b2);
+            var ege = b1 ^ (~b2 & b3);
+            var egi = b2 ^ (~b3 & b4);
+            var ego = b3 ^ (~b4 & b0);
+            var egu = b4 ^ (~b0 & b1);
 
-                // Chi
-                for (var y = 0; y < 25; y += 5)
-                {
-                    row[0] = a[y];
-                    row[1] = a[y + 1];
-                    row[2] = a[y + 2];
-                    row[3] = a[y + 3];
-                    row[4] = a[y + 4];
+            abe ^= de; b0 = RotateLeft(abe, 1);
+            agi ^= di; b1 = RotateLeft(agi, 6);
+            ako ^= @do; b2 = RotateLeft(ako, 25);
+            amu ^= du; b3 = RotateLeft(amu, 8);
+            asa ^= da; b4 = RotateLeft(asa, 18);
+            var eka = b0 ^ (~b1 & b2);
+            var eke = b1 ^ (~b2 & b3);
+            var eki = b2 ^ (~b3 & b4);
+            var eko = b3 ^ (~b4 & b0);
+            var eku = b4 ^ (~b0 & b1);
 
-                    a[y] = row[0] ^ (~row[1] & row[2]);
-                    a[y + 1] = row[1] ^ (~row[2] & row[3]);
-                    a[y + 2] = row[2] ^ (~row[3] & row[4]);
-                    a[y + 3] = row[3] ^ (~row[4] & row[0]);
-                    a[y + 4] = row[4] ^ (~row[0] & row[1]);
-                }
+            abu ^= du; b0 = RotateLeft(abu, 27);
+            aga ^= da; b1 = RotateLeft(aga, 36);
+            ake ^= de; b2 = RotateLeft(ake, 10);
+            ami ^= di; b3 = RotateLeft(ami, 15);
+            aso ^= @do; b4 = RotateLeft(aso, 56);
+            var ema = b0 ^ (~b1 & b2);
+            var eme = b1 ^ (~b2 & b3);
+            var emi = b2 ^ (~b3 & b4);
+            var emo = b3 ^ (~b4 & b0);
+            var emu = b4 ^ (~b0 & b1);
 
-                // Iota
-                a[0] ^= RoundConstants[round];
-            }
+            abi ^= di; b0 = RotateLeft(abi, 62);
+            ago ^= @do; b1 = RotateLeft(ago, 55);
+            aku ^= du; b2 = RotateLeft(aku, 39);
+            ama ^= da; b3 = RotateLeft(ama, 41);
+            ase ^= de; b4 = RotateLeft(ase, 2);
+            var esa = b0 ^ (~b1 & b2);
+            var ese = b1 ^ (~b2 & b3);
+            var esi = b2 ^ (~b3 & b4);
+            var eso = b3 ^ (~b4 & b0);
+            var esu = b4 ^ (~b0 & b1);
+
+            // Round r + 1: e -> a
+            bca = eba ^ ega ^ eka ^ ema ^ esa;
+            bce = ebe ^ ege ^ eke ^ eme ^ ese;
+            bci = ebi ^ egi ^ eki ^ emi ^ esi;
+            bco = ebo ^ ego ^ eko ^ emo ^ eso;
+            bcu = ebu ^ egu ^ eku ^ emu ^ esu;
+
+            da = bcu ^ RotateLeft(bce, 1);
+            de = bca ^ RotateLeft(bci, 1);
+            di = bce ^ RotateLeft(bco, 1);
+            @do = bci ^ RotateLeft(bcu, 1);
+            du = bco ^ RotateLeft(bca, 1);
+
+            eba ^= da; b0 = eba;
+            ege ^= de; b1 = RotateLeft(ege, 44);
+            eki ^= di; b2 = RotateLeft(eki, 43);
+            emo ^= @do; b3 = RotateLeft(emo, 21);
+            esu ^= du; b4 = RotateLeft(esu, 14);
+            aba = b0 ^ (~b1 & b2) ^ RoundConstants[round + 1];
+            abe = b1 ^ (~b2 & b3);
+            abi = b2 ^ (~b3 & b4);
+            abo = b3 ^ (~b4 & b0);
+            abu = b4 ^ (~b0 & b1);
+
+            ebo ^= @do; b0 = RotateLeft(ebo, 28);
+            egu ^= du; b1 = RotateLeft(egu, 20);
+            eka ^= da; b2 = RotateLeft(eka, 3);
+            eme ^= de; b3 = RotateLeft(eme, 45);
+            esi ^= di; b4 = RotateLeft(esi, 61);
+            aga = b0 ^ (~b1 & b2);
+            age = b1 ^ (~b2 & b3);
+            agi = b2 ^ (~b3 & b4);
+            ago = b3 ^ (~b4 & b0);
+            agu = b4 ^ (~b0 & b1);
+
+            ebe ^= de; b0 = RotateLeft(ebe, 1);
+            egi ^= di; b1 = RotateLeft(egi, 6);
+            eko ^= @do; b2 = RotateLeft(eko, 25);
+            emu ^= du; b3 = RotateLeft(emu, 8);
+            esa ^= da; b4 = RotateLeft(esa, 18);
+            aka = b0 ^ (~b1 & b2);
+            ake = b1 ^ (~b2 & b3);
+            aki = b2 ^ (~b3 & b4);
+            ako = b3 ^ (~b4 & b0);
+            aku = b4 ^ (~b0 & b1);
+
+            ebu ^= du; b0 = RotateLeft(ebu, 27);
+            ega ^= da; b1 = RotateLeft(ega, 36);
+            eke ^= de; b2 = RotateLeft(eke, 10);
+            emi ^= di; b3 = RotateLeft(emi, 15);
+            eso ^= @do; b4 = RotateLeft(eso, 56);
+            ama = b0 ^ (~b1 & b2);
+            ame = b1 ^ (~b2 & b3);
+            ami = b2 ^ (~b3 & b4);
+            amo = b3 ^ (~b4 & b0);
+            amu = b4 ^ (~b0 & b1);
+
+            ebi ^= di; b0 = RotateLeft(ebi, 62);
+            ego ^= @do; b1 = RotateLeft(ego, 55);
+            eku ^= du; b2 = RotateLeft(eku, 39);
+            ema ^= da; b3 = RotateLeft(ema, 41);
+            ese ^= de; b4 = RotateLeft(ese, 2);
+            asa = b0 ^ (~b1 & b2);
+            ase = b1 ^ (~b2 & b3);
+            asi = b2 ^ (~b3 & b4);
+            aso = b3 ^ (~b4 & b0);
+            asu = b4 ^ (~b0 & b1);
         }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(c);
-            SecureMemoryOperations.SecureClear(d);
-            SecureMemoryOperations.SecureClear(row);
-        }
+
+        state[0] = aba; state[1] = abe; state[2] = abi; state[3] = abo; state[4] = abu;
+        state[5] = aga; state[6] = age; state[7] = agi; state[8] = ago; state[9] = agu;
+        state[10] = aka; state[11] = ake; state[12] = aki; state[13] = ako; state[14] = aku;
+        state[15] = ama; state[16] = ame; state[17] = ami; state[18] = amo; state[19] = amu;
+        state[20] = asa; state[21] = ase; state[22] = asi; state[23] = aso; state[24] = asu;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -335,6 +411,19 @@ internal static class KeccakCore
     internal static void XorFullBlock(Span<ulong> state, ReadOnlySpan<byte> block)
     {
         var lanes = block.Length >> 3;
+#if NET8_0_OR_GREATER
+        if (BitConverter.IsLittleEndian)
+        {
+            ref var stateRef = ref MemoryMarshal.GetReference(state);
+            ref var blockRef = ref MemoryMarshal.GetReference(block);
+            for (var i = 0; i < lanes; i++)
+            {
+                Unsafe.Add(ref stateRef, i) ^= Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref blockRef, i << 3));
+            }
+
+            return;
+        }
+#endif
         for (var i = 0; i < lanes; i++)
         {
             state[i] ^= BinaryPrimitives.ReadUInt64LittleEndian(block.Slice(i << 3, 8));
@@ -386,11 +475,27 @@ internal static class KeccakCore
             pos++;
         }
 
-        while (destination.Length - i >= 8)
+#if NET8_0_OR_GREATER
+        if (BitConverter.IsLittleEndian)
         {
-            BinaryPrimitives.WriteUInt64LittleEndian(destination.Slice(i, 8), state[pos >> 3]);
-            i += 8;
-            pos += 8;
+            ref var stateRef = ref MemoryMarshal.GetReference(state);
+            ref var dstRef = ref MemoryMarshal.GetReference(destination);
+            while (destination.Length - i >= 8)
+            {
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, i), Unsafe.Add(ref stateRef, pos >> 3));
+                i += 8;
+                pos += 8;
+            }
+        }
+        else
+#endif
+        {
+            while (destination.Length - i >= 8)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(destination.Slice(i, 8), state[pos >> 3]);
+                i += 8;
+                pos += 8;
+            }
         }
 
         while (i < destination.Length)

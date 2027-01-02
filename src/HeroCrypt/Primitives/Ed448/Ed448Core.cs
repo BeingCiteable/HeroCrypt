@@ -532,9 +532,10 @@ internal sealed class Ed448Core
 
 /// <summary>
 /// High-performance, pure-managed RFC 8032 §5.2 Ed448 arithmetic over Edwards448-Goldilocks
-/// (<c>p = 2^448 - 2^224 - 1</c>) using 8x56-bit Karatsuba field limbs, a constant-time 56x8
-/// signed radix-16 affine table for signing, and width-5 wNAF Strauss double-scalar multiplication
-/// for verification with zero heap allocations.
+/// (<c>p = 2^448 - 2^224 - 1</c>) using 8x56-bit Karatsuba field limbs, extended twisted-style
+/// Edwards coordinates <c>(X, Y, Z, T)</c>, a constant-time 56x8 signed radix-16 precomputed table
+/// for signing, and width-5/7 wNAF Strauss double-scalar multiplication for verification with
+/// zero heap allocations.
 /// </summary>
 internal sealed class Ed448Impl
 {
@@ -578,14 +579,14 @@ internal sealed class Ed448Impl
 
     private static readonly Fe56 FeZero = new(0, 0, 0, 0, 0, 0, 0, 0);
     private static readonly Fe56 FeOne = new(1, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly PointAffine AffineIdentity = new() { X = FeZero, Y = FeOne };
+    private static readonly PointPrecomp PrecompIdentity = new() { X = FeZero, Y = FeOne, NegDXY = FeZero };
 
     // Constant-time fixed-base table: BaseTable[pos * 8 + (j - 1)] = j * 256^pos * B for pos in 0..55, j in 1..8
-    private static readonly PointAffine[] BaseTable;
-    private static readonly PointAffine Base2Pow448;
+    private static readonly PointPrecomp[] BaseTable;
+    private static readonly PointPrecomp Base2Pow448;
 
-    // Width-5 wNAF verification table: BaseOddTable[k] = (2k + 1) * B for k in 0..7 (1, 3, ..., 15)
-    private static readonly PointAffine[] BaseOddTable;
+    // Width-7 wNAF verification table: BaseOddTable[k] = (2k + 1) * B for k in 0..31 (1, 3, ..., 63)
+    private static readonly PointPrecomp[] BaseOddTable;
 
     private struct Fe56
     {
@@ -598,55 +599,65 @@ internal sealed class Ed448Impl
         }
     }
 
-    private struct Point3
+    private struct PointExt
     {
-        internal Fe56 X, Y, Z;
+        internal Fe56 X, Y, Z, T;
     }
 
-    private struct PointAffine
+    private struct PointPrecomp
     {
-        internal Fe56 X, Y;
+        internal Fe56 X, Y, NegDXY;
+    }
+
+    private struct PointCached
+    {
+        internal Fe56 X, Y, Z, NegDT;
     }
 
     static Ed448Impl()
     {
-        var basePt = new Point3 { X = BaseX, Y = BaseY, Z = FeOne };
+        FeMul(out var baseT, in BaseX, in BaseY);
+        var basePt = new PointExt { X = BaseX, Y = BaseY, Z = FeOne, T = baseT };
 
-        // Build 56x8 fixed-base affine table for constant-time signed radix-16 signing
-        BaseTable = new PointAffine[56 * 8];
+        // Build 56x8 fixed-base precomputed table for constant-time signed radix-16 signing
+        BaseTable = new PointPrecomp[56 * 8];
         var curBase = basePt;
         for (var pos = 0; pos < 56; pos++)
         {
             var multiple = curBase;
+            ToCached(out var curCached, in curBase);
             for (var j = 0; j < 8; j++)
             {
-                ToAffine(out BaseTable[(pos * 8) + j], in multiple);
+                ToPrecomp(out BaseTable[(pos * 8) + j], in multiple);
                 if (j < 7)
                 {
-                    PointAdd(ref multiple, in curBase);
+                    PointAddCached(ref multiple, in curCached, negate: false);
                 }
             }
 
             // Advance curBase by 2^8 = 256
-            for (var d = 0; d < 8; d++)
+            for (var d = 0; d < 7; d++)
             {
-                PointDouble(ref curBase);
+                PointDoubleP2(ref curBase);
             }
+
+            PointDoubleExt(ref curBase);
         }
 
-        ToAffine(out Base2Pow448, in curBase);
+        ToPrecomp(out Base2Pow448, in curBase);
 
-        // Build odd multiples [1]B, [3]B, ..., [15]B for verification wNAF
-        BaseOddTable = new PointAffine[8];
+        // Build odd multiples [1]B, [3]B, ..., [63]B for width-7 verification wNAF
+        BaseOddTable = new PointPrecomp[32];
         var twoB = basePt;
-        PointDouble(ref twoB);
+        PointDoubleExt(ref twoB);
+        ToCached(out var twoBCached, in twoB);
         var odd = basePt;
-        for (var i = 0; i < 8; i++)
+        for (var i = 0; i < 32; i++)
         {
-            ToAffine(out BaseOddTable[i], in odd);
-            if (i < 7)
+            ToPrecomp(out BaseOddTable[i], in odd);
+            if (i < 31)
             {
-                PointAdd(ref odd, in twoB);
+                PointAddCached(ref odd, in twoBCached, negate: false);
             }
         }
     }
@@ -780,7 +791,7 @@ internal sealed class Ed448Impl
         ReadOnlySpan<byte> message,
         ReadOnlySpan<byte> signature,
         ReadOnlySpan<byte> pk,
-        in Point3 pointA,
+        in PointExt pointA,
         ReadOnlySpan<byte> context)
     {
         var rSpan = signature[..57];
@@ -851,38 +862,51 @@ internal sealed class Ed448Impl
         h[56] = 0x00;
     }
 
-    private static bool IsSmallOrder(in Point3 point)
+    private static bool IsSmallOrder(in PointExt point)
     {
         var doubled = point;
-        PointDouble(ref doubled);
-        PointDouble(ref doubled);
+        PointDoubleP2(ref doubled);
+        PointDoubleP2(ref doubled);
 
         FeSub(out var diff, in doubled.Y, in doubled.Z);
         return FeIsZero(in doubled.X) && FeIsZero(in diff);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void NegatePoint(in Point3 p, out Point3 neg)
+    private static void NegatePoint(in PointExt p, out PointExt neg)
     {
         FeSub(out neg.X, in FeZero, in p.X);
         neg.Y = p.Y;
         neg.Z = p.Z;
+        FeSub(out neg.T, in FeZero, in p.T);
     }
 
-    private static void ToAffine(out PointAffine affine, in Point3 p)
+    private static void ToPrecomp(out PointPrecomp r, in PointExt p)
     {
         FeInvert(out var zInv, in p.Z);
-        FeMul(out affine.X, in p.X, in zInv);
-        FeMul(out affine.Y, in p.Y, in zInv);
+        FeMul(out var x, in p.X, in zInv);
+        FeMul(out var y, in p.Y, in zInv);
+        FeMul(out var xy, in x, in y);
+        FeMul39081(out r.NegDXY, in xy);
+        r.X = x;
+        r.Y = y;
     }
 
-    private static void EncodePoint(in Point3 p, Span<byte> output)
+    private static void ToCached(out PointCached r, in PointExt p)
+    {
+        r.X = p.X;
+        r.Y = p.Y;
+        r.Z = p.Z;
+        FeMul39081(out r.NegDT, in p.T);
+    }
+
+    private static void EncodePoint(in PointExt p, Span<byte> output)
     {
         FeInvert(out var zInv, in p.Z);
         EncodePointWithZInv(in p, in zInv, output);
     }
 
-    private static void EncodePointWithZInv(in Point3 p, in Fe56 zInv, Span<byte> output)
+    private static void EncodePointWithZInv(in PointExt p, in Fe56 zInv, Span<byte> output)
     {
         FeMul(out var x, in p.X, in zInv);
         FeMul(out var y, in p.Y, in zInv);
@@ -892,7 +916,7 @@ internal sealed class Ed448Impl
         output[56] = (byte)((x.L0 & 1) << 7);
     }
 
-    private static bool DecodePoint(ReadOnlySpan<byte> encoded, out Point3 point)
+    private static bool DecodePoint(ReadOnlySpan<byte> encoded, out PointExt point)
     {
         point = default;
         if (encoded.Length != 57 || (encoded[56] & 0x7F) != 0 || !IsCanonicalFieldBytes(encoded[..56]))
@@ -937,14 +961,15 @@ internal sealed class Ed448Impl
         point.X = x;
         point.Y = y;
         point.Z = FeOne;
+        FeMul(out point.T, in x, in y);
         return true;
     }
 
     /// <summary>
-    /// Constant-time fixed-base scalar multiplication <c>[s]B</c> using the 56x8 affine table
-    /// (112 signed radix-16 digits -> 112 mixed affine adds + 4 doublings).
+    /// Constant-time fixed-base scalar multiplication <c>[s]B</c> using the 56x8 precomputed table
+    /// (112 signed radix-16 digits -> 112 8M mixed adds + 4 doublings).
     /// </summary>
-    private static void ScalarMultBase(out Point3 r, ReadOnlySpan<uint> scalar14)
+    private static void ScalarMultBase(out PointExt r, ReadOnlySpan<uint> scalar14)
     {
         Span<int> e = stackalloc int[112];
         try
@@ -968,33 +993,33 @@ internal sealed class Ed448Impl
             var overflowCarry = (e[111] + 8) >> 4;
             e[111] -= overflowCarry << 4;
 
-            r = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
-            PointAffine q;
+            r = new PointExt { X = FeZero, Y = FeOne, Z = FeOne, T = FeZero };
+            PointPrecomp q;
 
             // Odd digits (indices 1, 3, ..., 111)
             for (var i = 1; i < 112; i += 2)
             {
                 SelectPrecomp(out q, i >> 1, e[i]);
-                PointAddAffine(ref r, in q, negate: false);
+                PointAddPrecomp(ref r, in q, negate: false);
             }
 
-            // Multiply by 16
-            PointDouble(ref r);
-            PointDouble(ref r);
-            PointDouble(ref r);
-            PointDouble(ref r);
+            // Multiply by 16 (first 3 doublings skip T coordinate)
+            PointDoubleP2(ref r);
+            PointDoubleP2(ref r);
+            PointDoubleP2(ref r);
+            PointDoubleExt(ref r);
 
             // Even digits (indices 0, 2, ..., 110)
             for (var i = 0; i < 112; i += 2)
             {
                 SelectPrecomp(out q, i >> 1, e[i]);
-                PointAddAffine(ref r, in q, negate: false);
+                PointAddPrecomp(ref r, in q, negate: false);
             }
 
             // If bit 447 carried out (16^112 = 2^448), add 2^448 * B in constant time
-            q = AffineIdentity;
-            CMovAffine(ref q, in Base2Pow448, overflowCarry & 1);
-            PointAddAffine(ref r, in q, negate: false);
+            q = PrecompIdentity;
+            CMovPrecomp(ref q, in Base2Pow448, overflowCarry & 1);
+            PointAddPrecomp(ref r, in q, negate: false);
         }
         finally
         {
@@ -1006,31 +1031,34 @@ internal sealed class Ed448Impl
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SelectPrecomp(out PointAffine t, int pos, int b)
+    private static void SelectPrecomp(out PointPrecomp t, int pos, int b)
     {
         var bnegative = (int)((uint)b >> 31);
         var babs = b - ((-bnegative) & (b << 1));
 
-        t = AffineIdentity;
-        ReadOnlySpan<PointAffine> row = BaseTable.AsSpan(pos * 8, 8);
-        CMovAffine(ref t, in row[0], Equal(babs, 1));
-        CMovAffine(ref t, in row[1], Equal(babs, 2));
-        CMovAffine(ref t, in row[2], Equal(babs, 3));
-        CMovAffine(ref t, in row[3], Equal(babs, 4));
-        CMovAffine(ref t, in row[4], Equal(babs, 5));
-        CMovAffine(ref t, in row[5], Equal(babs, 6));
-        CMovAffine(ref t, in row[6], Equal(babs, 7));
-        CMovAffine(ref t, in row[7], Equal(babs, 8));
+        t = PrecompIdentity;
+        ReadOnlySpan<PointPrecomp> row = BaseTable.AsSpan(pos * 8, 8);
+        CMovPrecomp(ref t, in row[0], Equal(babs, 1));
+        CMovPrecomp(ref t, in row[1], Equal(babs, 2));
+        CMovPrecomp(ref t, in row[2], Equal(babs, 3));
+        CMovPrecomp(ref t, in row[3], Equal(babs, 4));
+        CMovPrecomp(ref t, in row[4], Equal(babs, 5));
+        CMovPrecomp(ref t, in row[5], Equal(babs, 6));
+        CMovPrecomp(ref t, in row[6], Equal(babs, 7));
+        CMovPrecomp(ref t, in row[7], Equal(babs, 8));
 
         FeSubRaw2P(out var negX, in FeZero, in t.X);
         FeCMov(ref t.X, in negX, bnegative);
+        FeSubRaw2P(out var negDxy, in FeZero, in t.NegDXY);
+        FeCMov(ref t.NegDXY, in negDxy, bnegative);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void CMovAffine(ref PointAffine t, in PointAffine u, int move)
+    private static void CMovPrecomp(ref PointPrecomp t, in PointPrecomp u, int move)
     {
         FeCMov(ref t.X, in u.X, move);
         FeCMov(ref t.Y, in u.Y, move);
+        FeCMov(ref t.NegDXY, in u.NegDXY, move);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1041,31 +1069,32 @@ internal sealed class Ed448Impl
     }
 
     /// <summary>
-    /// Variable-time width-5 wNAF Strauss double-scalar multiplication <c>[s]B + [a]A</c>
+    /// Variable-time width-5/7 wNAF Strauss double-scalar multiplication <c>[s]B + [a]A</c>
     /// for public signature verification inputs only.
     /// </summary>
     private static void DoubleScalarMultBaseAndPoint(
-        out Point3 r,
-        in Point3 aPoint,
+        out PointExt r,
+        in PointExt aPoint,
         ReadOnlySpan<uint> aScalar14,
         ReadOnlySpan<uint> bScalar14)
     {
         Span<sbyte> aNaf = stackalloc sbyte[449];
         Span<sbyte> bNaf = stackalloc sbyte[449];
         ComputeWnaf14(aScalar14, width: 5, aNaf);
-        ComputeWnaf14(bScalar14, width: 5, bNaf);
+        ComputeWnaf14(bScalar14, width: 7, bNaf);
 
-        // Precompute odd multiples [1]A, [3]A, ..., [15]A
-        Span<Point3> aTable = stackalloc Point3[8];
+        // Precompute odd multiples [1]A, [3]A, ..., [15]A in cached extended form
+        Span<PointCached> aTable = stackalloc PointCached[8];
         var twoA = aPoint;
-        PointDouble(ref twoA);
+        PointDoubleExt(ref twoA);
+        ToCached(out var twoACached, in twoA);
         var oddA = aPoint;
         for (var i = 0; i < 8; i++)
         {
-            aTable[i] = oddA;
+            ToCached(out aTable[i], in oddA);
             if (i < 7)
             {
-                PointAdd(ref oddA, in twoA);
+                PointAddCached(ref oddA, in twoACached, negate: false);
             }
         }
 
@@ -1075,30 +1104,35 @@ internal sealed class Ed448Impl
             top--;
         }
 
-        r = new Point3 { X = FeZero, Y = FeOne, Z = FeOne };
+        r = new PointExt { X = FeZero, Y = FeOne, Z = FeOne, T = FeZero };
         for (var i = top; i >= 0; i--)
         {
-            PointDouble(ref r);
-
             var ad = aNaf[i];
+            var bd = bNaf[i];
+            if (ad == 0 && bd == 0)
+            {
+                PointDoubleP2(ref r);
+                continue;
+            }
+
+            PointDoubleExt(ref r);
+
             if (ad > 0)
             {
-                PointAdd(ref r, in aTable[(ad - 1) >> 1]);
+                PointAddCached(ref r, in aTable[(ad - 1) >> 1], negate: false);
             }
             else if (ad < 0)
             {
-                NegatePoint(in aTable[(-ad - 1) >> 1], out var negPt);
-                PointAdd(ref r, in negPt);
+                PointAddCached(ref r, in aTable[(-ad - 1) >> 1], negate: true);
             }
 
-            var bd = bNaf[i];
             if (bd > 0)
             {
-                PointAddAffine(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
+                PointAddPrecomp(ref r, in BaseOddTable[(bd - 1) >> 1], negate: false);
             }
             else if (bd < 0)
             {
-                PointAddAffine(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
+                PointAddPrecomp(ref r, in BaseOddTable[(-bd - 1) >> 1], negate: true);
             }
         }
     }
@@ -1154,85 +1188,107 @@ internal sealed class Ed448Impl
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Untwisted Edwards Point Arithmetic (a = 1, d = -39081)
+    // Extended Untwisted Edwards Point Arithmetic (a = 1, d = -39081, X*Y = Z*T)
     // ─────────────────────────────────────────────────────────────────────────
 
-    private static void PointAdd(ref Point3 p, in Point3 q)
-    {
-        FeMul(out var a, in p.Z, in q.Z);
-        FeSqr(out var b, in a);
-        FeMul(out var c, in p.X, in q.X);
-        FeMul(out var d, in p.Y, in q.Y);
-        FeMul(out var cd, in c, in d);
-        FeMul39081(out var negE, in cd);
-        FeAdd(out var f, in b, in negE);
-        FeSubRaw2P(out var g, in b, in negE);
-
-        FeAdd(out var pxpy, in p.X, in p.Y);
-        FeAdd(out var qxqy, in q.X, in q.Y);
-        FeMul(out var h, in pxpy, in qxqy);
-
-        FeSubRaw2P(out var t0, in h, in c);
-        FeSubRaw2P(out var t1, in t0, in d);
-        FeSubRaw2P(out var t2, in d, in c);
-
-        FeMul(out var af, in a, in f);
-        FeMul(out var ag, in a, in g);
-
-        FeMul(out p.X, in af, in t1);
-        FeMul(out p.Y, in ag, in t2);
-        FeMul(out p.Z, in f, in g);
-    }
-
-    private static void PointAddAffine(ref Point3 p, in PointAffine q, bool negate)
+    private static void PointAddPrecomp(ref PointExt p, in PointPrecomp q, bool negate)
     {
         Fe56 qx = q.X;
+        Fe56 qNegDxy = q.NegDXY;
         if (negate)
         {
             FeSubRaw2P(out qx, in FeZero, in qx);
+            FeSubRaw2P(out qNegDxy, in FeZero, in qNegDxy);
         }
 
-        FeSqr(out var b, in p.Z);
-        FeMul(out var c, in p.X, in qx);
-        FeMul(out var d, in p.Y, in q.Y);
-        FeMul(out var cd, in c, in d);
-        FeMul39081(out var negE, in cd);
-        FeAdd(out var f, in b, in negE);
-        FeSubRaw2P(out var g, in b, in negE);
+        FeMul(out var a, in p.X, in qx);
+        FeMul(out var b, in p.Y, in q.Y);
+        FeMul(out var negC, in p.T, in qNegDxy);
 
         FeAdd(out var pxpy, in p.X, in p.Y);
         FeAdd(out var qxqy, in qx, in q.Y);
-        FeMul(out var h, in pxpy, in qxqy);
+        FeMul(out var e0, in pxpy, in qxqy);
+        FeAdd(out var aPlusB, in a, in b);
+        FeSub(out var e, in e0, in aPlusB);
 
-        FeSubRaw2P(out var t0, in h, in c);
-        FeSubRaw2P(out var t1, in t0, in d);
-        FeSubRaw2P(out var t2, in d, in c);
+        FeSubRaw2P(out var f, in p.Z, in negC);
+        FeAdd(out var g, in p.Z, in negC);
+        FeSubRaw2P(out var h, in b, in a);
 
-        FeMul(out var af, in p.Z, in f);
-        FeMul(out var ag, in p.Z, in g);
-
-        FeMul(out p.X, in af, in t1);
-        FeMul(out p.Y, in ag, in t2);
+        FeMul(out p.X, in e, in g);
+        FeMul(out p.Y, in f, in h);
         FeMul(out p.Z, in f, in g);
+        FeMul(out p.T, in e, in h);
     }
 
-    private static void PointDouble(ref Point3 p)
+    private static void PointAddCached(ref PointExt p, in PointCached q, bool negate)
     {
+        Fe56 qx = q.X;
+        Fe56 qNegDt = q.NegDT;
+        if (negate)
+        {
+            FeSubRaw2P(out qx, in FeZero, in qx);
+            FeSubRaw2P(out qNegDt, in FeZero, in qNegDt);
+        }
+
+        FeMul(out var a, in p.X, in qx);
+        FeMul(out var b, in p.Y, in q.Y);
+        FeMul(out var negC, in p.T, in qNegDt);
+        FeMul(out var d, in p.Z, in q.Z);
+
+        FeAdd(out var pxpy, in p.X, in p.Y);
+        FeAdd(out var qxqy, in qx, in q.Y);
+        FeMul(out var e0, in pxpy, in qxqy);
+        FeAdd(out var aPlusB, in a, in b);
+        FeSub(out var e, in e0, in aPlusB);
+
+        FeSubRaw2P(out var f, in d, in negC);
+        FeAdd(out var g, in d, in negC);
+        FeSubRaw2P(out var h, in b, in a);
+
+        FeMul(out p.X, in e, in g);
+        FeMul(out p.Y, in f, in h);
+        FeMul(out p.Z, in f, in g);
+        FeMul(out p.T, in e, in h);
+    }
+
+    private static void PointDoubleExt(ref PointExt p)
+    {
+        FeSqr(out var a, in p.X);
+        FeSqr(out var b, in p.Y);
+        FeSqr(out var c0, in p.Z);
+        FeAdd(out var c, in c0, in c0);
+        FeAdd(out var g, in a, in b);
+
         FeAdd(out var xpy, in p.X, in p.Y);
-        FeSqr(out var b, in xpy);
-        FeSqr(out var c, in p.X);
-        FeSqr(out var d, in p.Y);
-        FeAdd(out var e, in c, in d);
-        FeSqr(out var h, in p.Z);
-        FeAdd(out var h2, in h, in h);
-        FeSub(out var j, in e, in h2);
+        FeSqr(out var s, in xpy);
+        FeSub(out var e, in s, in g);
+        FeSub(out var f, in g, in c);
+        FeSubRaw2P(out var h, in a, in b);
 
-        FeSub(out var bMinusE, in b, in e);
-        FeSubRaw2P(out var cMinusD, in c, in d);
+        FeMul(out p.X, in e, in f);
+        FeMul(out p.Y, in g, in h);
+        FeMul(out p.Z, in f, in g);
+        FeMul(out p.T, in e, in h);
+    }
 
-        FeMul(out p.X, in bMinusE, in j);
-        FeMul(out p.Y, in e, in cMinusD);
-        FeMul(out p.Z, in e, in j);
+    private static void PointDoubleP2(ref PointExt p)
+    {
+        FeSqr(out var a, in p.X);
+        FeSqr(out var b, in p.Y);
+        FeSqr(out var c0, in p.Z);
+        FeAdd(out var c, in c0, in c0);
+        FeAdd(out var g, in a, in b);
+
+        FeAdd(out var xpy, in p.X, in p.Y);
+        FeSqr(out var s, in xpy);
+        FeSub(out var e, in s, in g);
+        FeSub(out var f, in g, in c);
+        FeSubRaw2P(out var h, in a, in b);
+
+        FeMul(out p.X, in e, in f);
+        FeMul(out p.Y, in g, in h);
+        FeMul(out p.Z, in f, in g);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1287,10 +1343,33 @@ internal sealed class Ed448Impl
 
 #if NET8_0_OR_GREATER
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static UInt128 Mul64(ulong a, ulong b)
+    private static void MulAcc(ref ulong lo, ref ulong hi, ulong a, ulong b)
     {
-        ulong hi = Math.BigMul(a, b, out ulong lo);
-        return new UInt128(hi, lo);
+        ulong pHi = Math.BigMul(a, b, out ulong pLo);
+        lo += pLo;
+        hi += pHi + (lo < pLo ? 1UL : 0UL);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Add128(ref ulong lo, ref ulong hi, ulong aLo, ulong aHi)
+    {
+        lo += aLo;
+        hi += aHi + (lo < aLo ? 1UL : 0UL);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sub128(ref ulong lo, ref ulong hi, ulong bLo, ulong bHi)
+    {
+        ulong borrow = lo < bLo ? 1UL : 0UL;
+        lo -= bLo;
+        hi -= bHi + borrow;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddCarry(ref ulong lo, ref ulong hi, ulong carry)
+    {
+        lo += carry;
+        hi += lo < carry ? 1UL : 0UL;
     }
 #endif
 
@@ -1351,41 +1430,123 @@ internal sealed class Ed448Impl
         ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
         ulong bs0 = b0 + b4, bs1 = b1 + b5, bs2 = b2 + b6, bs3 = b3 + b7;
 
-        // Compute Karatsuba pairs sequentially to minimize live 128-bit registers
-        UInt128 c03 = Mul64(a0, b3) + Mul64(a1, b2) + Mul64(a2, b1) + Mul64(a3, b0);
-        UInt128 c13 = Mul64(a4, b7) + Mul64(a5, b6) + Mul64(a6, b5) + Mul64(a7, b4);
-        UInt128 c23 = Mul64(as0, bs3) + Mul64(as1, bs2) + Mul64(as2, bs1) + Mul64(as3, bs0);
-        UInt128 r3 = c03 + c13;
-        UInt128 r7 = c23 - c03;
+        // Pair (0, 4): reduce r0 immediately
+        ulong c00Hi = Math.BigMul(a0, b0, out ulong c00Lo);
+        ulong c10Hi = Math.BigMul(a4, b4, out ulong c10Lo);
+        ulong c20Hi = Math.BigMul(as0, bs0, out ulong c20Lo);
+        ulong c04Hi = Math.BigMul(a1, b3, out ulong c04Lo);
+        MulAcc(ref c04Lo, ref c04Hi, a2, b2);
+        MulAcc(ref c04Lo, ref c04Hi, a3, b1);
+        ulong c14Hi = Math.BigMul(a5, b7, out ulong c14Lo);
+        MulAcc(ref c14Lo, ref c14Hi, a6, b6);
+        MulAcc(ref c14Lo, ref c14Hi, a7, b5);
+        ulong c24Hi = Math.BigMul(as1, bs3, out ulong c24Lo);
+        MulAcc(ref c24Lo, ref c24Hi, as2, bs2);
+        MulAcc(ref c24Lo, ref c24Hi, as3, bs1);
 
-        UInt128 c00 = Mul64(a0, b0);
-        UInt128 c10 = Mul64(a4, b4);
-        UInt128 c20 = Mul64(as0, bs0);
-        UInt128 c04 = Mul64(a1, b3) + Mul64(a2, b2) + Mul64(a3, b1);
-        UInt128 c14 = Mul64(a5, b7) + Mul64(a6, b6) + Mul64(a7, b5);
-        UInt128 c24 = Mul64(as1, bs3) + Mul64(as2, bs2) + Mul64(as3, bs1);
-        UInt128 r0 = c00 + c10 + (c24 - c04);
-        UInt128 r4 = c14 + c24 + (c20 - c00);
+        ulong h4Lo = c24Lo, h4Hi = c24Hi;
+        Sub128(ref h4Lo, ref h4Hi, c04Lo, c04Hi);
+        ulong r0Lo = c00Lo, r0Hi = c00Hi;
+        Add128(ref r0Lo, ref r0Hi, c10Lo, c10Hi);
+        Add128(ref r0Lo, ref r0Hi, h4Lo, h4Hi);
+        ulong d0 = r0Lo & Mask56;
+        ulong c = (r0Lo >> 56) | (r0Hi << 8);
 
-        UInt128 c01 = Mul64(a0, b1) + Mul64(a1, b0);
-        UInt128 c11 = Mul64(a4, b5) + Mul64(a5, b4);
-        UInt128 c21 = Mul64(as0, bs1) + Mul64(as1, bs0);
-        UInt128 c05 = Mul64(a2, b3) + Mul64(a3, b2);
-        UInt128 c15 = Mul64(a6, b7) + Mul64(a7, b6);
-        UInt128 c25 = Mul64(as2, bs3) + Mul64(as3, bs2);
-        UInt128 r1 = c01 + c11 + (c25 - c05);
-        UInt128 r5 = c15 + c25 + (c21 - c01);
+        ulong r4Lo = c14Lo, r4Hi = c14Hi;
+        Add128(ref r4Lo, ref r4Hi, c24Lo, c24Hi);
+        Add128(ref r4Lo, ref r4Hi, c20Lo, c20Hi);
+        Sub128(ref r4Lo, ref r4Hi, c00Lo, c00Hi);
 
-        UInt128 c02 = Mul64(a0, b2) + Mul64(a1, b1) + Mul64(a2, b0);
-        UInt128 c12 = Mul64(a4, b6) + Mul64(a5, b5) + Mul64(a6, b4);
-        UInt128 c22 = Mul64(as0, bs2) + Mul64(as1, bs1) + Mul64(as2, bs0);
-        UInt128 c06 = Mul64(a3, b3);
-        UInt128 c16 = Mul64(a7, b7);
-        UInt128 c26 = Mul64(as3, bs3);
-        UInt128 r2 = c02 + c12 + (c26 - c06);
-        UInt128 r6 = c16 + c26 + (c22 - c02);
+        // Pair (1, 5): propagate c into r1 and reduce immediately
+        ulong c01Hi = Math.BigMul(a0, b1, out ulong c01Lo);
+        MulAcc(ref c01Lo, ref c01Hi, a1, b0);
+        ulong c11Hi = Math.BigMul(a4, b5, out ulong c11Lo);
+        MulAcc(ref c11Lo, ref c11Hi, a5, b4);
+        ulong c21Hi = Math.BigMul(as0, bs1, out ulong c21Lo);
+        MulAcc(ref c21Lo, ref c21Hi, as1, bs0);
+        ulong c05Hi = Math.BigMul(a2, b3, out ulong c05Lo);
+        MulAcc(ref c05Lo, ref c05Hi, a3, b2);
+        ulong c15Hi = Math.BigMul(a6, b7, out ulong c15Lo);
+        MulAcc(ref c15Lo, ref c15Hi, a7, b6);
+        ulong c25Hi = Math.BigMul(as2, bs3, out ulong c25Lo);
+        MulAcc(ref c25Lo, ref c25Hi, as3, bs2);
 
-        ReduceU128(out r, r0, r1, r2, r3, r4, r5, r6, r7);
+        ulong h5Lo = c25Lo, h5Hi = c25Hi;
+        Sub128(ref h5Lo, ref h5Hi, c05Lo, c05Hi);
+        ulong r1Lo = c01Lo, r1Hi = c01Hi;
+        Add128(ref r1Lo, ref r1Hi, c11Lo, c11Hi);
+        Add128(ref r1Lo, ref r1Hi, h5Lo, h5Hi);
+        AddCarry(ref r1Lo, ref r1Hi, c);
+        ulong d1 = r1Lo & Mask56;
+        c = (r1Lo >> 56) | (r1Hi << 8);
+
+        ulong r5Lo = c15Lo, r5Hi = c15Hi;
+        Add128(ref r5Lo, ref r5Hi, c25Lo, c25Hi);
+        Add128(ref r5Lo, ref r5Hi, c21Lo, c21Hi);
+        Sub128(ref r5Lo, ref r5Hi, c01Lo, c01Hi);
+
+        // Pair (2, 6): propagate c into r2 and reduce immediately
+        ulong c02Hi = Math.BigMul(a0, b2, out ulong c02Lo);
+        MulAcc(ref c02Lo, ref c02Hi, a1, b1);
+        MulAcc(ref c02Lo, ref c02Hi, a2, b0);
+        ulong c12Hi = Math.BigMul(a4, b6, out ulong c12Lo);
+        MulAcc(ref c12Lo, ref c12Hi, a5, b5);
+        MulAcc(ref c12Lo, ref c12Hi, a6, b4);
+        ulong c22Hi = Math.BigMul(as0, bs2, out ulong c22Lo);
+        MulAcc(ref c22Lo, ref c22Hi, as1, bs1);
+        MulAcc(ref c22Lo, ref c22Hi, as2, bs0);
+        ulong c06Hi = Math.BigMul(a3, b3, out ulong c06Lo);
+        ulong c16Hi = Math.BigMul(a7, b7, out ulong c16Lo);
+        ulong c26Hi = Math.BigMul(as3, bs3, out ulong c26Lo);
+
+        ulong h6Lo = c26Lo, h6Hi = c26Hi;
+        Sub128(ref h6Lo, ref h6Hi, c06Lo, c06Hi);
+        ulong r2Lo = c02Lo, r2Hi = c02Hi;
+        Add128(ref r2Lo, ref r2Hi, c12Lo, c12Hi);
+        Add128(ref r2Lo, ref r2Hi, h6Lo, h6Hi);
+        AddCarry(ref r2Lo, ref r2Hi, c);
+        ulong d2 = r2Lo & Mask56;
+        c = (r2Lo >> 56) | (r2Hi << 8);
+
+        ulong r6Lo = c16Lo, r6Hi = c16Hi;
+        Add128(ref r6Lo, ref r6Hi, c26Lo, c26Hi);
+        Add128(ref r6Lo, ref r6Hi, c22Lo, c22Hi);
+        Sub128(ref r6Lo, ref r6Hi, c02Lo, c02Hi);
+
+        // Pair (3, 7): propagate c into r3 and reduce r3..r7
+        ulong c03Hi = Math.BigMul(a0, b3, out ulong c03Lo);
+        MulAcc(ref c03Lo, ref c03Hi, a1, b2);
+        MulAcc(ref c03Lo, ref c03Hi, a2, b1);
+        MulAcc(ref c03Lo, ref c03Hi, a3, b0);
+        ulong c13Hi = Math.BigMul(a4, b7, out ulong c13Lo);
+        MulAcc(ref c13Lo, ref c13Hi, a5, b6);
+        MulAcc(ref c13Lo, ref c13Hi, a6, b5);
+        MulAcc(ref c13Lo, ref c13Hi, a7, b4);
+        ulong c23Hi = Math.BigMul(as0, bs3, out ulong c23Lo);
+        MulAcc(ref c23Lo, ref c23Hi, as1, bs2);
+        MulAcc(ref c23Lo, ref c23Hi, as2, bs1);
+        MulAcc(ref c23Lo, ref c23Hi, as3, bs0);
+
+        ulong r3Lo = c03Lo, r3Hi = c03Hi;
+        Add128(ref r3Lo, ref r3Hi, c13Lo, c13Hi);
+        AddCarry(ref r3Lo, ref r3Hi, c);
+        ulong d3 = r3Lo & Mask56;
+        c = (r3Lo >> 56) | (r3Hi << 8);
+
+        ulong r7Lo = c23Lo, r7Hi = c23Hi;
+        Sub128(ref r7Lo, ref r7Hi, c03Lo, c03Hi);
+
+        AddCarry(ref r4Lo, ref r4Hi, c); ulong d4 = r4Lo & Mask56; c = (r4Lo >> 56) | (r4Hi << 8);
+        AddCarry(ref r5Lo, ref r5Hi, c); ulong d5 = r5Lo & Mask56; c = (r5Lo >> 56) | (r5Hi << 8);
+        AddCarry(ref r6Lo, ref r6Hi, c); ulong d6 = r6Lo & Mask56; c = (r6Lo >> 56) | (r6Hi << 8);
+        AddCarry(ref r7Lo, ref r7Hi, c); ulong d7 = r7Lo & Mask56; c = (r7Lo >> 56) | (r7Hi << 8);
+
+        d0 += c; d4 += c;
+        c = d0 >> 56; d0 &= Mask56; d1 += c;
+        c = d4 >> 56; d4 &= Mask56; d5 += c;
+
+        r.L0 = d0; r.L1 = d1; r.L2 = d2; r.L3 = d3;
+        r.L4 = d4; r.L5 = d5; r.L6 = d6; r.L7 = d7;
 #else
         ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3;
         ulong a4 = a.L4, a5 = a.L5, a6 = a.L6, a7 = a.L7;
@@ -1440,69 +1601,111 @@ internal sealed class Ed448Impl
 
         ulong as0 = a0 + a4, as1 = a1 + a5, as2 = a2 + a6, as3 = a3 + a7;
 
-        UInt128 c03 = Mul64(a0 << 1, a3) + Mul64(a1 << 1, a2);
-        UInt128 c13 = Mul64(a4 << 1, a7) + Mul64(a5 << 1, a6);
-        UInt128 c23 = Mul64(as0 << 1, as3) + Mul64(as1 << 1, as2);
-        UInt128 r3 = c03 + c13;
-        UInt128 r7 = c23 - c03;
+        // Pair (0, 4): reduce r0 immediately
+        ulong c00Hi = Math.BigMul(a0, a0, out ulong c00Lo);
+        ulong c10Hi = Math.BigMul(a4, a4, out ulong c10Lo);
+        ulong c20Hi = Math.BigMul(as0, as0, out ulong c20Lo);
+        ulong c04Hi = Math.BigMul(a1 << 1, a3, out ulong c04Lo);
+        MulAcc(ref c04Lo, ref c04Hi, a2, a2);
+        ulong c14Hi = Math.BigMul(a5 << 1, a7, out ulong c14Lo);
+        MulAcc(ref c14Lo, ref c14Hi, a6, a6);
+        ulong c24Hi = Math.BigMul(as1 << 1, as3, out ulong c24Lo);
+        MulAcc(ref c24Lo, ref c24Hi, as2, as2);
 
-        UInt128 c00 = Mul64(a0, a0);
-        UInt128 c10 = Mul64(a4, a4);
-        UInt128 c20 = Mul64(as0, as0);
-        UInt128 c04 = Mul64(a1 << 1, a3) + Mul64(a2, a2);
-        UInt128 c14 = Mul64(a5 << 1, a7) + Mul64(a6, a6);
-        UInt128 c24 = Mul64(as1 << 1, as3) + Mul64(as2, as2);
-        UInt128 r0 = c00 + c10 + (c24 - c04);
-        UInt128 r4 = c14 + c24 + (c20 - c00);
+        ulong h4Lo = c24Lo, h4Hi = c24Hi;
+        Sub128(ref h4Lo, ref h4Hi, c04Lo, c04Hi);
+        ulong r0Lo = c00Lo, r0Hi = c00Hi;
+        Add128(ref r0Lo, ref r0Hi, c10Lo, c10Hi);
+        Add128(ref r0Lo, ref r0Hi, h4Lo, h4Hi);
+        ulong d0 = r0Lo & Mask56;
+        ulong c = (r0Lo >> 56) | (r0Hi << 8);
 
-        UInt128 c01 = Mul64(a0 << 1, a1);
-        UInt128 c11 = Mul64(a4 << 1, a5);
-        UInt128 c21 = Mul64(as0 << 1, as1);
-        UInt128 c05 = Mul64(a2 << 1, a3);
-        UInt128 c15 = Mul64(a6 << 1, a7);
-        UInt128 c25 = Mul64(as2 << 1, as3);
-        UInt128 r1 = c01 + c11 + (c25 - c05);
-        UInt128 r5 = c15 + c25 + (c21 - c01);
+        ulong r4Lo = c14Lo, r4Hi = c14Hi;
+        Add128(ref r4Lo, ref r4Hi, c24Lo, c24Hi);
+        Add128(ref r4Lo, ref r4Hi, c20Lo, c20Hi);
+        Sub128(ref r4Lo, ref r4Hi, c00Lo, c00Hi);
 
-        UInt128 c02 = Mul64(a0 << 1, a2) + Mul64(a1, a1);
-        UInt128 c12 = Mul64(a4 << 1, a6) + Mul64(a5, a5);
-        UInt128 c22 = Mul64(as0 << 1, as2) + Mul64(as1, as1);
-        UInt128 c06 = Mul64(a3, a3);
-        UInt128 c16 = Mul64(a7, a7);
-        UInt128 c26 = Mul64(as3, as3);
-        UInt128 r2 = c02 + c12 + (c26 - c06);
-        UInt128 r6 = c16 + c26 + (c22 - c02);
+        // Pair (1, 5): propagate c into r1 and reduce immediately
+        ulong c01Hi = Math.BigMul(a0 << 1, a1, out ulong c01Lo);
+        ulong c11Hi = Math.BigMul(a4 << 1, a5, out ulong c11Lo);
+        ulong c21Hi = Math.BigMul(as0 << 1, as1, out ulong c21Lo);
+        ulong c05Hi = Math.BigMul(a2 << 1, a3, out ulong c05Lo);
+        ulong c15Hi = Math.BigMul(a6 << 1, a7, out ulong c15Lo);
+        ulong c25Hi = Math.BigMul(as2 << 1, as3, out ulong c25Lo);
 
-        ReduceU128(out r, r0, r1, r2, r3, r4, r5, r6, r7);
+        ulong h5Lo = c25Lo, h5Hi = c25Hi;
+        Sub128(ref h5Lo, ref h5Hi, c05Lo, c05Hi);
+        ulong r1Lo = c01Lo, r1Hi = c01Hi;
+        Add128(ref r1Lo, ref r1Hi, c11Lo, c11Hi);
+        Add128(ref r1Lo, ref r1Hi, h5Lo, h5Hi);
+        AddCarry(ref r1Lo, ref r1Hi, c);
+        ulong d1 = r1Lo & Mask56;
+        c = (r1Lo >> 56) | (r1Hi << 8);
+
+        ulong r5Lo = c15Lo, r5Hi = c15Hi;
+        Add128(ref r5Lo, ref r5Hi, c25Lo, c25Hi);
+        Add128(ref r5Lo, ref r5Hi, c21Lo, c21Hi);
+        Sub128(ref r5Lo, ref r5Hi, c01Lo, c01Hi);
+
+        // Pair (2, 6): propagate c into r2 and reduce immediately
+        ulong c02Hi = Math.BigMul(a0 << 1, a2, out ulong c02Lo);
+        MulAcc(ref c02Lo, ref c02Hi, a1, a1);
+        ulong c12Hi = Math.BigMul(a4 << 1, a6, out ulong c12Lo);
+        MulAcc(ref c12Lo, ref c12Hi, a5, a5);
+        ulong c22Hi = Math.BigMul(as0 << 1, as2, out ulong c22Lo);
+        MulAcc(ref c22Lo, ref c22Hi, as1, as1);
+        ulong c06Hi = Math.BigMul(a3, a3, out ulong c06Lo);
+        ulong c16Hi = Math.BigMul(a7, a7, out ulong c16Lo);
+        ulong c26Hi = Math.BigMul(as3, as3, out ulong c26Lo);
+
+        ulong h6Lo = c26Lo, h6Hi = c26Hi;
+        Sub128(ref h6Lo, ref h6Hi, c06Lo, c06Hi);
+        ulong r2Lo = c02Lo, r2Hi = c02Hi;
+        Add128(ref r2Lo, ref r2Hi, c12Lo, c12Hi);
+        Add128(ref r2Lo, ref r2Hi, h6Lo, h6Hi);
+        AddCarry(ref r2Lo, ref r2Hi, c);
+        ulong d2 = r2Lo & Mask56;
+        c = (r2Lo >> 56) | (r2Hi << 8);
+
+        ulong r6Lo = c16Lo, r6Hi = c16Hi;
+        Add128(ref r6Lo, ref r6Hi, c26Lo, c26Hi);
+        Add128(ref r6Lo, ref r6Hi, c22Lo, c22Hi);
+        Sub128(ref r6Lo, ref r6Hi, c02Lo, c02Hi);
+
+        // Pair (3, 7): propagate c into r3 and reduce r3..r7
+        ulong c03Hi = Math.BigMul(a0 << 1, a3, out ulong c03Lo);
+        MulAcc(ref c03Lo, ref c03Hi, a1 << 1, a2);
+        ulong c13Hi = Math.BigMul(a4 << 1, a7, out ulong c13Lo);
+        MulAcc(ref c13Lo, ref c13Hi, a5 << 1, a6);
+        ulong c23Hi = Math.BigMul(as0 << 1, as3, out ulong c23Lo);
+        MulAcc(ref c23Lo, ref c23Hi, as1 << 1, as2);
+
+        ulong r3Lo = c03Lo, r3Hi = c03Hi;
+        Add128(ref r3Lo, ref r3Hi, c13Lo, c13Hi);
+        AddCarry(ref r3Lo, ref r3Hi, c);
+        ulong d3 = r3Lo & Mask56;
+        c = (r3Lo >> 56) | (r3Hi << 8);
+
+        ulong r7Lo = c23Lo, r7Hi = c23Hi;
+        Sub128(ref r7Lo, ref r7Hi, c03Lo, c03Hi);
+
+        AddCarry(ref r4Lo, ref r4Hi, c); ulong d4 = r4Lo & Mask56; c = (r4Lo >> 56) | (r4Hi << 8);
+        AddCarry(ref r5Lo, ref r5Hi, c); ulong d5 = r5Lo & Mask56; c = (r5Lo >> 56) | (r5Hi << 8);
+        AddCarry(ref r6Lo, ref r6Hi, c); ulong d6 = r6Lo & Mask56; c = (r6Lo >> 56) | (r6Hi << 8);
+        AddCarry(ref r7Lo, ref r7Hi, c); ulong d7 = r7Lo & Mask56; c = (r7Lo >> 56) | (r7Hi << 8);
+
+        d0 += c; d4 += c;
+        c = d0 >> 56; d0 &= Mask56; d1 += c;
+        c = d4 >> 56; d4 &= Mask56; d5 += c;
+
+        r.L0 = d0; r.L1 = d1; r.L2 = d2; r.L3 = d3;
+        r.L4 = d4; r.L5 = d5; r.L6 = d6; r.L7 = d7;
 #else
         FeMul(out r, in a, in a);
 #endif
     }
 
-#if NET8_0_OR_GREATER
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ReduceU128(
-        out Fe56 r,
-        UInt128 h0, UInt128 h1, UInt128 h2, UInt128 h3,
-        UInt128 h4, UInt128 h5, UInt128 h6, UInt128 h7)
-    {
-        ulong c = (ulong)(h0 >> 56); ulong r0 = (ulong)h0 & Mask56;
-        h1 += c; c = (ulong)(h1 >> 56); ulong r1 = (ulong)h1 & Mask56;
-        h2 += c; c = (ulong)(h2 >> 56); ulong r2 = (ulong)h2 & Mask56;
-        h3 += c; c = (ulong)(h3 >> 56); ulong r3 = (ulong)h3 & Mask56;
-        h4 += c; c = (ulong)(h4 >> 56); ulong r4 = (ulong)h4 & Mask56;
-        h5 += c; c = (ulong)(h5 >> 56); ulong r5 = (ulong)h5 & Mask56;
-        h6 += c; c = (ulong)(h6 >> 56); ulong r6 = (ulong)h6 & Mask56;
-        h7 += c; c = (ulong)(h7 >> 56); ulong r7 = (ulong)h7 & Mask56;
-
-        r0 += c; r4 += c;
-        c = r0 >> 56; r0 &= Mask56; r1 += c;
-        c = r4 >> 56; r4 &= Mask56; r5 += c;
-
-        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3;
-        r.L4 = r4; r.L5 = r5; r.L6 = r6; r.L7 = r7;
-    }
-#else
+#if !NET8_0_OR_GREATER
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ReduceU128(
         out Fe56 r,

@@ -65,7 +65,8 @@ public class ComparisonBenchmarks
     private readonly byte[] chaChaTag = new byte[TagSize];
     private readonly byte[] chaChaCombined = new byte[AeadPayloadSize + TagSize];
 
-    // BCL AEAD instances
+    // AEAD instances
+    private AesGcmKeyHandle aesGcmHandle = null!;
     private BclAesGcm bclAesGcm = null!;
     private BclChaCha20Poly1305 bclChaCha = null!;
 
@@ -149,6 +150,7 @@ public class ComparisonBenchmarks
         rng.NextBytes(message);
 
         // AEAD setup & parity verification
+        aesGcmHandle = Crypto.ImportAesGcmKeyHandle(key32);
         bclAesGcm = new BclAesGcm(key32, TagSize);
         bclChaCha = new BclChaCha20Poly1305(key32);
         bcAeadParams = new AeadParameters(new KeyParameter(key32), TagSize * 8, nonce12, aad);
@@ -378,6 +380,7 @@ public class ComparisonBenchmarks
     [GlobalCleanup]
     public void Cleanup()
     {
+        aesGcmHandle.Dispose();
         bclAesGcm.Dispose();
         bclChaCha.Dispose();
         ecdsaPrivateHandle.Dispose();
@@ -398,7 +401,7 @@ public class ComparisonBenchmarks
 
     [Benchmark]
     public bool AesGcmEncrypt_HeroCrypt() =>
-        Crypto.TryEncryptAesGcm(aeadOutput, tagOutput, aeadPlaintext, key32, nonce12, aad);
+        aesGcmHandle.TryEncrypt(aeadOutput, tagOutput, aeadPlaintext, nonce12, aad);
 
     [Benchmark]
     public int AesGcmEncrypt_Bcl()
@@ -418,7 +421,7 @@ public class ComparisonBenchmarks
 
     [Benchmark]
     public bool AesGcmDecrypt_HeroCrypt() =>
-        Crypto.TryDecryptAesGcm(aeadOutput, aesGcmCiphertext, aesGcmTag, key32, nonce12, aad);
+        aesGcmHandle.TryDecrypt(aeadOutput, aesGcmCiphertext, aesGcmTag, nonce12, aad);
 
     [Benchmark]
     public int AesGcmDecrypt_Bcl()

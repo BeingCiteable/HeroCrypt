@@ -8,6 +8,8 @@ using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 #endif
 using System.Security.Cryptography;
+using HeroCrypt.Operations;
+using HeroCrypt.Operations.Internal;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Primitives.Sha;
 using HeroCrypt.Security;
@@ -161,7 +163,15 @@ internal static class ManagedMLDsa
         private byte[]? privateKey;
         private byte[]? seed;
         private readonly byte[] publicKey;
-        private bool disposed;
+        private readonly SyncLock cacheLock = SyncLock.Create();
+        private HandleRefCount refCount = HandleRefCount.Create();
+        private int[]? cachedAHat;
+        private int[]? cachedS1Hat;
+        private int[]? cachedS2Hat;
+        private int[]? cachedT0Hat;
+        private int[]? cachedT1Hat;
+        private byte[]? cachedTr;
+        private volatile bool disposed;
 
         internal Parameters Params { get; }
 
@@ -292,50 +302,344 @@ internal static class ManagedMLDsa
 
         internal void SignData(ReadOnlySpan<byte> data, Span<byte> destination, ReadOnlySpan<byte> context, bool deterministic = false)
         {
-            ThrowIfDisposed();
-            EnsurePrivateKey();
-            Sign(Params, privateKey!, data, destination, context, deterministic);
+            if (context.Length > MaxContextSize)
+            {
+                throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            }
+
+            if (destination.Length != Params.SignatureSize)
+            {
+                throw new ArgumentException($"Signature buffer must be exactly {Params.SignatureSize} bytes.", nameof(destination));
+            }
+
+            if (!refCount.TryAddRef())
+            {
+                ThrowIfDisposed();
+                throw new ObjectDisposedException(nameof(KeyState));
+            }
+
+            try
+            {
+                EnsurePrivateKey();
+                EnsureSigningCache(out var aHat, out var s1Hat, out var s2Hat, out var t0Hat);
+
+                Span<byte> rnd = stackalloc byte[32];
+                Span<byte> mu = stackalloc byte[MuSize];
+                try
+                {
+                    if (!deterministic)
+                    {
+                        PqcPemHelper.FillRandom(rnd);
+                    }
+
+                    ComputeMu(privateKey!.AsSpan(64, 64), data, context, mu);
+                    SignInternalMuCore(Params, privateKey!, mu, rnd, destination, aHat, s1Hat, s2Hat, t0Hat);
+                }
+                finally
+                {
+                    SecureMemoryOperations.SecureClear(rnd);
+                    SecureMemoryOperations.SecureClear(mu);
+                }
+            }
+            finally
+            {
+                if (refCount.Release())
+                {
+                    ReleaseResources();
+                }
+            }
         }
 
         internal void SignMu(ReadOnlySpan<byte> mu, Span<byte> destination, bool deterministic = false)
         {
-            ThrowIfDisposed();
-            EnsurePrivateKey();
-            ManagedMLDsa.SignMu(Params, privateKey!, mu, destination, deterministic);
+            if (mu.Length != MuSize)
+            {
+                throw new ArgumentException($"mu must be exactly {MuSize} bytes.", nameof(mu));
+            }
+
+            if (destination.Length != Params.SignatureSize)
+            {
+                throw new ArgumentException($"Signature buffer must be exactly {Params.SignatureSize} bytes.", nameof(destination));
+            }
+
+            if (!refCount.TryAddRef())
+            {
+                ThrowIfDisposed();
+                throw new ObjectDisposedException(nameof(KeyState));
+            }
+
+            try
+            {
+                EnsurePrivateKey();
+                EnsureSigningCache(out var aHat, out var s1Hat, out var s2Hat, out var t0Hat);
+
+                Span<byte> rnd = stackalloc byte[32];
+                try
+                {
+                    if (!deterministic)
+                    {
+                        PqcPemHelper.FillRandom(rnd);
+                    }
+
+                    SignInternalMuCore(Params, privateKey!, mu, rnd, destination, aHat, s1Hat, s2Hat, t0Hat);
+                }
+                finally
+                {
+                    SecureMemoryOperations.SecureClear(rnd);
+                }
+            }
+            finally
+            {
+                if (refCount.Release())
+                {
+                    ReleaseResources();
+                }
+            }
         }
 
         internal bool VerifyData(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context)
         {
-            ThrowIfDisposed();
-            return Verify(Params, publicKey, data, signature, context);
+            if (context.Length > MaxContextSize)
+            {
+                throw new ArgumentException("Context must be 255 bytes or less.", nameof(context));
+            }
+
+            if (!refCount.TryAddRef())
+            {
+                ThrowIfDisposed();
+                throw new ObjectDisposedException(nameof(KeyState));
+            }
+
+            try
+            {
+                if (signature.Length != Params.SignatureSize)
+                {
+                    return false;
+                }
+
+                EnsureVerifyCache(out var aHat, out var t1Hat, out var tr);
+                Span<byte> mu = stackalloc byte[MuSize];
+                ComputeMu(tr, data, context, mu);
+                return VerifyMuCore(Params, publicKey, mu, signature, aHat, t1Hat);
+            }
+            finally
+            {
+                if (refCount.Release())
+                {
+                    ReleaseResources();
+                }
+            }
         }
 
         internal bool VerifyMu(ReadOnlySpan<byte> mu, ReadOnlySpan<byte> signature)
         {
-            ThrowIfDisposed();
-            return ManagedMLDsa.VerifyMu(Params, publicKey, mu, signature);
+            if (mu.Length != MuSize)
+            {
+                throw new ArgumentException($"mu must be exactly {MuSize} bytes.", nameof(mu));
+            }
+
+            if (!refCount.TryAddRef())
+            {
+                ThrowIfDisposed();
+                throw new ObjectDisposedException(nameof(KeyState));
+            }
+
+            try
+            {
+                if (signature.Length != Params.SignatureSize)
+                {
+                    return false;
+                }
+
+                EnsureVerifyCache(out var aHat, out var t1Hat, out _);
+                return VerifyMuCore(Params, publicKey, mu, signature, aHat, t1Hat);
+            }
+            finally
+            {
+                if (refCount.Release())
+                {
+                    ReleaseResources();
+                }
+            }
         }
 
         /// <summary>Disposes this key state and securely clears private material.</summary>
 
         public void Dispose()
         {
-            if (!disposed)
+            disposed = true;
+            if (refCount.RequestDispose())
             {
-                if (privateKey != null)
-                {
-                    SecureMemoryOperations.SecureClear(privateKey);
-                    privateKey = null;
-                }
-
-                if (seed != null)
-                {
-                    SecureMemoryOperations.SecureClear(seed);
-                    seed = null;
-                }
-
-                disposed = true;
+                ReleaseResources();
             }
+        }
+
+        private void EnsureSigningCache(out int[] aHat, out int[] s1Hat, out int[] s2Hat, out int[] t0Hat)
+        {
+            if (Volatile.Read(ref cachedT0Hat) is { } existingT0
+                && Volatile.Read(ref cachedAHat) is { } existingA
+                && Volatile.Read(ref cachedS1Hat) is { } existingS1
+                && Volatile.Read(ref cachedS2Hat) is { } existingS2)
+            {
+                aHat = existingA;
+                s1Hat = existingS1;
+                s2Hat = existingS2;
+                t0Hat = existingT0;
+                return;
+            }
+
+            using var scope = cacheLock.EnterScope();
+            ThrowIfDisposed();
+
+            if (cachedT0Hat != null && cachedAHat != null && cachedS1Hat != null && cachedS2Hat != null)
+            {
+                aHat = cachedAHat;
+                s1Hat = cachedS1Hat;
+                s2Hat = cachedS2Hat;
+                t0Hat = cachedT0Hat;
+                return;
+            }
+
+            var p = Params;
+            var k = p.K;
+            var l = p.L;
+            var sk = privateKey!;
+
+            var newAHat = cachedAHat ?? new int[k * l * N];
+            var newS1Hat = new int[l * N];
+            var newS2Hat = new int[k * N];
+            var newT0Hat = new int[k * N];
+
+            try
+            {
+                UnpackPrivateKeyNtt(p, sk, newS1Hat, newS2Hat, newT0Hat);
+                if (cachedAHat == null)
+                {
+                    ExpandAMatrix(sk.AsSpan(0, 32), k, l, newAHat);
+                    Volatile.Write(ref cachedAHat, newAHat);
+                }
+
+                Volatile.Write(ref cachedS1Hat, newS1Hat);
+                Volatile.Write(ref cachedS2Hat, newS2Hat);
+                Volatile.Write(ref cachedT0Hat, newT0Hat);
+            }
+            catch
+            {
+                ClearIntSpan(newS1Hat);
+                ClearIntSpan(newS2Hat);
+                ClearIntSpan(newT0Hat);
+                throw;
+            }
+
+            aHat = newAHat;
+            s1Hat = newS1Hat;
+            s2Hat = newS2Hat;
+            t0Hat = newT0Hat;
+        }
+
+        private void EnsureVerifyCache(out int[] aHat, out int[] t1Hat, out byte[] tr)
+        {
+            if (Volatile.Read(ref cachedT1Hat) is { } existingT1
+                && Volatile.Read(ref cachedAHat) is { } existingA
+                && Volatile.Read(ref cachedTr) is { } existingTr)
+            {
+                aHat = existingA;
+                t1Hat = existingT1;
+                tr = existingTr;
+                return;
+            }
+
+            using var scope = cacheLock.EnterScope();
+            ThrowIfDisposed();
+
+            if (cachedT1Hat != null && cachedAHat != null && cachedTr != null)
+            {
+                aHat = cachedAHat;
+                t1Hat = cachedT1Hat;
+                tr = cachedTr;
+                return;
+            }
+
+            var p = Params;
+            var k = p.K;
+            var l = p.L;
+
+            var newAHat = cachedAHat ?? new int[k * l * N];
+            if (cachedAHat == null)
+            {
+                ExpandAMatrix(publicKey.AsSpan(0, 32), k, l, newAHat);
+                Volatile.Write(ref cachedAHat, newAHat);
+            }
+
+            var newT1Hat = cachedT1Hat;
+            if (newT1Hat == null)
+            {
+                newT1Hat = new int[k * N];
+                for (var i = 0; i < k; i++)
+                {
+                    var slice = newT1Hat.AsSpan(i * N, N);
+                    BitUnpack10(publicKey.AsSpan(32 + (i * 320), 320), slice);
+                    for (var idx = 0; idx < N; idx++)
+                    {
+                        slice[idx] <<= D;
+                    }
+
+                    Ntt(slice);
+                }
+
+                Volatile.Write(ref cachedT1Hat, newT1Hat);
+            }
+
+            var newTr = cachedTr;
+            if (newTr == null)
+            {
+                newTr = new byte[64];
+                KeccakCore.Shake256(publicKey, newTr);
+                Volatile.Write(ref cachedTr, newTr);
+            }
+
+            aHat = newAHat;
+            t1Hat = newT1Hat;
+            tr = newTr;
+        }
+
+        private void ReleaseResources()
+        {
+            using var scope = cacheLock.EnterScope();
+
+            if (privateKey != null)
+            {
+                SecureMemoryOperations.SecureClear(privateKey);
+                privateKey = null;
+            }
+
+            if (seed != null)
+            {
+                SecureMemoryOperations.SecureClear(seed);
+                seed = null;
+            }
+
+            if (cachedS1Hat != null)
+            {
+                ClearIntSpan(cachedS1Hat);
+                cachedS1Hat = null;
+            }
+
+            if (cachedS2Hat != null)
+            {
+                ClearIntSpan(cachedS2Hat);
+                cachedS2Hat = null;
+            }
+
+            if (cachedT0Hat != null)
+            {
+                ClearIntSpan(cachedT0Hat);
+                cachedT0Hat = null;
+            }
+
+            cachedAHat = null;
+            cachedT1Hat = null;
+            cachedTr = null;
         }
 
         private void EnsurePrivateKey()
@@ -763,8 +1067,85 @@ internal static class ManagedMLDsa
         ReadOnlySpan<byte> rnd,
         Span<byte> signature)
     {
+        SignInternalMuCore(p, sk, mu, rnd, signature, default, default, default, default);
+    }
+
+    private static void ExpandAMatrix(ReadOnlySpan<byte> rho, int k, int l, Span<int> aHat)
+    {
+        for (var i = 0; i < k; i++)
+        {
+            for (var j = 0; j < l; j++)
+            {
+                RejNttPoly(rho, (byte)j, (byte)i, aHat.Slice(((i * l) + j) * N, N));
+            }
+        }
+    }
+
+    private static void UnpackPrivateKeyNtt(
+        Parameters p,
+        ReadOnlySpan<byte> sk,
+        Span<int> s1Hat,
+        Span<int> s2Hat,
+        Span<int> t0Hat)
+    {
         var k = p.K;
         var l = p.L;
+        var skOffset = 128;
+
+        for (var j = 0; j < l; j++)
+        {
+            var slice = s1Hat.Slice(j * N, N);
+            BitUnpackEta(sk.Slice(skOffset, p.EtaPolyBytes), p.Eta, slice);
+            for (var idx = 0; idx < N; idx++)
+            {
+                slice[idx] = FromSigned(slice[idx]);
+            }
+
+            Ntt(slice);
+            skOffset += p.EtaPolyBytes;
+        }
+
+        for (var i = 0; i < k; i++)
+        {
+            var slice = s2Hat.Slice(i * N, N);
+            BitUnpackEta(sk.Slice(skOffset, p.EtaPolyBytes), p.Eta, slice);
+            for (var idx = 0; idx < N; idx++)
+            {
+                slice[idx] = FromSigned(slice[idx]);
+            }
+
+            Ntt(slice);
+            skOffset += p.EtaPolyBytes;
+        }
+
+        for (var i = 0; i < k; i++)
+        {
+            var slice = t0Hat.Slice(i * N, N);
+            BitUnpackT0(sk.Slice(skOffset, 416), slice);
+            for (var idx = 0; idx < N; idx++)
+            {
+                slice[idx] = FromSigned(slice[idx]);
+            }
+
+            Ntt(slice);
+            skOffset += 416;
+        }
+    }
+
+    private static void SignInternalMuCore(
+        Parameters p,
+        ReadOnlySpan<byte> sk,
+        ReadOnlySpan<byte> mu,
+        ReadOnlySpan<byte> rnd,
+        Span<byte> signature,
+        ReadOnlySpan<int> precomputedAHat,
+        ReadOnlySpan<int> precomputedS1Hat,
+        ReadOnlySpan<int> precomputedS2Hat,
+        ReadOnlySpan<int> precomputedT0Hat)
+    {
+        var k = p.K;
+        var l = p.L;
+        var hasCache = !precomputedAHat.IsEmpty;
 
         var rho = sk[..32];
         var keyK = sk.Slice(32, 32);
@@ -772,7 +1153,7 @@ internal static class ManagedMLDsa
         var klLen = k * l * N;
         var lLen = l * N;
         var kLen = k * N;
-        var intPoolLen = klLen + (4 * lLen) + (6 * kLen) + (3 * N);
+        var intPoolLen = (hasCache ? 0 : klLen + lLen + (2 * kLen)) + (3 * lLen) + (4 * kLen) + (3 * N);
         var w1BytesLen = k * p.W1PolyBytes;
         var bytePoolLen = w1BytesLen + p.ZPolyBytes;
 
@@ -786,14 +1167,38 @@ internal static class ManagedMLDsa
         try
         {
             var poolOffset = 0;
-            var aHat = intPool.AsSpan(poolOffset, klLen);
-            poolOffset += klLen;
-            var s1Hat = intPool.AsSpan(poolOffset, lLen);
-            poolOffset += lLen;
-            var s2Hat = intPool.AsSpan(poolOffset, kLen);
-            poolOffset += kLen;
-            var t0Hat = intPool.AsSpan(poolOffset, kLen);
-            poolOffset += kLen;
+            ReadOnlySpan<int> aHat;
+            ReadOnlySpan<int> s1Hat;
+            ReadOnlySpan<int> s2Hat;
+            ReadOnlySpan<int> t0Hat;
+
+            if (hasCache)
+            {
+                aHat = precomputedAHat;
+                s1Hat = precomputedS1Hat;
+                s2Hat = precomputedS2Hat;
+                t0Hat = precomputedT0Hat;
+            }
+            else
+            {
+                var aHatBuf = intPool.AsSpan(poolOffset, klLen);
+                poolOffset += klLen;
+                var s1HatBuf = intPool.AsSpan(poolOffset, lLen);
+                poolOffset += lLen;
+                var s2HatBuf = intPool.AsSpan(poolOffset, kLen);
+                poolOffset += kLen;
+                var t0HatBuf = intPool.AsSpan(poolOffset, kLen);
+                poolOffset += kLen;
+
+                UnpackPrivateKeyNtt(p, sk, s1HatBuf, s2HatBuf, t0HatBuf);
+                ExpandAMatrix(rho, k, l, aHatBuf);
+
+                aHat = aHatBuf;
+                s1Hat = s1HatBuf;
+                s2Hat = s2HatBuf;
+                t0Hat = t0HatBuf;
+            }
+
             var y = intPool.AsSpan(poolOffset, lLen);
             poolOffset += lLen;
             var yHat = intPool.AsSpan(poolOffset, lLen);
@@ -816,56 +1221,6 @@ internal static class ManagedMLDsa
 
             var w1Encoded = bytePool.AsSpan(0, w1BytesLen);
             var maskBuf = bytePool.AsSpan(w1BytesLen, p.ZPolyBytes);
-
-            // Unpack sk -> s1, s2, t0 and transform to NTT domain
-            var skOffset = 128;
-            for (var j = 0; j < l; j++)
-            {
-                var slice = s1Hat.Slice(j * N, N);
-                BitUnpackEta(sk.Slice(skOffset, p.EtaPolyBytes), p.Eta, slice);
-                for (var idx = 0; idx < N; idx++)
-                {
-                    slice[idx] = FromSigned(slice[idx]);
-                }
-
-                Ntt(slice);
-                skOffset += p.EtaPolyBytes;
-            }
-
-            for (var i = 0; i < k; i++)
-            {
-                var slice = s2Hat.Slice(i * N, N);
-                BitUnpackEta(sk.Slice(skOffset, p.EtaPolyBytes), p.Eta, slice);
-                for (var idx = 0; idx < N; idx++)
-                {
-                    slice[idx] = FromSigned(slice[idx]);
-                }
-
-                Ntt(slice);
-                skOffset += p.EtaPolyBytes;
-            }
-
-            for (var i = 0; i < k; i++)
-            {
-                var slice = t0Hat.Slice(i * N, N);
-                BitUnpackT0(sk.Slice(skOffset, 416), slice);
-                for (var idx = 0; idx < N; idx++)
-                {
-                    slice[idx] = FromSigned(slice[idx]);
-                }
-
-                Ntt(slice);
-                skOffset += 416;
-            }
-
-            // ExpandA(rho)
-            for (var i = 0; i < k; i++)
-            {
-                for (var j = 0; j < l; j++)
-                {
-                    RejNttPoly(rho, (byte)j, (byte)i, aHat.Slice(((i * l) + j) * N, N));
-                }
-            }
 
             // rho'' = H(K || rnd || mu, 64)
             {
@@ -1091,6 +1446,17 @@ internal static class ManagedMLDsa
         ReadOnlySpan<byte> mu,
         ReadOnlySpan<byte> signature)
     {
+        return VerifyMuCore(p, pk, mu, signature, default, default);
+    }
+
+    private static bool VerifyMuCore(
+        Parameters p,
+        ReadOnlySpan<byte> pk,
+        ReadOnlySpan<byte> mu,
+        ReadOnlySpan<byte> signature,
+        ReadOnlySpan<int> precomputedAHat,
+        ReadOnlySpan<int> precomputedT1Hat)
+    {
         if (mu.Length != MuSize)
         {
             throw new ArgumentException($"mu must be exactly {MuSize} bytes.", nameof(mu));
@@ -1103,6 +1469,7 @@ internal static class ManagedMLDsa
 
         var k = p.K;
         var l = p.L;
+        var hasCache = !precomputedAHat.IsEmpty;
 
         var cTilde = signature[..p.CTildeSize];
         var zOffset = p.CTildeSize;
@@ -1110,7 +1477,7 @@ internal static class ManagedMLDsa
 
         var kLen = k * N;
         var lLen = l * N;
-        var intPoolLen = kLen + lLen + (7 * N);
+        var intPoolLen = kLen + lLen + ((hasCache ? 5 : 7) * N);
         var w1BytesLen = k * p.W1PolyBytes;
 
         var intPool = ArrayPool<int>.Shared.Rent(intPoolLen);
@@ -1127,15 +1494,20 @@ internal static class ManagedMLDsa
             poolOffset += N;
             var cHat = intPool.AsSpan(poolOffset, N);
             poolOffset += N;
-            var aPoly = intPool.AsSpan(poolOffset, N);
-            poolOffset += N;
-            var t1Poly = intPool.AsSpan(poolOffset, N);
-            poolOffset += N;
             var acc = intPool.AsSpan(poolOffset, N);
             poolOffset += N;
             var prod = intPool.AsSpan(poolOffset, N);
             poolOffset += N;
             var w1Poly = intPool.AsSpan(poolOffset, N);
+            poolOffset += N;
+
+            var aPoly = hasCache ? default : intPool.AsSpan(poolOffset, N);
+            if (!hasCache)
+            {
+                poolOffset += N;
+            }
+
+            var t1Poly = hasCache ? default : intPool.AsSpan(poolOffset, N);
 
             var w1Encoded = bytePool.AsSpan(0, w1BytesLen);
 
@@ -1175,22 +1547,36 @@ internal static class ManagedMLDsa
             for (var i = 0; i < k; i++)
             {
                 acc.Clear();
-                for (var j = 0; j < l; j++)
+                if (hasCache)
                 {
-                    RejNttPoly(rho, (byte)j, (byte)i, aPoly);
-                    PointwiseMultiply(aPoly, zHat.Slice(j * N, N), prod);
-                    PolyAdd(acc, prod);
-                }
+                    for (var j = 0; j < l; j++)
+                    {
+                        PointwiseMultiply(precomputedAHat.Slice(((i * l) + j) * N, N), zHat.Slice(j * N, N), prod);
+                        PolyAdd(acc, prod);
+                    }
 
-                BitUnpack10(pk.Slice(32 + (i * 320), 320), t1Poly);
-                for (var idx = 0; idx < N; idx++)
+                    PointwiseMultiply(cHat, precomputedT1Hat.Slice(i * N, N), prod);
+                    PolySub(acc, prod);
+                }
+                else
                 {
-                    t1Poly[idx] <<= D;
-                }
+                    for (var j = 0; j < l; j++)
+                    {
+                        RejNttPoly(rho, (byte)j, (byte)i, aPoly);
+                        PointwiseMultiply(aPoly, zHat.Slice(j * N, N), prod);
+                        PolyAdd(acc, prod);
+                    }
 
-                Ntt(t1Poly);
-                PointwiseMultiply(cHat, t1Poly, prod);
-                PolySub(acc, prod);
+                    BitUnpack10(pk.Slice(32 + (i * 320), 320), t1Poly);
+                    for (var idx = 0; idx < N; idx++)
+                    {
+                        t1Poly[idx] <<= D;
+                    }
+
+                    Ntt(t1Poly);
+                    PointwiseMultiply(cHat, t1Poly, prod);
+                    PolySub(acc, prod);
+                }
 
                 NttInv(acc);
 
