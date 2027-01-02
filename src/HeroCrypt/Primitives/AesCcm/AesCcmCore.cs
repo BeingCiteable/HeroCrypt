@@ -1,5 +1,9 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
@@ -326,6 +330,13 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> associatedData,
         int tagSize)
     {
+#if NET8_0_OR_GREATER
+        if (HardwareAes.IsSupported)
+        {
+            EncryptHardware(ciphertext, tag, plaintext, key, nonce, associatedData, tagSize);
+            return;
+        }
+#endif
         var keyBuffer = RentExactKeyBuffer(key, out var rentedFromPool);
         var blockScratch = ArrayPool<byte>.Shared.Rent(SingleBlockCipher.AesScratchSize);
 
@@ -366,6 +377,12 @@ internal sealed class AesCcmCore
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData)
     {
+#if NET8_0_OR_GREATER
+        if (HardwareAes.IsSupported)
+        {
+            return DecryptHardware(plaintext, ciphertext, receivedTag, key, nonce, associatedData);
+        }
+#endif
         var tagSize = receivedTag.Length;
         var keyBuffer = RentExactKeyBuffer(key, out var rentedFromPool);
         var blockScratch = ArrayPool<byte>.Shared.Rent(SingleBlockCipher.AesScratchSize);
@@ -736,6 +753,240 @@ internal sealed class AesCcmCore
             ArrayPool<byte>.Shared.Return(keyBuffer);
         }
     }
+
+#if NET8_0_OR_GREATER
+    private static void EncryptHardware(
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData,
+        int tagSize)
+    {
+        var aes = new HardwareAes(key);
+        Span<byte> fullTag = stackalloc byte[BlockSize];
+        try
+        {
+            ComputeTagHardware(ref aes, fullTag, plaintext, associatedData, nonce, tagSize);
+            ApplyCtrHardware(ref aes, ciphertext, tag, plaintext, fullTag[..tagSize], nonce);
+        }
+        finally
+        {
+            aes.Dispose();
+            SecureMemoryOperations.SecureClear(fullTag);
+        }
+    }
+
+    private static bool DecryptHardware(
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> receivedTag,
+        ReadOnlySpan<byte> key,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> associatedData)
+    {
+        var tagSize = receivedTag.Length;
+        var aes = new HardwareAes(key);
+        Span<byte> decryptedTag = stackalloc byte[tagSize];
+        Span<byte> expectedTag = stackalloc byte[BlockSize];
+        var succeeded = false;
+        try
+        {
+            ApplyCtrHardware(ref aes, plaintext, decryptedTag, ciphertext, receivedTag, nonce);
+            ComputeTagHardware(ref aes, expectedTag, plaintext, associatedData, nonce, tagSize);
+            succeeded = SecureMemoryOperations.ConstantTimeEquals(decryptedTag, expectedTag[..tagSize]);
+            return succeeded;
+        }
+        finally
+        {
+            aes.Dispose();
+            if (!succeeded)
+            {
+                SecureMemoryOperations.SecureClear(plaintext);
+            }
+
+            SecureMemoryOperations.SecureClear(expectedTag);
+            SecureMemoryOperations.SecureClear(decryptedTag);
+        }
+    }
+
+    private static void ComputeTagHardware(
+        ref HardwareAes aes,
+        scoped Span<byte> tag,
+        scoped ReadOnlySpan<byte> plaintext,
+        scoped ReadOnlySpan<byte> associatedData,
+        scoped ReadOnlySpan<byte> nonce,
+        int tagSize)
+    {
+        var L = 15 - nonce.Length;
+        Span<byte> block = stackalloc byte[BlockSize];
+        Span<byte> aadBlock = stackalloc byte[BlockSize];
+        try
+        {
+            block.Clear();
+            block[0] = (byte)((associatedData.Length > 0 ? 0x40 : 0x00) | (((tagSize - 2) / 2) << 3) | (L - 1));
+            nonce.CopyTo(block.Slice(1, nonce.Length));
+            WriteLength(block.Slice(BlockSize - L, L), plaintext.Length);
+
+            var mac = aes.EncryptBlock(Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(block)));
+
+            if (associatedData.Length > 0)
+            {
+                aadBlock.Clear();
+                int aadOffset;
+                if (associatedData.Length < 0xFF00)
+                {
+                    aadBlock[0] = (byte)(associatedData.Length >> 8);
+                    aadBlock[1] = (byte)associatedData.Length;
+                    aadOffset = 2;
+                }
+                else
+                {
+                    aadBlock[0] = 0xFF;
+                    aadBlock[1] = 0xFE;
+                    aadBlock[2] = (byte)(associatedData.Length >> 24);
+                    aadBlock[3] = (byte)(associatedData.Length >> 16);
+                    aadBlock[4] = (byte)(associatedData.Length >> 8);
+                    aadBlock[5] = (byte)associatedData.Length;
+                    aadOffset = 6;
+                }
+
+                var aadRemaining = associatedData;
+                var firstBlockSpace = BlockSize - aadOffset;
+                if (aadRemaining.Length <= firstBlockSpace)
+                {
+                    aadRemaining.CopyTo(aadBlock[aadOffset..]);
+                    mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(aadBlock)));
+                }
+                else
+                {
+                    aadRemaining[..firstBlockSpace].CopyTo(aadBlock[aadOffset..]);
+                    mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(aadBlock)));
+                    aadRemaining = aadRemaining[firstBlockSpace..];
+
+                    ref var aadRef = ref MemoryMarshal.GetReference(aadRemaining);
+                    var offset = 0;
+                    while (offset + BlockSize <= aadRemaining.Length)
+                    {
+                        mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref aadRef, offset)));
+                        offset += BlockSize;
+                    }
+
+                    var rem = aadRemaining.Length - offset;
+                    if (rem > 0)
+                    {
+                        aadBlock.Clear();
+                        aadRemaining.Slice(offset, rem).CopyTo(aadBlock);
+                        mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(aadBlock)));
+                    }
+                }
+            }
+
+            ref var ptRef = ref MemoryMarshal.GetReference(plaintext);
+            var ptOffset = 0;
+            while (ptOffset + BlockSize <= plaintext.Length)
+            {
+                mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref ptRef, ptOffset)));
+                ptOffset += BlockSize;
+            }
+
+            var ptRem = plaintext.Length - ptOffset;
+            if (ptRem > 0)
+            {
+                block.Clear();
+                plaintext.Slice(ptOffset, ptRem).CopyTo(block);
+                mac = aes.EncryptBlock(mac ^ Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(block)));
+            }
+
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(tag), mac);
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(block);
+            SecureMemoryOperations.SecureClear(aadBlock);
+        }
+    }
+
+    private static void ApplyCtrHardware(
+        ref HardwareAes aes,
+        scoped Span<byte> destination,
+        scoped Span<byte> outTag,
+        scoped ReadOnlySpan<byte> source,
+        scoped ReadOnlySpan<byte> inTag,
+        scoped ReadOnlySpan<byte> nonce)
+    {
+        var L = 15 - nonce.Length;
+        Span<byte> counter = stackalloc byte[BlockSize];
+        Span<byte> ksBytes = stackalloc byte[BlockSize];
+        try
+        {
+            counter.Clear();
+            counter[0] = (byte)(L - 1);
+            nonce.CopyTo(counter.Slice(1, nonce.Length));
+
+            var a0 = aes.EncryptBlock(Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(counter)));
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(ksBytes), a0);
+            for (var i = 0; i < inTag.Length; i++)
+            {
+                outTag[i] = (byte)(inTag[i] ^ ksBytes[i]);
+            }
+
+            var offset = 0;
+            var ctr = 1u;
+            ref var srcRef = ref MemoryMarshal.GetReference(source);
+            ref var dstRef = ref MemoryMarshal.GetReference(destination);
+
+            while (offset + (BlockSize * 4) <= source.Length)
+            {
+                WriteLength(counter.Slice(BlockSize - L, L), ctr);
+                var b0 = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(counter));
+                WriteLength(counter.Slice(BlockSize - L, L), ctr + 1u);
+                var b1 = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(counter));
+                WriteLength(counter.Slice(BlockSize - L, L), ctr + 2u);
+                var b2 = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(counter));
+                WriteLength(counter.Slice(BlockSize - L, L), ctr + 3u);
+                var b3 = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(counter));
+
+                aes.EncryptBlocks4(ref b0, ref b1, ref b2, ref b3);
+
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset)) ^ b0);
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset + 16), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset + 16)) ^ b1);
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset + 32), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset + 32)) ^ b2);
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset + 48), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset + 48)) ^ b3);
+
+                offset += BlockSize * 4;
+                ctr += 4u;
+            }
+
+            while (offset + BlockSize <= source.Length)
+            {
+                WriteLength(counter.Slice(BlockSize - L, L), ctr);
+                var ks = aes.EncryptBlock(Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(counter)));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, offset), Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref srcRef, offset)) ^ ks);
+                offset += BlockSize;
+                ctr++;
+            }
+
+            var rem = source.Length - offset;
+            if (rem > 0)
+            {
+                WriteLength(counter.Slice(BlockSize - L, L), ctr);
+                var ks = aes.EncryptBlock(Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(counter)));
+                Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(ksBytes), ks);
+                for (var i = 0; i < rem; i++)
+                {
+                    destination[offset + i] = (byte)(source[offset + i] ^ ksBytes[i]);
+                }
+            }
+        }
+        finally
+        {
+            SecureMemoryOperations.SecureClear(counter);
+            SecureMemoryOperations.SecureClear(ksBytes);
+        }
+    }
+#endif
 
     /// <summary>
     /// Validates AES-CCM key, nonce, tag size, and payload length parameters.

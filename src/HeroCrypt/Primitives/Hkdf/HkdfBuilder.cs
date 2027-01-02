@@ -287,13 +287,13 @@ public sealed class HkdfBuilder : IDisposable
         ArgumentHelper.ThrowIfDisposed(disposed, this);
         ValidateState();
 
-        var core = new HkdfCore(securityPolicy);
-        return core.DeriveKey(
+        return HkdfCore.DeriveKeyStatic(
             ikm!,
             salt ?? ReadOnlySpan<byte>.Empty,
             info ?? ReadOnlySpan<byte>.Empty,
             outputLength,
-            hashAlgorithm
+            hashAlgorithm,
+            securityPolicy
         );
     }
 
@@ -309,13 +309,13 @@ public sealed class HkdfBuilder : IDisposable
         ArgumentHelper.ThrowIfDisposed(disposed, this);
         ValidateState();
 
-        var core = new HkdfCore(securityPolicy);
-        core.DeriveKey(
+        HkdfCore.DeriveKeyStatic(
             ikm!,
             salt ?? ReadOnlySpan<byte>.Empty,
             info ?? ReadOnlySpan<byte>.Empty,
             destination,
-            hashAlgorithm
+            hashAlgorithm,
+            securityPolicy
         );
     }
 
@@ -332,15 +332,15 @@ public sealed class HkdfBuilder : IDisposable
         ArgumentHelper.ThrowIfDisposed(disposed, this);
         ValidateState();
 
-        var core = new HkdfCore(securityPolicy);
-        return core.TryDeriveKey(
+        return HkdfCore.TryDeriveKeyStatic(
             ikm!,
             salt ?? ReadOnlySpan<byte>.Empty,
             info ?? ReadOnlySpan<byte>.Empty,
             destination,
             outputLength,
             hashAlgorithm,
-            out bytesWritten
+            out bytesWritten,
+            securityPolicy
         );
     }
 
@@ -358,11 +358,11 @@ public sealed class HkdfBuilder : IDisposable
             throw new InvalidOperationException("Input key material has not been set. Use WithInputKeyMaterial() first.");
         }
 
-        var core = new HkdfCore(securityPolicy);
-        return core.Extract(
+        return HkdfCore.ExtractStatic(
             ikm,
             salt ?? ReadOnlySpan<byte>.Empty,
-            hashAlgorithm
+            hashAlgorithm,
+            securityPolicy
         );
     }
 
@@ -381,12 +381,12 @@ public sealed class HkdfBuilder : IDisposable
             throw new InvalidOperationException("Input key material has not been set. Use WithInputKeyMaterial() first.");
         }
 
-        var core = new HkdfCore(securityPolicy);
-        return core.Extract(
+        return HkdfCore.ExtractStatic(
             ikm,
             salt ?? ReadOnlySpan<byte>.Empty,
             destination,
-            hashAlgorithm
+            hashAlgorithm,
+            securityPolicy
         );
     }
 
@@ -406,13 +406,13 @@ public sealed class HkdfBuilder : IDisposable
             throw new InvalidOperationException("Input key material has not been set. Use WithInputKeyMaterial() first.");
         }
 
-        var core = new HkdfCore(securityPolicy);
-        return core.TryExtract(
+        return HkdfCore.TryExtractStatic(
             ikm,
             salt ?? ReadOnlySpan<byte>.Empty,
             destination,
             hashAlgorithm,
-            out bytesWritten
+            out bytesWritten,
+            securityPolicy
         );
     }
 
@@ -433,12 +433,12 @@ public sealed class HkdfBuilder : IDisposable
             throw new ArgumentException("Pseudorandom key cannot be empty.", nameof(prk));
         }
 
-        var core = new HkdfCore(securityPolicy);
-        return core.Expand(
+        return HkdfCore.ExpandStatic(
             prk,
             info ?? ReadOnlySpan<byte>.Empty,
             outputLength,
-            hashAlgorithm
+            hashAlgorithm,
+            securityPolicy
         );
     }
 
@@ -457,12 +457,12 @@ public sealed class HkdfBuilder : IDisposable
             throw new ArgumentException("Pseudorandom key cannot be empty.", nameof(prk));
         }
 
-        var core = new HkdfCore(securityPolicy);
-        core.Expand(
+        HkdfCore.ExpandStatic(
             prk,
             info ?? ReadOnlySpan<byte>.Empty,
             destination,
-            hashAlgorithm
+            hashAlgorithm,
+            securityPolicy
         );
     }
 
@@ -483,14 +483,14 @@ public sealed class HkdfBuilder : IDisposable
             throw new ArgumentException("Pseudorandom key cannot be empty.", nameof(prk));
         }
 
-        var core = new HkdfCore(securityPolicy);
-        return core.TryExpand(
+        return HkdfCore.TryExpandStatic(
             prk,
             info ?? ReadOnlySpan<byte>.Empty,
             destination,
             outputLength,
             hashAlgorithm,
-            out bytesWritten
+            out bytesWritten,
+            securityPolicy
         );
     }
 

@@ -1,4 +1,8 @@
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Common;
 using HeroCrypt.Security;
@@ -50,6 +54,14 @@ internal sealed class AesCmacCore
         {
             throw new ArgumentException($"Key must be 16, 24, or 32 bytes (AES-128/192/256)", nameof(key));
         }
+
+#if NET8_0_OR_GREATER
+        if (HardwareAes.IsSupported)
+        {
+            ComputeTagHardware(tag, data, key);
+            return;
+        }
+#endif
 
         // Create key array and stateful single-block scratch buffer once and clear them at end
         var keyArray = key.ToArray();
@@ -215,6 +227,73 @@ internal sealed class AesCmacCore
             a[i] ^= b[i];
         }
     }
+
+#if NET8_0_OR_GREATER
+    private static void ComputeTagHardware(Span<byte> tag, ReadOnlySpan<byte> data, ReadOnlySpan<byte> key)
+    {
+        using var aes = new HardwareAes(key);
+        var lVec = aes.EncryptBlock(Vector128<byte>.Zero);
+        var k1Vec = DoubleVec(lVec);
+        var k2Vec = DoubleVec(k1Vec);
+
+        var n = (data.Length + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        if (n == 0)
+        {
+            n = 1;
+        }
+
+        var lastBlockComplete = data.Length > 0 && data.Length % BLOCK_SIZE == 0;
+        var mac = Vector128<byte>.Zero;
+        ref var dataRef = ref MemoryMarshal.GetReference(data);
+
+        for (var i = 0; i < n - 1; i++)
+        {
+            var blockVec = Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref dataRef, i * BLOCK_SIZE));
+            mac = aes.EncryptBlock(mac ^ blockVec);
+        }
+
+        Span<byte> lastBlock = stackalloc byte[BLOCK_SIZE];
+        lastBlock.Clear();
+        var lastStart = (n - 1) * BLOCK_SIZE;
+        var lastLen = data.Length - lastStart;
+        if (lastLen > 0)
+        {
+            data.Slice(lastStart, lastLen).CopyTo(lastBlock);
+        }
+
+        var lastVec = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(lastBlock));
+        if (lastBlockComplete)
+        {
+            lastVec ^= k1Vec;
+        }
+        else
+        {
+            if (lastLen < BLOCK_SIZE)
+            {
+                lastBlock[lastLen] = 0x80;
+                lastVec = Unsafe.ReadUnaligned<Vector128<byte>>(ref MemoryMarshal.GetReference(lastBlock));
+            }
+            lastVec ^= k2Vec;
+        }
+
+        var result = aes.EncryptBlock(mac ^ lastVec);
+        Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(tag), result);
+        SecureMemoryOperations.SecureClear(lastBlock);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> DoubleVec(Vector128<byte> input)
+    {
+        var msb = (uint)(input.GetElement(0) >> 7);
+        var hi = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(input.AsUInt64().GetElement(0));
+        var lo = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(input.AsUInt64().GetElement(1));
+        var hiOut = (hi << 1) | (lo >> 63);
+        var loOut = (lo << 1) ^ (0x87UL & (0UL - msb));
+        return Vector128.Create(
+            System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(hiOut),
+            System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(loOut)).AsByte();
+    }
+#endif
 
     /// <summary>
     /// Verifies a CMAC tag in constant time

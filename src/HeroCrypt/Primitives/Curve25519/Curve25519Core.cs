@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using HeroCrypt.Security;
@@ -14,9 +15,8 @@ internal sealed class Curve25519Core
     private readonly SecurityPolicyOptions policy;
     private const int KEY_SIZE = 32;
 
-    // Radix-2^25.5 constants
-    private const long P25 = 33554431;  // 2^25 - 1
-    private const long P26 = 67108863;  // 2^26 - 1
+    // Radix-2^51 mask: 2^51 - 1
+    private const ulong Mask51 = (1UL << 51) - 1;
 
     /// <summary>
     /// Initializes a new instance of the Curve25519Core class
@@ -28,11 +28,11 @@ internal sealed class Curve25519Core
     }
 
     /// <summary>
-    /// Field element using radix-2^25.5 representation (10 limbs, alternating 26 and 25 bits).
+    /// Field element modulo 2^255 - 19 using radix-2^51 representation (5 unsigned 64-bit limbs).
     /// </summary>
-    private struct Long10
+    private struct Fe51
     {
-        internal long N0, N1, N2, N3, N4, N5, N6, N7, N8, N9;
+        internal ulong L0, L1, L2, L3, L4;
 
         /// <summary>
         /// Clears all limb values to zero using volatile writes.
@@ -40,19 +40,68 @@ internal sealed class Curve25519Core
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
         internal void Clear()
         {
-            Volatile.Write(ref N0, 0);
-            Volatile.Write(ref N1, 0);
-            Volatile.Write(ref N2, 0);
-            Volatile.Write(ref N3, 0);
-            Volatile.Write(ref N4, 0);
-            Volatile.Write(ref N5, 0);
-            Volatile.Write(ref N6, 0);
-            Volatile.Write(ref N7, 0);
-            Volatile.Write(ref N8, 0);
-            Volatile.Write(ref N9, 0);
+            Volatile.Write(ref L0, 0);
+            Volatile.Write(ref L1, 0);
+            Volatile.Write(ref L2, 0);
+            Volatile.Write(ref L3, 0);
+            Volatile.Write(ref L4, 0);
             Thread.MemoryBarrier();
         }
     }
+
+#if !NET8_0_OR_GREATER
+    private readonly struct U128
+    {
+        internal readonly ulong Lo;
+        internal readonly ulong Hi;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal U128(ulong lo, ulong hi)
+        {
+            Lo = lo;
+            Hi = hi;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static U128 Mul(ulong a, ulong b)
+        {
+            var aLo = a & 0xFFFF_FFFFUL;
+            var aHi = a >> 32;
+            var bLo = b & 0xFFFF_FFFFUL;
+            var bHi = b >> 32;
+
+            var p0 = aLo * bLo;
+            var p1 = aLo * bHi;
+            var p2 = aHi * bLo;
+            var p3 = aHi * bHi;
+
+            var mid = (p0 >> 32) + (p1 & 0xFFFF_FFFFUL) + (p2 & 0xFFFF_FFFFUL);
+            var lo = (p0 & 0xFFFF_FFFFUL) | (mid << 32);
+            var hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+            return new U128(lo, hi);
+        }
+
+        /// <summary>Adds two 128-bit unsigned integers.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static U128 operator +(U128 a, U128 b)
+        {
+            var lo = a.Lo + b.Lo;
+            var hi = a.Hi + b.Hi + (lo < a.Lo ? 1UL : 0UL);
+            return new U128(lo, hi);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal U128 Add(ulong c)
+        {
+            var lo = Lo + c;
+            var hi = Hi + (lo < Lo ? 1UL : 0UL);
+            return new U128(lo, hi);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal ulong ShiftRight51() => (Lo >> 51) | (Hi << 13);
+    }
+#endif
 
     /// <summary>
     /// Generates a random private key for Curve25519
@@ -226,28 +275,28 @@ internal sealed class Curve25519Core
         scalar.CopyTo(clampedScalar);
         ClampPrivateKey(clampedScalar);
 
-        Long10 dx = default;
-        Long10 t1 = default;
-        Long10 t2 = default;
-        Long10 t3 = default;
-        Long10 t4 = default;
-        Long10 x0 = default;
-        Long10 x1 = default;
-        Long10 z0 = default;
-        Long10 z1 = default;
+        Fe51 dx = default;
+        Fe51 t1 = default;
+        Fe51 t2 = default;
+        Fe51 t3 = default;
+        Fe51 t4 = default;
+        Fe51 x0 = default;
+        Fe51 x1 = default;
+        Fe51 z0 = default;
+        Fe51 z1 = default;
 
         try
         {
-            // Unpack the base point
+            // Unpack the base point (RFC 7748 clears bit 255)
             Unpack(out dx, point);
 
             // 0G = point-at-infinity
-            x0.N0 = 1;
+            x0.L0 = 1;
             // z0 is already zero
 
             // 1G = G
             x1 = dx;
-            z1.N0 = 1;
+            z1.L0 = 1;
 
             // Montgomery ladder - process all 256 bits using branchless arithmetic cswap
             // (eliminates secret-bit array indexing cache-timing side channel).
@@ -299,27 +348,22 @@ internal sealed class Curve25519Core
     /// Swaps when <paramref name="swap"/> is 1; leaves unchanged when 0.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void CSwap(ref Long10 a, ref Long10 b, int swap)
+    private static void CSwap(ref Fe51 a, ref Fe51 b, int swap)
     {
-        long mask = -swap;
-        long t;
-        t = mask & (a.N0 ^ b.N0); a.N0 ^= t; b.N0 ^= t;
-        t = mask & (a.N1 ^ b.N1); a.N1 ^= t; b.N1 ^= t;
-        t = mask & (a.N2 ^ b.N2); a.N2 ^= t; b.N2 ^= t;
-        t = mask & (a.N3 ^ b.N3); a.N3 ^= t; b.N3 ^= t;
-        t = mask & (a.N4 ^ b.N4); a.N4 ^= t; b.N4 ^= t;
-        t = mask & (a.N5 ^ b.N5); a.N5 ^= t; b.N5 ^= t;
-        t = mask & (a.N6 ^ b.N6); a.N6 ^= t; b.N6 ^= t;
-        t = mask & (a.N7 ^ b.N7); a.N7 ^= t; b.N7 ^= t;
-        t = mask & (a.N8 ^ b.N8); a.N8 ^= t; b.N8 ^= t;
-        t = mask & (a.N9 ^ b.N9); a.N9 ^= t; b.N9 ^= t;
+        ulong mask = 0UL - (ulong)swap;
+        ulong t;
+        t = mask & (a.L0 ^ b.L0); a.L0 ^= t; b.L0 ^= t;
+        t = mask & (a.L1 ^ b.L1); a.L1 ^= t; b.L1 ^= t;
+        t = mask & (a.L2 ^ b.L2); a.L2 ^= t; b.L2 ^= t;
+        t = mask & (a.L3 ^ b.L3); a.L3 ^= t; b.L3 ^= t;
+        t = mask & (a.L4 ^ b.L4); a.L4 ^= t; b.L4 ^= t;
     }
 
     /// <summary>
     /// Prepare for Montgomery operations: t1 = a+b, t2 = a-b
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void MontPrep(ref Long10 t1, ref Long10 t2, in Long10 ax, in Long10 az)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void MontPrep(ref Fe51 t1, ref Fe51 t2, in Fe51 ax, in Fe51 az)
     {
         Add(ref t1, in ax, in az);
         Sub(ref t2, in ax, in az);
@@ -330,8 +374,8 @@ internal sealed class Curve25519Core
     /// where X(A) = ax/az, X(P) = (t1+t2)/(t1-t2), X(Q) = (t3+t4)/(t3-t4), X(P-Q) = dx
     /// Clobbers t1 and t2, preserves t3 and t4
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void MontAdd(ref Long10 t1, ref Long10 t2, in Long10 t3, in Long10 t4, ref Long10 ax, ref Long10 az, in Long10 dx)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void MontAdd(ref Fe51 t1, ref Fe51 t2, in Fe51 t3, in Fe51 t4, ref Fe51 ax, ref Fe51 az, in Fe51 dx)
     {
         Multiply(ref ax, in t2, in t3);
         Multiply(ref az, in t1, in t4);
@@ -347,234 +391,305 @@ internal sealed class Curve25519Core
     /// where X(B) = bx/bz, X(Q) = (t3+t4)/(t3-t4)
     /// Clobbers t1 and t2, preserves t3 and t4
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void MontDbl(ref Long10 t1, ref Long10 t2, in Long10 t3, in Long10 t4, ref Long10 bx, ref Long10 bz)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void MontDbl(ref Fe51 t1, ref Fe51 t2, in Fe51 t3, in Fe51 t4, ref Fe51 bx, ref Fe51 bz)
     {
         Square(ref t1, in t3);
         Square(ref t2, in t4);
         Multiply(ref bx, in t1, in t2);
         Sub(ref t2, in t1, in t2);
-        MultiplySmall(ref bz, in t2, 121665);
+        Multiply121665(ref bz, in t2);
         Add(ref t1, in t1, in bz);
         Multiply(ref bz, in t1, in t2);
     }
 
     /// <summary>
-    /// Unpacks 32 bytes (little-endian) into Long10 radix-2^25.5 representation
+    /// Unpacks 32 bytes (little-endian) into radix-2^51 representation, masking bit 255 per RFC 7748 Section 5.
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void Unpack(out Long10 x, ReadOnlySpan<byte> m)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Unpack(out Fe51 x, ReadOnlySpan<byte> m)
     {
-        x = default;
-        x.N0 = (m[0] & 0xFF) | ((m[1] & 0xFF) << 8) | ((m[2] & 0xFF) << 16) | ((m[3] & 0xFF & 3) << 24);
-        x.N1 = ((m[3] & 0xFF & ~3) >> 2) | ((m[4] & 0xFF) << 6) | ((m[5] & 0xFF) << 14) | ((m[6] & 0xFF & 7) << 22);
-        x.N2 = ((m[6] & 0xFF & ~7) >> 3) | ((m[7] & 0xFF) << 5) | ((m[8] & 0xFF) << 13) | ((m[9] & 0xFF & 31) << 21);
-        x.N3 = ((m[9] & 0xFF & ~31) >> 5) | ((m[10] & 0xFF) << 3) | ((m[11] & 0xFF) << 11) | ((m[12] & 0xFF & 63) << 19);
-        x.N4 = ((m[12] & 0xFF & ~63) >> 6) | ((m[13] & 0xFF) << 2) | ((m[14] & 0xFF) << 10) | ((m[15] & 0xFF) << 18);
-        x.N5 = (m[16] & 0xFF) | ((m[17] & 0xFF) << 8) | ((m[18] & 0xFF) << 16) | ((m[19] & 0xFF & 1) << 24);
-        x.N6 = ((m[19] & 0xFF & ~1) >> 1) | ((m[20] & 0xFF) << 7) | ((m[21] & 0xFF) << 15) | ((m[22] & 0xFF & 7) << 23);
-        x.N7 = ((m[22] & 0xFF & ~7) >> 3) | ((m[23] & 0xFF) << 5) | ((m[24] & 0xFF) << 13) | ((m[25] & 0xFF & 15) << 21);
-        x.N8 = ((m[25] & 0xFF & ~15) >> 4) | ((m[26] & 0xFF) << 4) | ((m[27] & 0xFF) << 12) | ((m[28] & 0xFF & 63) << 20);
-        // RFC 7748 section 5: X25519 ignores the most significant input bit.
-        x.N9 = ((m[28] & 0xFF & ~63) >> 6) | ((m[29] & 0xFF) << 2) | ((m[30] & 0xFF) << 10) | ((m[31] & 0x7F) << 18);
+        var u0 = BinaryPrimitives.ReadUInt64LittleEndian(m.Slice(0, 8));
+        var u1 = BinaryPrimitives.ReadUInt64LittleEndian(m.Slice(8, 8));
+        var u2 = BinaryPrimitives.ReadUInt64LittleEndian(m.Slice(16, 8));
+        var u3 = BinaryPrimitives.ReadUInt64LittleEndian(m.Slice(24, 8));
+
+        x.L0 = u0 & Mask51;
+        x.L1 = ((u0 >> 51) | (u1 << 13)) & Mask51;
+        x.L2 = ((u1 >> 38) | (u2 << 26)) & Mask51;
+        x.L3 = ((u2 >> 25) | (u3 << 39)) & Mask51;
+        // RFC 7748 section 5: X25519 ignores the most significant input bit (bit 255).
+        x.L4 = (u3 >> 12) & Mask51;
     }
 
     /// <summary>
-    /// Packs Long10 radix-2^25.5 representation into 32 bytes (little-endian)
+    /// Packs radix-2^51 representation into canonical 32 bytes (little-endian) modulo 2^255 - 19.
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void Pack(in Long10 x, Span<byte> m)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Pack(in Fe51 x, Span<byte> m)
     {
-        int ld = (IsOverflow(in x) ? 1 : 0) - (x.N9 < 0 ? 1 : 0);
-        long ud = ld * -(P25 + 1);
-        ld *= 19;
-        long t = ld + x.N0 + (x.N1 << 26);
-        m[0] = (byte)t; m[1] = (byte)(t >> 8); m[2] = (byte)(t >> 16); m[3] = (byte)(t >> 24);
-        t = (t >> 32) + (x.N2 << 19);
-        m[4] = (byte)t; m[5] = (byte)(t >> 8); m[6] = (byte)(t >> 16); m[7] = (byte)(t >> 24);
-        t = (t >> 32) + (x.N3 << 13);
-        m[8] = (byte)t; m[9] = (byte)(t >> 8); m[10] = (byte)(t >> 16); m[11] = (byte)(t >> 24);
-        t = (t >> 32) + (x.N4 << 6);
-        m[12] = (byte)t; m[13] = (byte)(t >> 8); m[14] = (byte)(t >> 16); m[15] = (byte)(t >> 24);
-        t = (t >> 32) + x.N5 + (x.N6 << 25);
-        m[16] = (byte)t; m[17] = (byte)(t >> 8); m[18] = (byte)(t >> 16); m[19] = (byte)(t >> 24);
-        t = (t >> 32) + (x.N7 << 19);
-        m[20] = (byte)t; m[21] = (byte)(t >> 8); m[22] = (byte)(t >> 16); m[23] = (byte)(t >> 24);
-        t = (t >> 32) + (x.N8 << 12);
-        m[24] = (byte)t; m[25] = (byte)(t >> 8); m[26] = (byte)(t >> 16); m[27] = (byte)(t >> 24);
-        t = (t >> 32) + ((x.N9 + ud) << 6);
-        m[28] = (byte)t; m[29] = (byte)(t >> 8); m[30] = (byte)(t >> 16); m[31] = (byte)(t >> 24);
-    }
+        ulong h0 = x.L0, h1 = x.L1, h2 = x.L2, h3 = x.L3, h4 = x.L4;
 
-    /// <summary>
-    /// Checks if reduced form >= 2^255-19
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static bool IsOverflow(in Long10 x)
-    {
-        return (
-            x.N0 > P26 - 19 &&
-            ((x.N1 & x.N3 & x.N5 & x.N7 & x.N9) == P25) &&
-            ((x.N2 & x.N4 & x.N6 & x.N8) == P26)
-        ) || (x.N9 > P25);
+        // First carry pass
+        ulong c = h0 >> 51; h0 &= Mask51; h1 += c;
+        c = h1 >> 51; h1 &= Mask51; h2 += c;
+        c = h2 >> 51; h2 &= Mask51; h3 += c;
+        c = h3 >> 51; h3 &= Mask51; h4 += c;
+        c = h4 >> 51; h4 &= Mask51; h0 += c * 19;
+        c = h0 >> 51; h0 &= Mask51; h1 += c;
+
+        // Constant-time conditional subtraction of p = 2^255 - 19
+        ulong q = (h0 + 19) >> 51;
+        q = (h1 + q) >> 51;
+        q = (h2 + q) >> 51;
+        q = (h3 + q) >> 51;
+        q = (h4 + q) >> 51;
+
+        h0 += 19 * q;
+        c = h0 >> 51; h0 &= Mask51; h1 += c;
+        c = h1 >> 51; h1 &= Mask51; h2 += c;
+        c = h2 >> 51; h2 &= Mask51; h3 += c;
+        c = h3 >> 51; h3 &= Mask51; h4 += c;
+        h4 &= Mask51;
+
+        BinaryPrimitives.WriteUInt64LittleEndian(m.Slice(0, 8), h0 | (h1 << 51));
+        BinaryPrimitives.WriteUInt64LittleEndian(m.Slice(8, 8), (h1 >> 13) | (h2 << 38));
+        BinaryPrimitives.WriteUInt64LittleEndian(m.Slice(16, 8), (h2 >> 26) | (h3 << 25));
+        BinaryPrimitives.WriteUInt64LittleEndian(m.Slice(24, 8), (h3 >> 39) | (h4 << 12));
     }
 
     /// <summary>
     /// Field addition
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void Add(ref Long10 xy, in Long10 x, in Long10 y)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Add(ref Fe51 r, in Fe51 a, in Fe51 b)
     {
-        xy.N0 = x.N0 + y.N0;
-        xy.N1 = x.N1 + y.N1;
-        xy.N2 = x.N2 + y.N2;
-        xy.N3 = x.N3 + y.N3;
-        xy.N4 = x.N4 + y.N4;
-        xy.N5 = x.N5 + y.N5;
-        xy.N6 = x.N6 + y.N6;
-        xy.N7 = x.N7 + y.N7;
-        xy.N8 = x.N8 + y.N8;
-        xy.N9 = x.N9 + y.N9;
+        r.L0 = a.L0 + b.L0;
+        r.L1 = a.L1 + b.L1;
+        r.L2 = a.L2 + b.L2;
+        r.L3 = a.L3 + b.L3;
+        r.L4 = a.L4 + b.L4;
     }
 
     /// <summary>
-    /// Field subtraction
+    /// Field subtraction with 4*p bias to prevent underflow.
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void Sub(ref Long10 xy, in Long10 x, in Long10 y)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sub(ref Fe51 r, in Fe51 a, in Fe51 b)
     {
-        xy.N0 = x.N0 - y.N0;
-        xy.N1 = x.N1 - y.N1;
-        xy.N2 = x.N2 - y.N2;
-        xy.N3 = x.N3 - y.N3;
-        xy.N4 = x.N4 - y.N4;
-        xy.N5 = x.N5 - y.N5;
-        xy.N6 = x.N6 - y.N6;
-        xy.N7 = x.N7 - y.N7;
-        xy.N8 = x.N8 - y.N8;
-        xy.N9 = x.N9 - y.N9;
+        const ulong fourP0 = 0x001F_FFFF_FFFF_FFB4UL;
+        const ulong fourP = 0x001F_FFFF_FFFF_FFFCUL;
+
+        ulong l0 = a.L0 + fourP0 - b.L0;
+        ulong l1 = a.L1 + fourP - b.L1;
+        ulong l2 = a.L2 + fourP - b.L2;
+        ulong l3 = a.L3 + fourP - b.L3;
+        ulong l4 = a.L4 + fourP - b.L4;
+
+        ulong c = l0 >> 51; l0 &= Mask51; l1 += c;
+        c = l1 >> 51; l1 &= Mask51; l2 += c;
+        c = l2 >> 51; l2 &= Mask51; l3 += c;
+        c = l3 >> 51; l3 &= Mask51; l4 += c;
+        c = l4 >> 51; l4 &= Mask51; l0 += c * 19;
+        c = l0 >> 51; l0 &= Mask51; l1 += c;
+
+        r.L0 = l0; r.L1 = l1; r.L2 = l2; r.L3 = l3; r.L4 = l4;
+    }
+
+#if NET8_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void MulAcc(ref ulong lo, ref ulong hi, ulong a, ulong b)
+    {
+        ulong pHi = Math.BigMul(a, b, out ulong pLo);
+        lo += pLo;
+        hi += pHi + (lo < pLo ? 1UL : 0UL);
+    }
+#endif
+
+    /// <summary>
+    /// Field multiplication modulo 2^255 - 19 using 5x5 radix-2^51 arithmetic.
+    /// </summary>
+    private static void Multiply(ref Fe51 r, in Fe51 a, in Fe51 b)
+    {
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3, a4 = a.L4;
+        ulong b0 = b.L0, b1 = b.L1, b2 = b.L2, b3 = b.L3, b4 = b.L4;
+        ulong b1_19 = b1 * 19, b2_19 = b2 * 19, b3_19 = b3 * 19, b4_19 = b4 * 19;
+
+#if NET8_0_OR_GREATER
+        ulong h0Hi = Math.BigMul(a0, b0, out ulong h0Lo);
+        MulAcc(ref h0Lo, ref h0Hi, a1, b4_19);
+        MulAcc(ref h0Lo, ref h0Hi, a2, b3_19);
+        MulAcc(ref h0Lo, ref h0Hi, a3, b2_19);
+        MulAcc(ref h0Lo, ref h0Hi, a4, b1_19);
+
+        ulong h1Hi = Math.BigMul(a0, b1, out ulong h1Lo);
+        MulAcc(ref h1Lo, ref h1Hi, a1, b0);
+        MulAcc(ref h1Lo, ref h1Hi, a2, b4_19);
+        MulAcc(ref h1Lo, ref h1Hi, a3, b3_19);
+        MulAcc(ref h1Lo, ref h1Hi, a4, b2_19);
+
+        ulong h2Hi = Math.BigMul(a0, b2, out ulong h2Lo);
+        MulAcc(ref h2Lo, ref h2Hi, a1, b1);
+        MulAcc(ref h2Lo, ref h2Hi, a2, b0);
+        MulAcc(ref h2Lo, ref h2Hi, a3, b4_19);
+        MulAcc(ref h2Lo, ref h2Hi, a4, b3_19);
+
+        ulong h3Hi = Math.BigMul(a0, b3, out ulong h3Lo);
+        MulAcc(ref h3Lo, ref h3Hi, a1, b2);
+        MulAcc(ref h3Lo, ref h3Hi, a2, b1);
+        MulAcc(ref h3Lo, ref h3Hi, a3, b0);
+        MulAcc(ref h3Lo, ref h3Hi, a4, b4_19);
+
+        ulong h4Hi = Math.BigMul(a0, b4, out ulong h4Lo);
+        MulAcc(ref h4Lo, ref h4Hi, a1, b3);
+        MulAcc(ref h4Lo, ref h4Hi, a2, b2);
+        MulAcc(ref h4Lo, ref h4Hi, a3, b1);
+        MulAcc(ref h4Lo, ref h4Hi, a4, b0);
+
+        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
+        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
+        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
+        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
+        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#else
+        U128 h0 = U128.Mul(a0, b0) + U128.Mul(a1, b4_19) + U128.Mul(a2, b3_19) + U128.Mul(a3, b2_19) + U128.Mul(a4, b1_19);
+        U128 h1 = U128.Mul(a0, b1) + U128.Mul(a1, b0) + U128.Mul(a2, b4_19) + U128.Mul(a3, b3_19) + U128.Mul(a4, b2_19);
+        U128 h2 = U128.Mul(a0, b2) + U128.Mul(a1, b1) + U128.Mul(a2, b0) + U128.Mul(a3, b4_19) + U128.Mul(a4, b3_19);
+        U128 h3 = U128.Mul(a0, b3) + U128.Mul(a1, b2) + U128.Mul(a2, b1) + U128.Mul(a3, b0) + U128.Mul(a4, b4_19);
+        U128 h4 = U128.Mul(a0, b4) + U128.Mul(a1, b3) + U128.Mul(a2, b2) + U128.Mul(a3, b1) + U128.Mul(a4, b0);
+
+        ulong c = h0.ShiftRight51(); ulong r0 = h0.Lo & Mask51;
+        h1 = h1.Add(c); c = h1.ShiftRight51(); ulong r1 = h1.Lo & Mask51;
+        h2 = h2.Add(c); c = h2.ShiftRight51(); ulong r2 = h2.Lo & Mask51;
+        h3 = h3.Add(c); c = h3.ShiftRight51(); ulong r3 = h3.Lo & Mask51;
+        h4 = h4.Add(c); c = h4.ShiftRight51(); ulong r4 = h4.Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#endif
     }
 
     /// <summary>
-    /// Field multiplication
+    /// Field squaring modulo 2^255 - 19 using radix-2^51 arithmetic.
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void Multiply(ref Long10 xy, in Long10 x, in Long10 y)
+    private static void Square(ref Fe51 r, in Fe51 a)
     {
-        long x0 = x.N0; long x1 = x.N1; long x2 = x.N2; long x3 = x.N3; long x4 = x.N4;
-        long x5 = x.N5; long x6 = x.N6; long x7 = x.N7; long x8 = x.N8; long x9 = x.N9;
-        long y0 = y.N0; long y1 = y.N1; long y2 = y.N2; long y3 = y.N3; long y4 = y.N4;
-        long y5 = y.N5; long y6 = y.N6; long y7 = y.N7; long y8 = y.N8; long y9 = y.N9;
-        long t;
+        ulong a0 = a.L0, a1 = a.L1, a2 = a.L2, a3 = a.L3, a4 = a.L4;
+        ulong a0_2 = a0 * 2, a1_2 = a1 * 2;
+        ulong a1_38 = a1 * 38, a2_38 = a2 * 38, a3_38 = a3 * 38, a4_19 = a4 * 19;
 
-        t = (x0 * y8) + (x2 * y6) + (x4 * y4) + (x6 * y2) + (x8 * y0) + (2 * ((x1 * y7) + (x3 * y5) + (x5 * y3) + (x7 * y1))) + (38 * (x9 * y9));
-        xy.N8 = t & P26;
-        t = (t >> 26) + (x0 * y9) + (x1 * y8) + (x2 * y7) + (x3 * y6) + (x4 * y5) + (x5 * y4) + (x6 * y3) + (x7 * y2) + (x8 * y1) + (x9 * y0);
-        xy.N9 = t & P25;
-        t = (x0 * y0) + (19 * ((t >> 25) + (x2 * y8) + (x4 * y6) + (x6 * y4) + (x8 * y2))) + (38 * ((x1 * y9) + (x3 * y7) + (x5 * y5) + (x7 * y3) + (x9 * y1)));
-        xy.N0 = t & P26;
-        t = (t >> 26) + (x0 * y1) + (x1 * y0) + (19 * ((x2 * y9) + (x3 * y8) + (x4 * y7) + (x5 * y6) + (x6 * y5) + (x7 * y4) + (x8 * y3) + (x9 * y2)));
-        xy.N1 = t & P25;
-        t = (t >> 25) + (x0 * y2) + (x2 * y0) + (19 * ((x4 * y8) + (x6 * y6) + (x8 * y4))) + (2 * (x1 * y1)) + (38 * ((x3 * y9) + (x5 * y7) + (x7 * y5) + (x9 * y3)));
-        xy.N2 = t & P26;
-        t = (t >> 26) + (x0 * y3) + (x1 * y2) + (x2 * y1) + (x3 * y0) + (19 * ((x4 * y9) + (x5 * y8) + (x6 * y7) + (x7 * y6) + (x8 * y5) + (x9 * y4)));
-        xy.N3 = t & P25;
-        t = (t >> 25) + (x0 * y4) + (x2 * y2) + (x4 * y0) + (19 * ((x6 * y8) + (x8 * y6))) + (2 * ((x1 * y3) + (x3 * y1))) + (38 * ((x5 * y9) + (x7 * y7) + (x9 * y5)));
-        xy.N4 = t & P26;
-        t = (t >> 26) + (x0 * y5) + (x1 * y4) + (x2 * y3) + (x3 * y2) + (x4 * y1) + (x5 * y0) + (19 * ((x6 * y9) + (x7 * y8) + (x8 * y7) + (x9 * y6)));
-        xy.N5 = t & P25;
-        t = (t >> 25) + (x0 * y6) + (x2 * y4) + (x4 * y2) + (x6 * y0) + (19 * (x8 * y8)) + (2 * ((x1 * y5) + (x3 * y3) + (x5 * y1))) + (38 * ((x7 * y9) + (x9 * y7)));
-        xy.N6 = t & P26;
-        t = (t >> 26) + (x0 * y7) + (x1 * y6) + (x2 * y5) + (x3 * y4) + (x4 * y3) + (x5 * y2) + (x6 * y1) + (x7 * y0) + (19 * ((x8 * y9) + (x9 * y8)));
-        xy.N7 = t & P25;
-        t = (t >> 25) + xy.N8;
-        xy.N8 = t & P26;
-        xy.N9 += t >> 26;
+#if NET8_0_OR_GREATER
+        ulong h0Hi = Math.BigMul(a0, a0, out ulong h0Lo);
+        MulAcc(ref h0Lo, ref h0Hi, a1_38, a4);
+        MulAcc(ref h0Lo, ref h0Hi, a2_38, a3);
+
+        ulong h1Hi = Math.BigMul(a0_2, a1, out ulong h1Lo);
+        MulAcc(ref h1Lo, ref h1Hi, a2_38, a4);
+        MulAcc(ref h1Lo, ref h1Hi, a3 * 19, a3);
+
+        ulong h2Hi = Math.BigMul(a0_2, a2, out ulong h2Lo);
+        MulAcc(ref h2Lo, ref h2Hi, a1, a1);
+        MulAcc(ref h2Lo, ref h2Hi, a3_38, a4);
+
+        ulong h3Hi = Math.BigMul(a0_2, a3, out ulong h3Lo);
+        MulAcc(ref h3Lo, ref h3Hi, a1_2, a2);
+        MulAcc(ref h3Lo, ref h3Hi, a4_19, a4);
+
+        ulong h4Hi = Math.BigMul(a0_2, a4, out ulong h4Lo);
+        MulAcc(ref h4Lo, ref h4Hi, a1_2, a3);
+        MulAcc(ref h4Lo, ref h4Hi, a2, a2);
+
+        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
+        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
+        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
+        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
+        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#else
+        U128 h0 = U128.Mul(a0, a0) + U128.Mul(a1_38, a4) + U128.Mul(a2_38, a3);
+        U128 h1 = U128.Mul(a0_2, a1) + U128.Mul(a2_38, a4) + U128.Mul(a3 * 19, a3);
+        U128 h2 = U128.Mul(a0_2, a2) + U128.Mul(a1, a1) + U128.Mul(a3_38, a4);
+        U128 h3 = U128.Mul(a0_2, a3) + U128.Mul(a1_2, a2) + U128.Mul(a4_19, a4);
+        U128 h4 = U128.Mul(a0_2, a4) + U128.Mul(a1_2, a3) + U128.Mul(a2, a2);
+
+        ulong c = h0.ShiftRight51(); ulong r0 = h0.Lo & Mask51;
+        h1 = h1.Add(c); c = h1.ShiftRight51(); ulong r1 = h1.Lo & Mask51;
+        h2 = h2.Add(c); c = h2.ShiftRight51(); ulong r2 = h2.Lo & Mask51;
+        h3 = h3.Add(c); c = h3.ShiftRight51(); ulong r3 = h3.Lo & Mask51;
+        h4 = h4.Add(c); c = h4.ShiftRight51(); ulong r4 = h4.Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#endif
     }
 
     /// <summary>
-    /// Field squaring
+    /// Multiply field element by a24 = (486662 - 2) / 4 = 121665.
     /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void Square(ref Long10 xsq, in Long10 x)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Multiply121665(ref Fe51 r, in Fe51 a)
     {
-        long x0 = x.N0; long x1 = x.N1; long x2 = x.N2; long x3 = x.N3; long x4 = x.N4;
-        long x5 = x.N5; long x6 = x.N6; long x7 = x.N7; long x8 = x.N8; long x9 = x.N9;
-        long t;
+        const ulong A24 = 121665UL;
+#if NET8_0_OR_GREATER
+        ulong h0Hi = Math.BigMul(a.L0, A24, out ulong h0Lo);
+        ulong h1Hi = Math.BigMul(a.L1, A24, out ulong h1Lo);
+        ulong h2Hi = Math.BigMul(a.L2, A24, out ulong h2Lo);
+        ulong h3Hi = Math.BigMul(a.L3, A24, out ulong h3Lo);
+        ulong h4Hi = Math.BigMul(a.L4, A24, out ulong h4Lo);
 
-        t = (x4 * x4) + (2 * ((x0 * x8) + (x2 * x6))) + (38 * (x9 * x9)) + (4 * ((x1 * x7) + (x3 * x5)));
-        xsq.N8 = t & P26;
-        t = (t >> 26) + (2 * ((x0 * x9) + (x1 * x8) + (x2 * x7) + (x3 * x6) + (x4 * x5)));
-        xsq.N9 = t & P25;
-        t = (19 * (t >> 25)) + (x0 * x0) + (38 * ((x2 * x8) + (x4 * x6) + (x5 * x5))) + (76 * ((x1 * x9) + (x3 * x7)));
-        xsq.N0 = t & P26;
-        t = (t >> 26) + (2 * (x0 * x1)) + (38 * ((x2 * x9) + (x3 * x8) + (x4 * x7) + (x5 * x6)));
-        xsq.N1 = t & P25;
-        t = (t >> 25) + (19 * (x6 * x6)) + (2 * ((x0 * x2) + (x1 * x1))) + (38 * (x4 * x8)) + (76 * ((x3 * x9) + (x5 * x7)));
-        xsq.N2 = t & P26;
-        t = (t >> 26) + (2 * ((x0 * x3) + (x1 * x2))) + (38 * ((x4 * x9) + (x5 * x8) + (x6 * x7)));
-        xsq.N3 = t & P25;
-        t = (t >> 25) + (x2 * x2) + (2 * (x0 * x4)) + (38 * ((x6 * x8) + (x7 * x7))) + (4 * (x1 * x3)) + (76 * (x5 * x9));
-        xsq.N4 = t & P26;
-        t = (t >> 26) + (2 * ((x0 * x5) + (x1 * x4) + (x2 * x3))) + (38 * ((x6 * x9) + (x7 * x8)));
-        xsq.N5 = t & P25;
-        t = (t >> 25) + (19 * (x8 * x8)) + (2 * ((x0 * x6) + (x2 * x4) + (x3 * x3))) + (4 * (x1 * x5)) + (76 * (x7 * x9));
-        xsq.N6 = t & P26;
-        t = (t >> 26) + (2 * ((x0 * x7) + (x1 * x6) + (x2 * x5) + (x3 * x4))) + (38 * (x8 * x9));
-        xsq.N7 = t & P25;
-        t = (t >> 25) + xsq.N8;
-        xsq.N8 = t & P26;
-        xsq.N9 += t >> 26;
+        ulong c = (h0Lo >> 51) | (h0Hi << 13); ulong r0 = h0Lo & Mask51;
+        h1Lo += c; h1Hi += h1Lo < c ? 1UL : 0UL; c = (h1Lo >> 51) | (h1Hi << 13); ulong r1 = h1Lo & Mask51;
+        h2Lo += c; h2Hi += h2Lo < c ? 1UL : 0UL; c = (h2Lo >> 51) | (h2Hi << 13); ulong r2 = h2Lo & Mask51;
+        h3Lo += c; h3Hi += h3Lo < c ? 1UL : 0UL; c = (h3Lo >> 51) | (h3Hi << 13); ulong r3 = h3Lo & Mask51;
+        h4Lo += c; h4Hi += h4Lo < c ? 1UL : 0UL; c = (h4Lo >> 51) | (h4Hi << 13); ulong r4 = h4Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#else
+        U128 h0 = U128.Mul(a.L0, A24);
+        U128 h1 = U128.Mul(a.L1, A24);
+        U128 h2 = U128.Mul(a.L2, A24);
+        U128 h3 = U128.Mul(a.L3, A24);
+        U128 h4 = U128.Mul(a.L4, A24);
+
+        ulong c = h0.ShiftRight51(); ulong r0 = h0.Lo & Mask51;
+        h1 = h1.Add(c); c = h1.ShiftRight51(); ulong r1 = h1.Lo & Mask51;
+        h2 = h2.Add(c); c = h2.ShiftRight51(); ulong r2 = h2.Lo & Mask51;
+        h3 = h3.Add(c); c = h3.ShiftRight51(); ulong r3 = h3.Lo & Mask51;
+        h4 = h4.Add(c); c = h4.ShiftRight51(); ulong r4 = h4.Lo & Mask51;
+        r0 += c * 19; c = r0 >> 51; r0 &= Mask51;
+        r1 += c;
+
+        r.L0 = r0; r.L1 = r1; r.L2 = r2; r.L3 = r3; r.L4 = r4;
+#endif
     }
 
     /// <summary>
-    /// Multiply by small constant
+    /// Modular inverse using Fermat's little theorem (x^(2^255 - 21)).
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void MultiplySmall(ref Long10 xy, in Long10 x, long y)
+    private static void Recip(ref Fe51 y, in Fe51 x)
     {
-        long t;
-        t = x.N8 * y;
-        xy.N8 = t & P26;
-        t = (t >> 26) + (x.N9 * y);
-        xy.N9 = t & P25;
-        t = (19 * (t >> 25)) + (x.N0 * y);
-        xy.N0 = t & P26;
-        t = (t >> 26) + (x.N1 * y);
-        xy.N1 = t & P25;
-        t = (t >> 25) + (x.N2 * y);
-        xy.N2 = t & P26;
-        t = (t >> 26) + (x.N3 * y);
-        xy.N3 = t & P25;
-        t = (t >> 25) + (x.N4 * y);
-        xy.N4 = t & P26;
-        t = (t >> 26) + (x.N5 * y);
-        xy.N5 = t & P25;
-        t = (t >> 25) + (x.N6 * y);
-        xy.N6 = t & P26;
-        t = (t >> 26) + (x.N7 * y);
-        xy.N7 = t & P25;
-        t = (t >> 25) + xy.N8;
-        xy.N8 = t & P26;
-        xy.N9 += t >> 26;
-    }
-
-    /// <summary>
-    /// Modular inverse using Fermat's little theorem
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static void Recip(ref Long10 y, in Long10 x)
-    {
-        Long10 z2 = default;
-        Long10 z9 = default;
-        Long10 z11 = default;
-        Long10 z2_5_0 = default;
-        Long10 z2_10_0 = default;
-        Long10 z2_20_0 = default;
-        Long10 z2_50_0 = default;
-        Long10 z2_100_0 = default;
-        Long10 t0 = default;
-        Long10 t1 = default;
+        Fe51 z2 = default;
+        Fe51 z9 = default;
+        Fe51 z11 = default;
+        Fe51 z2_5_0 = default;
+        Fe51 z2_10_0 = default;
+        Fe51 z2_20_0 = default;
+        Fe51 z2_50_0 = default;
+        Fe51 z2_100_0 = default;
+        Fe51 t0 = default;
+        Fe51 t1 = default;
 
         try
         {

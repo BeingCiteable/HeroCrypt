@@ -289,21 +289,18 @@ public sealed class XWingCore
             var ctX = ciphertext[MlKemCiphertextSize..];
             var pkX = publicKey.AsSpan(MlKemPublicKeySize, X25519KeySize);
 
-            var ssM = new byte[MlKemSharedSecretSize];
-            byte[]? ssX = null;
+            Span<byte> ssM = stackalloc byte[MlKemSharedSecretSize];
+            Span<byte> ssX = stackalloc byte[X25519KeySize];
             try
             {
                 mlKemKey!.Decapsulate(ctM, ssM);
-                ssX = new Curve25519Core(policy).ComputeSharedSecret(x25519PrivateKey!, ctX.ToArray());
+                _ = Curve25519Core.TryComputeSharedSecret(x25519PrivateKey!, ctX, ssX);
                 Combine(ssM, ssX, ctX, pkX, CombinerMode, policy, sharedSecret);
             }
             finally
             {
                 SecureMemoryOperations.SecureClear(ssM);
-                if (ssX != null)
-                {
-                    SecureMemoryOperations.SecureClear(ssX);
-                }
+                SecureMemoryOperations.SecureClear(ssX);
             }
         }
 
@@ -648,15 +645,20 @@ public sealed class XWingCore
         var pkM = publicKey[..MlKemPublicKeySize];
         var pkX = publicKey[MlKemPublicKeySize..];
 
-        var curve25519 = new Curve25519Core(policy);
-        var ephemeralSk = curve25519.GeneratePrivateKey();
-        byte[]? ssX = null;
-        var ssM = new byte[MlKemSharedSecretSize];
+        Span<byte> ephemeralSk = stackalloc byte[X25519KeySize];
+        Span<byte> ctX = stackalloc byte[X25519KeySize];
+        Span<byte> ssX = stackalloc byte[X25519KeySize];
+        Span<byte> ssM = stackalloc byte[MlKemSharedSecretSize];
 
         try
         {
-            var ctX = curve25519.DerivePublicKey(ephemeralSk);
-            ssX = curve25519.ComputeSharedSecret(ephemeralSk, pkX.ToArray());
+            SecureRandomNumberGenerator.Fill(ephemeralSk);
+            ephemeralSk[0] &= 248;
+            ephemeralSk[31] &= 127;
+            ephemeralSk[31] |= 64;
+
+            _ = Curve25519Core.TryDerivePublicKey(ephemeralSk, ctX);
+            _ = Curve25519Core.TryComputeSharedSecret(ephemeralSk, pkX, ssX);
 
             new MLKemCore(policy).Encapsulate(
                 MLKemCore.SecurityLevel.MLKem768,
@@ -671,10 +673,7 @@ public sealed class XWingCore
         {
             SecureMemoryOperations.SecureClear(ephemeralSk);
             SecureMemoryOperations.SecureClear(ssM);
-            if (ssX != null)
-            {
-                SecureMemoryOperations.SecureClear(ssX);
-            }
+            SecureMemoryOperations.SecureClear(ssX);
         }
     }
 
@@ -757,15 +756,7 @@ public sealed class XWingCore
                 offset += X25519KeySize;
                 pkX.CopyTo(ikm[offset..]);
 
-                var derived = new HkdfCore(policy).DeriveKey(ikm, [], HkdfCombinerInfo, SharedSecretSize, HashAlgorithmName.SHA256);
-                try
-                {
-                    derived.CopyTo(destination);
-                }
-                finally
-                {
-                    SecureMemoryOperations.SecureClear(derived);
-                }
+                HkdfCore.DeriveKeyStatic(ikm, [], HkdfCombinerInfo, destination, HashAlgorithmName.SHA256, policy);
             }
             finally
             {
