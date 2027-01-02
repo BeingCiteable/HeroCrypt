@@ -17,7 +17,6 @@ public static partial class Crypto
     /// <param name="nonce">The 12-byte unique nonce (must never be reused with the same key).</param>
     /// <param name="associatedData">Optional additional authenticated data (AAD).</param>
     /// <returns><see langword="true"/> if encryption succeeded; <see langword="false"/> if <paramref name="ciphertext"/> or <paramref name="tag"/> is too small.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown on .NET Standard 2.0/2.1 where BCL AES-GCM is unavailable.</exception>
     /// <exception cref="SecurityPolicyException">Thrown when AES-GCM or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 16, 24, or 32 bytes or <paramref name="nonce"/> is not 12 bytes.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -43,7 +42,6 @@ public static partial class Crypto
     /// <see langword="true"/> if authentication succeeded and plaintext was written; <see langword="false"/> if <paramref name="plaintext"/> is too small
     /// or authentication failed (in which case <paramref name="plaintext"/> is cleared).
     /// </returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown on .NET Standard 2.0/2.1 where BCL AES-GCM is unavailable.</exception>
     /// <exception cref="SecurityPolicyException">Thrown when AES-GCM or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 16, 24, or 32 bytes or <paramref name="nonce"/> is not 12 bytes.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -55,6 +53,24 @@ public static partial class Crypto
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> associatedData = default)
         => CryptoAead.TryDecryptAesGcm(plaintext, ciphertext, tag, key, nonce, associatedData);
+
+    /// <summary>
+    /// Imports and validates an AES-GCM (NIST SP 800-38D) key into a reusable, thread-safe handle for
+    /// zero-allocation (0 B/op) repeated encryption and decryption on .NET 8+.
+    /// </summary>
+    /// <param name="key">The AES key (16, 24, or 32 bytes for AES-128/192/256).</param>
+    /// <param name="tagSizeInBytes">The authentication tag size in bytes (12 to 16; default 16).</param>
+    /// <param name="policy">Optional security policy options. If <see langword="null"/>, uses <see cref="SecurityPolicy.CurrentPolicy"/>.</param>
+    /// <returns>A disposable <see cref="AesGcmKeyHandle"/> instance.</returns>
+    /// <exception cref="SecurityPolicyException">Thrown when AES-GCM or the key size is disallowed by the active <see cref="SecurityPolicy"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is not 16, 24, or 32 bytes.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="tagSizeInBytes"/> is outside 12..16.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static AesGcmKeyHandle ImportAesGcmKeyHandle(
+        ReadOnlySpan<byte> key,
+        int tagSizeInBytes = CryptoAead.TagSize,
+        SecurityPolicyOptions? policy = null)
+        => AesGcmKeyHandle.ImportKey(key, tagSizeInBytes, policy);
 
     /// <summary>
     /// Encrypts plaintext using ChaCha20-Poly1305 (RFC 8439) into caller-provided buffers with zero heap allocations.

@@ -261,7 +261,7 @@ On `.NET 8+` steady state, the following caller-buffer (`Span`/`Try*`) operation
 | **AEAD** | `Crypto.TryEncryptChaCha20Poly1305` / `TryDecrypt*`, `TryEncryptXChaCha20Poly1305` / `TryDecrypt*`, `TryEncryptAscon128` / `TryEncryptAscon128a` / `TryDecrypt*` |
 | **Hashing & MAC** | `Crypto.TryHashBlake3` (+ keyed/XOF/derive-key), `TryHashBlake2b`, `TryHashBlake2s` / `TryHashBlake2s256`, `TryHashSha224/256/384/512/512_256`, `TryHashSha3_256/384/512`, `TryShake128/256`, `TryHashRipemd160`, `TryComputeHmacSha256/384/512` |
 | **Signatures & Curves** | `Crypto.TrySignEd25519` / `VerifyEd25519`, `Crypto.TrySignEd448` / `VerifyEd448` / `TryDeriveEd448PublicKey`, `Curve25519` (X25519), `Secp256k1Core.TrySign` / `TryDerivePublicKey` |
-| **Key Handles & Codecs** | `RsaKeyHandle` & `MLDsaKeyHandle` (native `.NET 10+`), `Crypto.TryExtractEcdsaPublicKeyCoordinates`, `Crypto.TryEncodeEcdsaSubjectPublicKeyInfo` |
+| **Key Handles & Codecs** | `AesGcmKeyHandle` (`Crypto.ImportAesGcmKeyHandle`), `RsaKeyHandle` & `MLDsaKeyHandle` (native `.NET 10+`), `Crypto.TryExtractEcdsaPublicKeyCoordinates`, `Crypto.TryEncodeEcdsaSubjectPublicKeyInfo` |
 | **Memory & Concurrency** | `Crypto.RentSpan` (`SecureSpanScope` after pool warm-up), `SyncLock`, `Crypto.ConstantTimeEquals` |
 
 See [Performance Guide](docs/performance-guide.md) and [netstandard2.0 SecureClear GC evidence](docs/performance/netstandard-secureclear-gc.md). Allocation measurements do not imply timing side-channel certification.
@@ -272,23 +272,24 @@ Measured with BenchmarkDotNet `v0.15.8` (`--job short`, `.NET 11.0.0`, X64 RyuJI
 
 | Operation | HeroCrypt | Comparison | Delta |
 | --- | ---: | ---: | --- |
-| `ML-KEM-768` Decapsulate | **57.6 μs** (`0 B`) | BouncyCastle `175.4 μs` (`23,841 B`) | **3.0× faster, 0 B** |
-| `ML-KEM-768` Encapsulate | **90.5 μs** (`73 B`) | BouncyCastle `137.5 μs` (`18,681 B`) | **1.5× faster, 256× less alloc** |
+| `ML-KEM-768` Decapsulate | **50.5 μs** (`0 B`) | BouncyCastle `175.4 μs` (`23,841 B`) | **3.5× faster, 0 B** |
+| `ML-KEM-768` Encapsulate | **76.0 μs** (`73 B`) | BouncyCastle `137.5 μs` (`18,681 B`) | **1.8× faster, 256× less alloc** |
 | `ML-DSA-65` Verify (`MLDsaKeyHandle`, `256 B`) | **168.9 μs** (`0 B`) | BouncyCastle `318.8 μs` (`95,034 B`) | **1.9× faster, 0 B** |
 | `ChaCha20-Poly1305` Encrypt (`1024 B`) | **2.10 μs** (`0 B`) | BCL `3.34 μs` (`0 B`) · BouncyCastle `4.13 μs` (`288 B`) | **1.6× faster than BCL (14.9× vs v1.6.0)** |
 | `ChaCha20-Poly1305` Decrypt (`1024 B`) | **2.35 μs** (`0 B`) | BCL `3.47 μs` (`0 B`) · BouncyCastle `5.72 μs` (`368 B`) | **1.5× faster than BCL (13.9× vs v1.6.0)** |
 | `BLAKE2b` (`1024 B`) | **1.97 μs** (`0 B`) | BouncyCastle `2.05 μs` (`0 B`) | **Faster than BC (12.3× vs v1.6.0)** |
 | `BLAKE3` (`1024 B`) | **2.46 μs** (`0 B`) | BouncyCastle `16.42 μs` (`0 B`) | **6.7× faster than BC (17.5× vs v1.6.0)** |
-| `AES-256-GCM` Encrypt (`1024 B`) | **2.40 μs** (`80 B`) | BouncyCastle `12.99 μs` (`1,768 B`) · BCL `0.64 μs` (`0 B`) | **5.4× faster than BC** |
-| `AES-256-GCM` Decrypt (`1024 B`) | **2.21 μs** (`40 B`) | BouncyCastle `14.46 μs` (`1,784 B`) · BCL `0.70 μs` (`0 B`) | **6.5× faster than BC** |
+| `AES-256-GCM` Encrypt (`AesGcmKeyHandle`, `1024 B`) | **0.45 μs** (`0 B`) | BCL `0.46 μs` (`0 B`) · BouncyCastle `9.56 μs` (`1,768 B`) | **Parity with BCL · 21.2× faster than BC** |
+| `AES-256-GCM` Decrypt (`AesGcmKeyHandle`, `1024 B`) | **0.50 μs** (`0 B`) | BCL `0.44 μs` (`0 B`) · BouncyCastle `8.67 μs` (`1,784 B`) | **Parity with BCL · 17.2× faster than BC** |
 | `SHA-256` (`1024 B`) | **1.69 μs** (`0 B`) | BouncyCastle `9.94 μs` (`0 B`) · BCL `1.56 μs` (`0 B`) | **5.9× faster than BC** |
+| `SHA3-256` (`1024 B`) | **3.73 μs** (`0 B`) | BouncyCastle `4.67 μs` (`0 B`) | **1.25× faster than BC (1.88× vs v1.6.0)** |
 | `Ed25519` Sign / Verify (`256 B`) | **78.7 / 129.4 μs** (`0 B`) | BouncyCastle `58.5 / 123.5 μs` (`1,976 / 5,537 B`) | **71.6× / 43.2× faster vs v1.6.0** |
-| `Ed448` Sign / Verify (`256 B`) | **0.84 / 1.56 ms** (`0 B`) | BouncyCastle `0.27 / 0.60 ms` (`10,370 / 8,845 B`) | **14.9× / 8.6× faster vs v1.6.0** |
+| `Ed448` Sign / Verify (`256 B`) | **196.5 / 353.2 μs** (`0 B`) | BouncyCastle `168.6 / 426.4 μs` (`10,369 / 8,754 B`) | **63.6× / 37.8× faster · Verify beats BC** |
 | `RSA-2048` Verify (`256 B`) | **33.0 μs** (`0 B`) | BCL `33.5 μs` (`56 B`) | **Parity, 0 B** |
 | `ECDSA P-256` Verify (`256 B`) | **328.0 μs** (`209 B`) | BCL `361.3 μs` (`266 B`) | **Parity, 21% less alloc** |
 | `Ascon-128a` Encrypt (`1024 B`) | **5.40 μs** (`0 B`) | — | **`64 B` in `0.86 μs` (`0 B`)** |
 
-> **Transparency:** Recent optimizations delivered **8.6×–71.6×** speedups across `ChaCha20-Poly1305`, `BLAKE2b`, `BLAKE3`, `Ed25519`, and `Ed448` while keeping `0 B/op`. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
+> **Transparency:** Waves 1–3 delivered **1.9×–71.6×** speedups across `AES-GCM`, `ChaCha20-Poly1305`, `BLAKE2b`, `BLAKE3`, `SHA3-256`, `Ed25519`, `Ed448`, `ML-KEM-768`, and `X-Wing` while keeping `0 B/op`. See [Optimization Results & Remaining Targets](docs/benchmarks.md#optimization-results-v160--post-baseline-main---job-short).
 
 ## Security Policy Levels
 
