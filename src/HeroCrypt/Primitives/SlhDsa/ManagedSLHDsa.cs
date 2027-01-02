@@ -2,6 +2,11 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+using ArmSha256 = System.Runtime.Intrinsics.Arm.Sha256;
+#endif
 using System.Security.Cryptography;
 using HeroCrypt.Primitives.Hybrid;
 using HeroCrypt.Primitives.Sha;
@@ -36,19 +41,6 @@ internal static class ManagedSLHDsa
     private const uint AdrsTypeForsRoots = 4;
     private const uint AdrsTypeWotsPrf = 5;
     private const uint AdrsTypeForsPrf = 6;
-
-    // SHA-256 round constants (FIPS 180-4)
-    private static readonly uint[] Sha256K =
-    [
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
-    ];
 
     // SHA-512 round constants (FIPS 180-4)
     private static readonly ulong[] Sha512K =
@@ -479,6 +471,24 @@ internal static class ManagedSLHDsa
         return new KeyState(p, publicKey.ToArray(), privateKey: null);
     }
 
+    internal static bool VerifyRaw(
+        SlhDsaCore.SecurityLevel level,
+        ReadOnlySpan<byte> publicKey,
+        ReadOnlySpan<byte> data,
+        ReadOnlySpan<byte> signature,
+        ReadOnlySpan<byte> context)
+    {
+        var p = Parameters.FromLevel(level);
+        if (publicKey.Length != p.PublicKeySize)
+        {
+            throw new ArgumentException(
+                $"SLH-DSA public key must be exactly {p.PublicKeySize} bytes.",
+                nameof(publicKey));
+        }
+
+        return Verify(p, publicKey, data, signature, context);
+    }
+
     internal static KeyState ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> spkiDer)
     {
         var (oid, rawPublicKey) = PqcPemHelper.DecodeSubjectPublicKeyInfo(spkiDer);
@@ -709,7 +719,17 @@ internal static class ManagedSLHDsa
 
         try
         {
-            for (var i = 0; i < len; i++)
+            var i = 0;
+#if NET8_0_OR_GREATER
+            if (!p.IsShake && Avx2.IsSupported)
+            {
+                for (; i + 8 <= len; i += 8)
+                {
+                    WotsPkGenBatch8Avx2(in ctx, skSeed, adrs, skAdrs, i, tmpSlice.Slice(i * n, 8 * n));
+                }
+            }
+#endif
+            for (; i < len; i++)
             {
                 SetChainAddress(skAdrs, (uint)i);
                 ComputePrf(in ctx, skSeed, skAdrs, skSlice);
@@ -1071,6 +1091,13 @@ internal static class ManagedSLHDsa
         Span<byte> output)
     {
         var n = ctx.Params.N;
+#if NET8_0_OR_GREATER
+        if (!ctx.Params.IsShake && height == 3 && Avx2.IsSupported)
+        {
+            ForsNodeHeight3Avx2(in ctx, skSeed, nodeIndex, adrs, output[..n]);
+            return;
+        }
+#endif
         if (height == 0)
         {
             Span<byte> sk = stackalloc byte[MaxN];
@@ -1341,66 +1368,45 @@ internal static class ManagedSLHDsa
         internal Sha512State PkSeedSha512;
         internal byte[]? ScratchPool;
         internal int WotsScratchLen;
-        internal int PrefixBlockLen;
-        internal uint[]? Sha256W;
         internal ulong[]? Sha512W;
-#if NET8_0_OR_GREATER
-        internal IncrementalHash? ReusableHash;
-#endif
 
         internal readonly Span<byte> WotsScratch => ScratchPool.AsSpan(0, WotsScratchLen);
-
-        internal readonly ReadOnlySpan<byte> PrefixBlock => ScratchPool.AsSpan(WotsScratchLen, PrefixBlockLen);
 
         internal static HashContext Create(Parameters p, ReadOnlySpan<byte> pkSeed)
         {
             var wotsLen = p.WotsLen * p.N;
-            var prefixLen = p.IsShake ? 0 : (p.UseSha512 ? 128 : 64);
-            var totalScratch = wotsLen + prefixLen;
-            var scratch = ArrayPool<byte>.Shared.Rent(totalScratch);
+            var scratch = ArrayPool<byte>.Shared.Rent(wotsLen);
 
             var ctx = new HashContext
             {
                 Params = p,
                 PkSeed = pkSeed,
                 ScratchPool = scratch,
-                WotsScratchLen = wotsLen,
-                PrefixBlockLen = prefixLen
+                WotsScratchLen = wotsLen
             };
 
             if (!p.IsShake)
             {
-                ctx.Sha256W = ArrayPool<uint>.Shared.Rent(64);
-
                 // Precompute 64-byte SHA-256 midstate for PK.seed || toByte(0, 64 - n)
                 Span<byte> block64 = stackalloc byte[64];
                 block64.Clear();
                 pkSeed.CopyTo(block64);
                 ctx.PkSeedSha256 = Sha256State.Initial;
-                Sha256CompressBlock(ref ctx.PkSeedSha256, block64, ctx.Sha256W.AsSpan(0, 64));
+                Sha256CompressBlock(ref ctx.PkSeedSha256, block64);
+                SecureMemoryOperations.SecureClear(block64);
 
                 if (p.UseSha512)
                 {
                     ctx.Sha512W = ArrayPool<ulong>.Shared.Rent(80);
 
                     // Precompute 128-byte SHA-512 midstate for PK.seed || toByte(0, 128 - n)
-                    var prefixSpan = scratch.AsSpan(wotsLen, 128);
-                    prefixSpan.Clear();
-                    pkSeed.CopyTo(prefixSpan);
+                    Span<byte> block128 = stackalloc byte[128];
+                    block128.Clear();
+                    pkSeed.CopyTo(block128);
                     ctx.PkSeedSha512 = Sha512State.Initial;
-                    Sha512CompressBlock(ref ctx.PkSeedSha512, prefixSpan, ctx.Sha512W.AsSpan(0, 80));
+                    Sha512CompressBlock(ref ctx.PkSeedSha512, block128, ctx.Sha512W.AsSpan(0, 80));
+                    SecureMemoryOperations.SecureClear(block128);
                 }
-                else
-                {
-                    block64.CopyTo(scratch.AsSpan(wotsLen, 64));
-                }
-
-                SecureMemoryOperations.SecureClear(block64);
-
-#if NET8_0_OR_GREATER
-                ctx.ReusableHash = IncrementalHash.CreateHash(
-                    p.UseSha512 ? HashAlgorithmName.SHA512 : HashAlgorithmName.SHA256);
-#endif
             }
 
             return ctx;
@@ -1411,23 +1417,11 @@ internal static class ManagedSLHDsa
             PkSeedSha256 = default;
             PkSeedSha512 = default;
 
-#if NET8_0_OR_GREATER
-            ReusableHash?.Dispose();
-            ReusableHash = null;
-#endif
-
             if (ScratchPool != null)
             {
-                SecureMemoryOperations.SecureClear(ScratchPool.AsSpan(0, WotsScratchLen + PrefixBlockLen));
+                SecureMemoryOperations.SecureClear(ScratchPool.AsSpan(0, WotsScratchLen));
                 ArrayPool<byte>.Shared.Return(ScratchPool);
                 ScratchPool = null;
-            }
-
-            if (Sha256W != null)
-            {
-                SecureMemoryOperations.SecureClear(MemoryMarshal.AsBytes(Sha256W.AsSpan(0, 64)));
-                ArrayPool<uint>.Shared.Return(Sha256W);
-                Sha256W = null;
             }
 
             if (Sha512W != null)
@@ -1453,7 +1447,7 @@ internal static class ManagedSLHDsa
         }
 
         // FIPS 205 §11.2: PRF ALWAYS uses SHA-256 for all SHA2 parameter sets
-        Sha256MidstateShort(in ctx, adrs, skSeed, output[..p.N]);
+        Sha256MidstateShort(in ctx, adrs, skSeed, output[..p.N], clearBlock: true);
     }
 
     private static void ComputeF(
@@ -1470,7 +1464,7 @@ internal static class ManagedSLHDsa
         }
 
         // FIPS 205 §11.2: F ALWAYS uses SHA-256 for all SHA2 parameter sets
-        Sha256MidstateShort(in ctx, adrs, input, output[..p.N]);
+        Sha256MidstateShort(in ctx, adrs, input, output[..p.N], clearBlock: false);
     }
 
     private static void ComputeH(
@@ -1492,7 +1486,7 @@ internal static class ManagedSLHDsa
         }
         else
         {
-            Sha256MidstateShort(in ctx, adrs, input, output[..p.N]);
+            Sha256MidstateShort(in ctx, adrs, input, output[..p.N], clearBlock: false);
         }
     }
 
@@ -1551,52 +1545,6 @@ internal static class ManagedSLHDsa
 
             return;
         }
-
-#if NET8_0_OR_GREATER
-        if (ctx.ReusableHash != null)
-        {
-            var blockSize = p.UseSha512 ? 128 : 64;
-            var hashSize = p.UseSha512 ? 64 : 32;
-            Span<byte> keyPad = stackalloc byte[blockSize];
-            Span<byte> innerHash = stackalloc byte[hashSize];
-            Span<byte> outerHash = stackalloc byte[hashSize];
-            try
-            {
-                keyPad.Clear();
-                skPrf.CopyTo(keyPad);
-                for (var i = 0; i < blockSize; i++)
-                {
-                    keyPad[i] ^= 0x36;
-                }
-
-                var hasher = ctx.ReusableHash;
-                hasher.AppendData(keyPad);
-                hasher.AppendData(optRand);
-                hasher.AppendData(domainPrefix);
-                hasher.AppendData(context);
-                hasher.AppendData(message);
-                hasher.TryGetHashAndReset(innerHash, out _);
-
-                for (var i = 0; i < blockSize; i++)
-                {
-                    keyPad[i] ^= 0x36 ^ 0x5C;
-                }
-
-                hasher.AppendData(keyPad);
-                hasher.AppendData(innerHash);
-                hasher.TryGetHashAndReset(outerHash, out _);
-
-                outerHash[..n].CopyTo(output[..n]);
-                return;
-            }
-            finally
-            {
-                SecureMemoryOperations.SecureClear(keyPad);
-                SecureMemoryOperations.SecureClear(innerHash);
-                SecureMemoryOperations.SecureClear(outerHash);
-            }
-        }
-#endif
 
         if (p.UseSha512)
         {
@@ -1745,39 +1693,6 @@ internal static class ManagedSLHDsa
 
             return;
         }
-
-#if NET8_0_OR_GREATER
-        if (ctx.ReusableHash != null)
-        {
-            var hashSize = p.UseSha512 ? 64 : 32;
-            Span<byte> innerDigest = stackalloc byte[hashSize];
-            Span<byte> mgfSeed = stackalloc byte[(2 * MaxN) + 64];
-            var seedLen = (2 * n) + hashSize;
-            var seedSlice = mgfSeed[..seedLen];
-            try
-            {
-                var hasher = ctx.ReusableHash;
-                hasher.AppendData(r);
-                hasher.AppendData(ctx.PkSeed);
-                hasher.AppendData(pkRoot);
-                hasher.AppendData(domainPrefix);
-                hasher.AppendData(context);
-                hasher.AppendData(message);
-                hasher.TryGetHashAndReset(innerDigest, out _);
-
-                r.CopyTo(seedSlice[..n]);
-                ctx.PkSeed.CopyTo(seedSlice.Slice(n, n));
-                innerDigest.CopyTo(seedSlice.Slice(2 * n, hashSize));
-                Mgf1Incremental(hasher, hashSize, seedSlice, output[..p.M]);
-                return;
-            }
-            finally
-            {
-                SecureMemoryOperations.SecureClear(innerDigest);
-                SecureMemoryOperations.SecureClear(seedSlice);
-            }
-        }
-#endif
 
         if (p.UseSha512)
         {
@@ -1932,7 +1847,6 @@ internal static class ManagedSLHDsa
     {
         var n = input.Length;
         Span<byte> block = stackalloc byte[64];
-        var w = ctx.Sha256W.AsSpan(0, 64);
         try
         {
             block.Clear();
@@ -1947,7 +1861,7 @@ internal static class ManagedSLHDsa
             {
                 BinaryPrimitives.WriteUInt32BigEndian(block.Slice(18, 4), (uint)j);
                 var state = ctx.PkSeedSha256;
-                Sha256CompressBlock(ref state, block, w);
+                Sha256CompressBlock(ref state, block);
                 WriteSha256Prefix(in state, block.Slice(CompressedAdrsSize, n));
             }
 
@@ -2030,7 +1944,8 @@ internal static class ManagedSLHDsa
         in HashContext ctx,
         ReadOnlySpan<byte> adrs,
         ReadOnlySpan<byte> input,
-        Span<byte> output)
+        Span<byte> output,
+        bool clearBlock)
     {
         Span<byte> block = stackalloc byte[64];
         try
@@ -2043,13 +1958,16 @@ internal static class ManagedSLHDsa
             BinaryPrimitives.WriteUInt64BigEndian(block.Slice(56, 8), (ulong)(64 + len) << 3);
 
             var state = ctx.PkSeedSha256;
-            Sha256CompressBlock(ref state, block, ctx.Sha256W.AsSpan(0, 64));
+            Sha256CompressBlock(ref state, block);
             WriteSha256Prefix(in state, output);
             state = default;
         }
         finally
         {
-            SecureMemoryOperations.SecureClear(block);
+            if (clearBlock)
+            {
+                SecureMemoryOperations.SecureClear(block);
+            }
         }
     }
 
@@ -2061,27 +1979,6 @@ internal static class ManagedSLHDsa
     {
         Span<byte> compressedAdrs = stackalloc byte[CompressedAdrsSize];
         Span<byte> digest = stackalloc byte[32];
-#if NET8_0_OR_GREATER
-        if (ctx.ReusableHash != null)
-        {
-            try
-            {
-                CompressAdrs(adrs, compressedAdrs);
-                var hasher = ctx.ReusableHash;
-                hasher.AppendData(ctx.PrefixBlock);
-                hasher.AppendData(compressedAdrs);
-                hasher.AppendData(input);
-                hasher.TryGetHashAndReset(digest, out _);
-                digest[..output.Length].CopyTo(output);
-                return;
-            }
-            finally
-            {
-                SecureMemoryOperations.SecureClear(compressedAdrs);
-                SecureMemoryOperations.SecureClear(digest);
-            }
-        }
-#endif
         var stream = Sha256Stream.FromMidstate(in ctx.PkSeedSha256, 64UL);
         try
         {
@@ -2139,27 +2036,6 @@ internal static class ManagedSLHDsa
     {
         Span<byte> compressedAdrs = stackalloc byte[CompressedAdrsSize];
         Span<byte> digest = stackalloc byte[64];
-#if NET8_0_OR_GREATER
-        if (ctx.ReusableHash != null)
-        {
-            try
-            {
-                CompressAdrs(adrs, compressedAdrs);
-                var hasher = ctx.ReusableHash;
-                hasher.AppendData(ctx.PrefixBlock);
-                hasher.AppendData(compressedAdrs);
-                hasher.AppendData(input);
-                hasher.TryGetHashAndReset(digest, out _);
-                digest[..output.Length].CopyTo(output);
-                return;
-            }
-            finally
-            {
-                SecureMemoryOperations.SecureClear(compressedAdrs);
-                SecureMemoryOperations.SecureClear(digest);
-            }
-        }
-#endif
         var stream = Sha512Stream.FromMidstate(in ctx.PkSeedSha512, 128UL);
         try
         {
@@ -2176,34 +2052,6 @@ internal static class ManagedSLHDsa
             SecureMemoryOperations.SecureClear(digest);
         }
     }
-
-#if NET8_0_OR_GREATER
-    private static void Mgf1Incremental(IncrementalHash hasher, int hashSize, ReadOnlySpan<byte> seed, Span<byte> output)
-    {
-        Span<byte> counterBytes = stackalloc byte[4];
-        Span<byte> digest = stackalloc byte[hashSize];
-        var offset = 0;
-        var counter = 0U;
-        try
-        {
-            while (offset < output.Length)
-            {
-                BinaryPrimitives.WriteUInt32BigEndian(counterBytes, counter++);
-                hasher.AppendData(seed);
-                hasher.AppendData(counterBytes);
-                hasher.TryGetHashAndReset(digest, out _);
-
-                var toCopy = Math.Min(hashSize, output.Length - offset);
-                digest[..toCopy].CopyTo(output.Slice(offset, toCopy));
-                offset += toCopy;
-            }
-        }
-        finally
-        {
-            SecureMemoryOperations.SecureClear(digest);
-        }
-    }
-#endif
 
     private static void Mgf1Sha256(ReadOnlySpan<byte> seed, Span<byte> output)
     {
@@ -2388,77 +2236,48 @@ internal static class ManagedSLHDsa
 
     private static void Sha256CompressBlock(ref Sha256State state, ReadOnlySpan<byte> block)
     {
-        Span<uint> w = stackalloc uint[64];
-        try
-        {
-            Sha256CompressBlock(ref state, block, w);
-        }
-        finally
-        {
-            w.Clear();
-        }
-    }
-
-    private static void Sha256CompressBlock(ref Sha256State state, ReadOnlySpan<byte> block, Span<uint> w)
-    {
 #if NET8_0_OR_GREATER
-        ref var wRef = ref MemoryMarshal.GetReference(w);
-        for (var i = 0; i < 16; i++)
+        if (ArmSha256.IsSupported)
         {
-            Unsafe.Add(ref wRef, i) = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(i << 2, 4));
+            Sha256CompressBlockArm(ref state, block);
+            return;
         }
 
-        for (var i = 16; i < 64; i++)
-        {
-            var w15 = Unsafe.Add(ref wRef, i - 15);
-            var w2 = Unsafe.Add(ref wRef, i - 2);
-            var s0 = RotR32(w15, 7) ^ RotR32(w15, 18) ^ (w15 >> 3);
-            var s1 = RotR32(w2, 17) ^ RotR32(w2, 19) ^ (w2 >> 10);
-            Unsafe.Add(ref wRef, i) = Unsafe.Add(ref wRef, i - 16) + s0 + Unsafe.Add(ref wRef, i - 7) + s1;
-        }
-
-        var a = state.H0;
-        var b = state.H1;
-        var c = state.H2;
-        var d = state.H3;
-        var e = state.H4;
-        var f = state.H5;
-        var g = state.H6;
-        var h = state.H7;
-
-        ref var kRef = ref MemoryMarshal.GetReference(Sha256K.AsSpan());
-        for (var i = 0; i < 64; i++)
-        {
-            var s1 = RotR32(e, 6) ^ RotR32(e, 11) ^ RotR32(e, 25);
-            var ch = (e & f) ^ (~e & g);
-            var temp1 = h + s1 + ch + Unsafe.Add(ref kRef, i) + Unsafe.Add(ref wRef, i);
-            var s0 = RotR32(a, 2) ^ RotR32(a, 13) ^ RotR32(a, 22);
-            var maj = (a & b) ^ (a & c) ^ (b & c);
-            var temp2 = s0 + maj;
-
-            h = g;
-            g = f;
-            f = e;
-            e = d + temp1;
-            d = c;
-            c = b;
-            b = a;
-            a = temp1 + temp2;
-        }
+        ref var blockRef = ref MemoryMarshal.GetReference(block);
+        var w0 = ReadUInt32BigEndianFast(ref blockRef, 0);
+        var w1 = ReadUInt32BigEndianFast(ref blockRef, 4);
+        var w2 = ReadUInt32BigEndianFast(ref blockRef, 8);
+        var w3 = ReadUInt32BigEndianFast(ref blockRef, 12);
+        var w4 = ReadUInt32BigEndianFast(ref blockRef, 16);
+        var w5 = ReadUInt32BigEndianFast(ref blockRef, 20);
+        var w6 = ReadUInt32BigEndianFast(ref blockRef, 24);
+        var w7 = ReadUInt32BigEndianFast(ref blockRef, 28);
+        var w8 = ReadUInt32BigEndianFast(ref blockRef, 32);
+        var w9 = ReadUInt32BigEndianFast(ref blockRef, 36);
+        var w10 = ReadUInt32BigEndianFast(ref blockRef, 40);
+        var w11 = ReadUInt32BigEndianFast(ref blockRef, 44);
+        var w12 = ReadUInt32BigEndianFast(ref blockRef, 48);
+        var w13 = ReadUInt32BigEndianFast(ref blockRef, 52);
+        var w14 = ReadUInt32BigEndianFast(ref blockRef, 56);
+        var w15 = ReadUInt32BigEndianFast(ref blockRef, 60);
 #else
-        for (var i = 0; i < 16; i++)
-        {
-            w[i] = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(i << 2, 4));
-        }
-
-        for (var i = 16; i < 64; i++)
-        {
-            var w15 = w[i - 15];
-            var w2 = w[i - 2];
-            var s0 = RotR32(w15, 7) ^ RotR32(w15, 18) ^ (w15 >> 3);
-            var s1 = RotR32(w2, 17) ^ RotR32(w2, 19) ^ (w2 >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
+        var w0 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(0, 4));
+        var w1 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(4, 4));
+        var w2 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(8, 4));
+        var w3 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(12, 4));
+        var w4 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(16, 4));
+        var w5 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(20, 4));
+        var w6 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(24, 4));
+        var w7 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(28, 4));
+        var w8 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(32, 4));
+        var w9 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(36, 4));
+        var w10 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(40, 4));
+        var w11 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(44, 4));
+        var w12 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(48, 4));
+        var w13 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(52, 4));
+        var w14 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(56, 4));
+        var w15 = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(60, 4));
+#endif
 
         var a = state.H0;
         var b = state.H1;
@@ -2469,26 +2288,85 @@ internal static class ManagedSLHDsa
         var g = state.H6;
         var h = state.H7;
 
-        var k = Sha256K;
-        for (var i = 0; i < 64; i++)
-        {
-            var s1 = RotR32(e, 6) ^ RotR32(e, 11) ^ RotR32(e, 25);
-            var ch = (e & f) ^ (~e & g);
-            var temp1 = h + s1 + ch + k[i] + w[i];
-            var s0 = RotR32(a, 2) ^ RotR32(a, 13) ^ RotR32(a, 22);
-            var maj = (a & b) ^ (a & c) ^ (b & c);
-            var temp2 = s0 + maj;
+        // Rounds 0..7
+        Sha256Step(a, b, c, ref d, e, f, g, ref h, 0x428a2f98u, w0);
+        Sha256Step(h, a, b, ref c, d, e, f, ref g, 0x71374491u, w1);
+        Sha256Step(g, h, a, ref b, c, d, e, ref f, 0xb5c0fbcfu, w2);
+        Sha256Step(f, g, h, ref a, b, c, d, ref e, 0xe9b5dba5u, w3);
+        Sha256Step(e, f, g, ref h, a, b, c, ref d, 0x3956c25bu, w4);
+        Sha256Step(d, e, f, ref g, h, a, b, ref c, 0x59f111f1u, w5);
+        Sha256Step(c, d, e, ref f, g, h, a, ref b, 0x923f82a4u, w6);
+        Sha256Step(b, c, d, ref e, f, g, h, ref a, 0xab1c5ed5u, w7);
 
-            h = g;
-            g = f;
-            f = e;
-            e = d + temp1;
-            d = c;
-            c = b;
-            b = a;
-            a = temp1 + temp2;
-        }
-#endif
+        // Rounds 8..15
+        Sha256Step(a, b, c, ref d, e, f, g, ref h, 0xd807aa98u, w8);
+        Sha256Step(h, a, b, ref c, d, e, f, ref g, 0x12835b01u, w9);
+        Sha256Step(g, h, a, ref b, c, d, e, ref f, 0x243185beu, w10);
+        Sha256Step(f, g, h, ref a, b, c, d, ref e, 0x550c7dc3u, w11);
+        Sha256Step(e, f, g, ref h, a, b, c, ref d, 0x72be5d74u, w12);
+        Sha256Step(d, e, f, ref g, h, a, b, ref c, 0x80deb1feu, w13);
+        Sha256Step(c, d, e, ref f, g, h, a, ref b, 0x9bdc06a7u, w14);
+        Sha256Step(b, c, d, ref e, f, g, h, ref a, 0xc19bf174u, w15);
+
+        // Rounds 16..23
+        w0 = Sha256Schedule(w0, w1, w9, w14); Sha256Step(a, b, c, ref d, e, f, g, ref h, 0xe49b69c1u, w0);
+        w1 = Sha256Schedule(w1, w2, w10, w15); Sha256Step(h, a, b, ref c, d, e, f, ref g, 0xefbe4786u, w1);
+        w2 = Sha256Schedule(w2, w3, w11, w0); Sha256Step(g, h, a, ref b, c, d, e, ref f, 0x0fc19dc6u, w2);
+        w3 = Sha256Schedule(w3, w4, w12, w1); Sha256Step(f, g, h, ref a, b, c, d, ref e, 0x240ca1ccu, w3);
+        w4 = Sha256Schedule(w4, w5, w13, w2); Sha256Step(e, f, g, ref h, a, b, c, ref d, 0x2de92c6fu, w4);
+        w5 = Sha256Schedule(w5, w6, w14, w3); Sha256Step(d, e, f, ref g, h, a, b, ref c, 0x4a7484aau, w5);
+        w6 = Sha256Schedule(w6, w7, w15, w4); Sha256Step(c, d, e, ref f, g, h, a, ref b, 0x5cb0a9dcu, w6);
+        w7 = Sha256Schedule(w7, w8, w0, w5); Sha256Step(b, c, d, ref e, f, g, h, ref a, 0x76f988dau, w7);
+
+        // Rounds 24..31
+        w8 = Sha256Schedule(w8, w9, w1, w6); Sha256Step(a, b, c, ref d, e, f, g, ref h, 0x983e5152u, w8);
+        w9 = Sha256Schedule(w9, w10, w2, w7); Sha256Step(h, a, b, ref c, d, e, f, ref g, 0xa831c66du, w9);
+        w10 = Sha256Schedule(w10, w11, w3, w8); Sha256Step(g, h, a, ref b, c, d, e, ref f, 0xb00327c8u, w10);
+        w11 = Sha256Schedule(w11, w12, w4, w9); Sha256Step(f, g, h, ref a, b, c, d, ref e, 0xbf597fc7u, w11);
+        w12 = Sha256Schedule(w12, w13, w5, w10); Sha256Step(e, f, g, ref h, a, b, c, ref d, 0xc6e00bf3u, w12);
+        w13 = Sha256Schedule(w13, w14, w6, w11); Sha256Step(d, e, f, ref g, h, a, b, ref c, 0xd5a79147u, w13);
+        w14 = Sha256Schedule(w14, w15, w7, w12); Sha256Step(c, d, e, ref f, g, h, a, ref b, 0x06ca6351u, w14);
+        w15 = Sha256Schedule(w15, w0, w8, w13); Sha256Step(b, c, d, ref e, f, g, h, ref a, 0x14292967u, w15);
+
+        // Rounds 32..39
+        w0 = Sha256Schedule(w0, w1, w9, w14); Sha256Step(a, b, c, ref d, e, f, g, ref h, 0x27b70a85u, w0);
+        w1 = Sha256Schedule(w1, w2, w10, w15); Sha256Step(h, a, b, ref c, d, e, f, ref g, 0x2e1b2138u, w1);
+        w2 = Sha256Schedule(w2, w3, w11, w0); Sha256Step(g, h, a, ref b, c, d, e, ref f, 0x4d2c6dfcu, w2);
+        w3 = Sha256Schedule(w3, w4, w12, w1); Sha256Step(f, g, h, ref a, b, c, d, ref e, 0x53380d13u, w3);
+        w4 = Sha256Schedule(w4, w5, w13, w2); Sha256Step(e, f, g, ref h, a, b, c, ref d, 0x650a7354u, w4);
+        w5 = Sha256Schedule(w5, w6, w14, w3); Sha256Step(d, e, f, ref g, h, a, b, ref c, 0x766a0abbu, w5);
+        w6 = Sha256Schedule(w6, w7, w15, w4); Sha256Step(c, d, e, ref f, g, h, a, ref b, 0x81c2c92eu, w6);
+        w7 = Sha256Schedule(w7, w8, w0, w5); Sha256Step(b, c, d, ref e, f, g, h, ref a, 0x92722c85u, w7);
+
+        // Rounds 40..47
+        w8 = Sha256Schedule(w8, w9, w1, w6); Sha256Step(a, b, c, ref d, e, f, g, ref h, 0xa2bfe8a1u, w8);
+        w9 = Sha256Schedule(w9, w10, w2, w7); Sha256Step(h, a, b, ref c, d, e, f, ref g, 0xa81a664bu, w9);
+        w10 = Sha256Schedule(w10, w11, w3, w8); Sha256Step(g, h, a, ref b, c, d, e, ref f, 0xc24b8b70u, w10);
+        w11 = Sha256Schedule(w11, w12, w4, w9); Sha256Step(f, g, h, ref a, b, c, d, ref e, 0xc76c51a3u, w11);
+        w12 = Sha256Schedule(w12, w13, w5, w10); Sha256Step(e, f, g, ref h, a, b, c, ref d, 0xd192e819u, w12);
+        w13 = Sha256Schedule(w13, w14, w6, w11); Sha256Step(d, e, f, ref g, h, a, b, ref c, 0xd6990624u, w13);
+        w14 = Sha256Schedule(w14, w15, w7, w12); Sha256Step(c, d, e, ref f, g, h, a, ref b, 0xf40e3585u, w14);
+        w15 = Sha256Schedule(w15, w0, w8, w13); Sha256Step(b, c, d, ref e, f, g, h, ref a, 0x106aa070u, w15);
+
+        // Rounds 48..55
+        w0 = Sha256Schedule(w0, w1, w9, w14); Sha256Step(a, b, c, ref d, e, f, g, ref h, 0x19a4c116u, w0);
+        w1 = Sha256Schedule(w1, w2, w10, w15); Sha256Step(h, a, b, ref c, d, e, f, ref g, 0x1e376c08u, w1);
+        w2 = Sha256Schedule(w2, w3, w11, w0); Sha256Step(g, h, a, ref b, c, d, e, ref f, 0x2748774cu, w2);
+        w3 = Sha256Schedule(w3, w4, w12, w1); Sha256Step(f, g, h, ref a, b, c, d, ref e, 0x34b0bcb5u, w3);
+        w4 = Sha256Schedule(w4, w5, w13, w2); Sha256Step(e, f, g, ref h, a, b, c, ref d, 0x391c0cb3u, w4);
+        w5 = Sha256Schedule(w5, w6, w14, w3); Sha256Step(d, e, f, ref g, h, a, b, ref c, 0x4ed8aa4au, w5);
+        w6 = Sha256Schedule(w6, w7, w15, w4); Sha256Step(c, d, e, ref f, g, h, a, ref b, 0x5b9cca4fu, w6);
+        w7 = Sha256Schedule(w7, w8, w0, w5); Sha256Step(b, c, d, ref e, f, g, h, ref a, 0x682e6ff3u, w7);
+
+        // Rounds 56..63
+        w8 = Sha256Schedule(w8, w9, w1, w6); Sha256Step(a, b, c, ref d, e, f, g, ref h, 0x748f82eeu, w8);
+        w9 = Sha256Schedule(w9, w10, w2, w7); Sha256Step(h, a, b, ref c, d, e, f, ref g, 0x78a5636fu, w9);
+        w10 = Sha256Schedule(w10, w11, w3, w8); Sha256Step(g, h, a, ref b, c, d, e, ref f, 0x84c87814u, w10);
+        w11 = Sha256Schedule(w11, w12, w4, w9); Sha256Step(f, g, h, ref a, b, c, d, ref e, 0x8cc70208u, w11);
+        w12 = Sha256Schedule(w12, w13, w5, w10); Sha256Step(e, f, g, ref h, a, b, c, ref d, 0x90befffau, w12);
+        w13 = Sha256Schedule(w13, w14, w6, w11); Sha256Step(d, e, f, ref g, h, a, b, ref c, 0xa4506cebu, w13);
+        w14 = Sha256Schedule(w14, w15, w7, w12); Sha256Step(c, d, e, ref f, g, h, a, ref b, 0xbef9a3f7u, w14);
+        w15 = Sha256Schedule(w15, w0, w8, w13); Sha256Step(b, c, d, ref e, f, g, h, ref a, 0xc67178f2u, w15);
 
         state.H0 += a;
         state.H1 += b;
@@ -2499,6 +2377,495 @@ internal static class ManagedSLHDsa
         state.H6 += g;
         state.H7 += h;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sha256Step(
+        uint a, uint b, uint c, ref uint d, uint e, uint f, uint g, ref uint h,
+        uint k, uint w)
+    {
+        var s1 = RotR32(e, 6) ^ RotR32(e, 11) ^ RotR32(e, 25);
+        var ch = (e & f) ^ (~e & g);
+        var temp1 = h + s1 + ch + k + w;
+        var s0 = RotR32(a, 2) ^ RotR32(a, 13) ^ RotR32(a, 22);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        d += temp1;
+        h = temp1 + s0 + maj;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Sha256Schedule(uint w0, uint w1, uint w9, uint w14)
+    {
+        var s0 = RotR32(w1, 7) ^ RotR32(w1, 18) ^ (w1 >> 3);
+        var s1 = RotR32(w14, 17) ^ RotR32(w14, 19) ^ (w14 >> 10);
+        return w0 + s0 + w9 + s1;
+    }
+
+#if NET8_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ReadUInt32BigEndianFast(ref byte source, nuint offset)
+    {
+        var value = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, offset));
+        return BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
+    }
+
+    private static void Sha256CompressBlockArm(ref Sha256State state, ReadOnlySpan<byte> block)
+    {
+        ref var blockRef = ref MemoryMarshal.GetReference(block);
+        var abcdInit = Vector128.Create(state.H0, state.H1, state.H2, state.H3);
+        var efghInit = Vector128.Create(state.H4, state.H5, state.H6, state.H7);
+        var abcd = abcdInit;
+        var efgh = efghInit;
+
+        var msg0 = Vector128.Create(
+            ReadUInt32BigEndianFast(ref blockRef, 0),
+            ReadUInt32BigEndianFast(ref blockRef, 4),
+            ReadUInt32BigEndianFast(ref blockRef, 8),
+            ReadUInt32BigEndianFast(ref blockRef, 12));
+        var msg1 = Vector128.Create(
+            ReadUInt32BigEndianFast(ref blockRef, 16),
+            ReadUInt32BigEndianFast(ref blockRef, 20),
+            ReadUInt32BigEndianFast(ref blockRef, 24),
+            ReadUInt32BigEndianFast(ref blockRef, 28));
+        var msg2 = Vector128.Create(
+            ReadUInt32BigEndianFast(ref blockRef, 32),
+            ReadUInt32BigEndianFast(ref blockRef, 36),
+            ReadUInt32BigEndianFast(ref blockRef, 40),
+            ReadUInt32BigEndianFast(ref blockRef, 44));
+        var msg3 = Vector128.Create(
+            ReadUInt32BigEndianFast(ref blockRef, 48),
+            ReadUInt32BigEndianFast(ref blockRef, 52),
+            ReadUInt32BigEndianFast(ref blockRef, 56),
+            ReadUInt32BigEndianFast(ref blockRef, 60));
+
+        // Rounds 0..15
+        ArmSha256Group(ref abcd, ref efgh, msg0 + Vector128.Create(0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u));
+        ArmSha256Group(ref abcd, ref efgh, msg1 + Vector128.Create(0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u));
+        ArmSha256Group(ref abcd, ref efgh, msg2 + Vector128.Create(0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u));
+        ArmSha256Group(ref abcd, ref efgh, msg3 + Vector128.Create(0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u));
+
+        // Rounds 16..31
+        msg0 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg0, msg1), msg2, msg3);
+        ArmSha256Group(ref abcd, ref efgh, msg0 + Vector128.Create(0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu));
+        msg1 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg1, msg2), msg3, msg0);
+        ArmSha256Group(ref abcd, ref efgh, msg1 + Vector128.Create(0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau));
+        msg2 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg2, msg3), msg0, msg1);
+        ArmSha256Group(ref abcd, ref efgh, msg2 + Vector128.Create(0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u));
+        msg3 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg3, msg0), msg1, msg2);
+        ArmSha256Group(ref abcd, ref efgh, msg3 + Vector128.Create(0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u));
+
+        // Rounds 32..47
+        msg0 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg0, msg1), msg2, msg3);
+        ArmSha256Group(ref abcd, ref efgh, msg0 + Vector128.Create(0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u));
+        msg1 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg1, msg2), msg3, msg0);
+        ArmSha256Group(ref abcd, ref efgh, msg1 + Vector128.Create(0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u));
+        msg2 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg2, msg3), msg0, msg1);
+        ArmSha256Group(ref abcd, ref efgh, msg2 + Vector128.Create(0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u));
+        msg3 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg3, msg0), msg1, msg2);
+        ArmSha256Group(ref abcd, ref efgh, msg3 + Vector128.Create(0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u));
+
+        // Rounds 48..63
+        msg0 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg0, msg1), msg2, msg3);
+        ArmSha256Group(ref abcd, ref efgh, msg0 + Vector128.Create(0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u));
+        msg1 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg1, msg2), msg3, msg0);
+        ArmSha256Group(ref abcd, ref efgh, msg1 + Vector128.Create(0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u));
+        msg2 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg2, msg3), msg0, msg1);
+        ArmSha256Group(ref abcd, ref efgh, msg2 + Vector128.Create(0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u));
+        msg3 = ArmSha256.ScheduleUpdate1(ArmSha256.ScheduleUpdate0(msg3, msg0), msg1, msg2);
+        ArmSha256Group(ref abcd, ref efgh, msg3 + Vector128.Create(0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u));
+
+        abcd += abcdInit;
+        efgh += efghInit;
+
+        state.H0 = abcd.GetElement(0);
+        state.H1 = abcd.GetElement(1);
+        state.H2 = abcd.GetElement(2);
+        state.H3 = abcd.GetElement(3);
+        state.H4 = efgh.GetElement(0);
+        state.H5 = efgh.GetElement(1);
+        state.H6 = efgh.GetElement(2);
+        state.H7 = efgh.GetElement(3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ArmSha256Group(ref Vector128<uint> abcd, ref Vector128<uint> efgh, Vector128<uint> wk)
+    {
+        var prev = abcd;
+        abcd = ArmSha256.HashUpdate1(abcd, efgh, wk);
+        efgh = ArmSha256.HashUpdate2(efgh, prev, wk);
+    }
+
+    private static void WotsPkGenBatch8Avx2(
+        in HashContext ctx,
+        ReadOnlySpan<byte> skSeed,
+        ReadOnlySpan<byte> adrs,
+        ReadOnlySpan<byte> skAdrs,
+        int startChain,
+        Span<byte> output)
+    {
+        var n = ctx.Params.N;
+        var words = n >> 2; // 4, 6, or 8
+
+        Span<byte> cPrf = stackalloc byte[CompressedAdrsSize];
+        Span<byte> cHash = stackalloc byte[CompressedAdrsSize];
+        CompressAdrs(skAdrs, cPrf);
+        CompressAdrs(adrs, cHash);
+
+        var w0 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(0, 4)));
+        var w1 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(4, 4)));
+        var w2Prf = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(8, 4)));
+        var w2Hash = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cHash.Slice(8, 4)));
+        var w3 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(12, 4)));
+        var w4 = Vector256.Create(
+            (uint)startChain << 16,
+            (uint)(startChain + 1) << 16,
+            (uint)(startChain + 2) << 16,
+            (uint)(startChain + 3) << 16,
+            (uint)(startChain + 4) << 16,
+            (uint)(startChain + 5) << 16,
+            (uint)(startChain + 6) << 16,
+            (uint)(startChain + 7) << 16);
+        var w15 = Vector256.Create((uint)((64 + CompressedAdrsSize + n) << 3));
+
+        // Broadcast skSeed words
+        var s0 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(0, 4)));
+        var s1 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(4, 4)));
+        var s2 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(8, 4)));
+        var s3 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(12, 4)));
+        var s4 = words >= 6 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(16, 4))) : Vector256<uint>.Zero;
+        var s5 = words >= 6 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(20, 4))) : Vector256<uint>.Zero;
+        var s6 = words == 8 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(24, 4))) : Vector256<uint>.Zero;
+        var s7 = words == 8 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(28, 4))) : Vector256<uint>.Zero;
+
+        // PRF for all 8 chains in parallel
+        PackAndCompress8(in ctx.PkSeedSha256, w0, w1, w2Prf, w3, w4, Vector256<uint>.Zero,
+            s0, s1, s2, s3, s4, s5, s6, s7, words, w15,
+            out var h0, out var h1, out var h2, out var h3, out var h4, out var h5, out var h6, out var h7);
+
+        // 15 chain steps for all 8 chains in parallel
+        for (uint j = 0; j < W - 1; j++)
+        {
+            var lo16 = Vector256.Create(j << 16);
+            PackAndCompress8(in ctx.PkSeedSha256, w0, w1, w2Hash, w3, w4, lo16,
+                h0, h1, h2, h3, h4, h5, h6, h7, words, w15,
+                out h0, out h1, out h2, out h3, out h4, out h5, out h6, out h7);
+        }
+
+        ExtractBatch8Output(h0, h1, h2, h3, h4, h5, h6, h7, n, output);
+    }
+
+    private static void ForsNodeHeight3Avx2(
+        in HashContext ctx,
+        ReadOnlySpan<byte> skSeed,
+        uint nodeIndex,
+        Span<byte> adrs,
+        Span<byte> output)
+    {
+        var n = ctx.Params.N;
+        var words = n >> 2;
+        var baseLeaf = nodeIndex << 3;
+
+        Span<byte> skAdrs = stackalloc byte[AdrsSize];
+        adrs.CopyTo(skAdrs);
+        SetTypeAndClear(skAdrs, AdrsTypeForsPrf);
+        SetKeyPairAddress(skAdrs, GetKeyPairAddress(adrs));
+        SetTreeHeight(adrs, 0);
+
+        Span<byte> cPrf = stackalloc byte[CompressedAdrsSize];
+        Span<byte> cTree = stackalloc byte[CompressedAdrsSize];
+        CompressAdrs(skAdrs, cPrf);
+        CompressAdrs(adrs, cTree);
+
+        var w0 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(0, 4)));
+        var w1 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(4, 4)));
+        var w2Prf = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(8, 4)));
+        var w2Tree = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cTree.Slice(8, 4)));
+        var w3 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(cPrf.Slice(12, 4)));
+        var w4 = Vector256.Create(
+            (baseLeaf + 0U) >> 16,
+            (baseLeaf + 1U) >> 16,
+            (baseLeaf + 2U) >> 16,
+            (baseLeaf + 3U) >> 16,
+            (baseLeaf + 4U) >> 16,
+            (baseLeaf + 5U) >> 16,
+            (baseLeaf + 6U) >> 16,
+            (baseLeaf + 7U) >> 16);
+        var lo16 = Vector256.Create(
+            (baseLeaf + 0U) << 16,
+            (baseLeaf + 1U) << 16,
+            (baseLeaf + 2U) << 16,
+            (baseLeaf + 3U) << 16,
+            (baseLeaf + 4U) << 16,
+            (baseLeaf + 5U) << 16,
+            (baseLeaf + 6U) << 16,
+            (baseLeaf + 7U) << 16);
+        var w15 = Vector256.Create((uint)((64 + CompressedAdrsSize + n) << 3));
+
+        var s0 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(0, 4)));
+        var s1 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(4, 4)));
+        var s2 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(8, 4)));
+        var s3 = Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(12, 4)));
+        var s4 = words >= 6 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(16, 4))) : Vector256<uint>.Zero;
+        var s5 = words >= 6 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(20, 4))) : Vector256<uint>.Zero;
+        var s6 = words == 8 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(24, 4))) : Vector256<uint>.Zero;
+        var s7 = words == 8 ? Vector256.Create(BinaryPrimitives.ReadUInt32BigEndian(skSeed.Slice(28, 4))) : Vector256<uint>.Zero;
+
+        // 8 FORS PRF secret values in parallel
+        PackAndCompress8(in ctx.PkSeedSha256, w0, w1, w2Prf, w3, w4, lo16,
+            s0, s1, s2, s3, s4, s5, s6, s7, words, w15,
+            out var h0, out var h1, out var h2, out var h3, out var h4, out var h5, out var h6, out var h7);
+
+        // 8 FORS leaf hashes F in parallel
+        PackAndCompress8(in ctx.PkSeedSha256, w0, w1, w2Tree, w3, w4, lo16,
+            h0, h1, h2, h3, h4, h5, h6, h7, words, w15,
+            out h0, out h1, out h2, out h3, out h4, out h5, out h6, out h7);
+
+        Span<byte> leaves = stackalloc byte[8 * MaxN];
+        var leavesSlice = leaves[..(8 * n)];
+        ExtractBatch8Output(h0, h1, h2, h3, h4, h5, h6, h7, n, leavesSlice);
+
+        Span<byte> level1 = stackalloc byte[4 * MaxN];
+        var level1Slice = level1[..(4 * n)];
+        Span<byte> level2 = stackalloc byte[2 * MaxN];
+        var level2Slice = level2[..(2 * n)];
+
+        // 4 height-1 nodes
+        SetTreeHeight(adrs, 1);
+        for (uint i = 0; i < 4; i++)
+        {
+            SetTreeIndex(adrs, (nodeIndex << 2) + i);
+            ComputeH(in ctx, adrs, leavesSlice.Slice((int)i * 2 * n, 2 * n), level1Slice.Slice((int)i * n, n));
+        }
+
+        // 2 height-2 nodes
+        SetTreeHeight(adrs, 2);
+        for (uint i = 0; i < 2; i++)
+        {
+            SetTreeIndex(adrs, (nodeIndex << 1) + i);
+            ComputeH(in ctx, adrs, level1Slice.Slice((int)i * 2 * n, 2 * n), level2Slice.Slice((int)i * n, n));
+        }
+
+        // 1 height-3 root
+        SetTreeHeight(adrs, 3);
+        SetTreeIndex(adrs, nodeIndex);
+        ComputeH(in ctx, adrs, level2Slice, output[..n]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PackAndCompress8(
+        in Sha256State midstate,
+        Vector256<uint> w0,
+        Vector256<uint> w1,
+        Vector256<uint> w2,
+        Vector256<uint> w3,
+        Vector256<uint> w4,
+        Vector256<uint> lo16,
+        Vector256<uint> in0,
+        Vector256<uint> in1,
+        Vector256<uint> in2,
+        Vector256<uint> in3,
+        Vector256<uint> in4,
+        Vector256<uint> in5,
+        Vector256<uint> in6,
+        Vector256<uint> in7,
+        int words,
+        Vector256<uint> w15,
+        out Vector256<uint> h0,
+        out Vector256<uint> h1,
+        out Vector256<uint> h2,
+        out Vector256<uint> h3,
+        out Vector256<uint> h4,
+        out Vector256<uint> h5,
+        out Vector256<uint> h6,
+        out Vector256<uint> h7)
+    {
+        var pad = Vector256.Create(0x8000u);
+        var w5 = lo16 | Vector256.ShiftRightLogical(in0, 16);
+        var w6 = Vector256.ShiftLeft(in0, 16) | Vector256.ShiftRightLogical(in1, 16);
+        var w7 = Vector256.ShiftLeft(in1, 16) | Vector256.ShiftRightLogical(in2, 16);
+        var w8 = Vector256.ShiftLeft(in2, 16) | Vector256.ShiftRightLogical(in3, 16);
+        Vector256<uint> w9, w10, w11, w12, w13;
+        if (words == 4)
+        {
+            w9 = Vector256.ShiftLeft(in3, 16) | pad;
+            w10 = Vector256<uint>.Zero;
+            w11 = Vector256<uint>.Zero;
+            w12 = Vector256<uint>.Zero;
+            w13 = Vector256<uint>.Zero;
+        }
+        else if (words == 6)
+        {
+            w9 = Vector256.ShiftLeft(in3, 16) | Vector256.ShiftRightLogical(in4, 16);
+            w10 = Vector256.ShiftLeft(in4, 16) | Vector256.ShiftRightLogical(in5, 16);
+            w11 = Vector256.ShiftLeft(in5, 16) | pad;
+            w12 = Vector256<uint>.Zero;
+            w13 = Vector256<uint>.Zero;
+        }
+        else
+        {
+            w9 = Vector256.ShiftLeft(in3, 16) | Vector256.ShiftRightLogical(in4, 16);
+            w10 = Vector256.ShiftLeft(in4, 16) | Vector256.ShiftRightLogical(in5, 16);
+            w11 = Vector256.ShiftLeft(in5, 16) | Vector256.ShiftRightLogical(in6, 16);
+            w12 = Vector256.ShiftLeft(in6, 16) | Vector256.ShiftRightLogical(in7, 16);
+            w13 = Vector256.ShiftLeft(in7, 16) | pad;
+        }
+
+        Sha256CompressBlock8(
+            in midstate,
+            w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, Vector256<uint>.Zero, w15,
+            out h0, out h1, out h2, out h3, out h4, out h5, out h6, out h7);
+    }
+
+    private static void ExtractBatch8Output(
+        Vector256<uint> h0, Vector256<uint> h1, Vector256<uint> h2, Vector256<uint> h3,
+        Vector256<uint> h4, Vector256<uint> h5, Vector256<uint> h6, Vector256<uint> h7,
+        int n,
+        Span<byte> output)
+    {
+        for (var lane = 0; lane < 8; lane++)
+        {
+            var dest = output.Slice(lane * n, n);
+            BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(0, 4), h0.GetElement(lane));
+            BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(4, 4), h1.GetElement(lane));
+            BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(8, 4), h2.GetElement(lane));
+            BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(12, 4), h3.GetElement(lane));
+            if (n >= 24)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(16, 4), h4.GetElement(lane));
+                BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(20, 4), h5.GetElement(lane));
+                if (n >= 32)
+                {
+                    BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(24, 4), h6.GetElement(lane));
+                    BinaryPrimitives.WriteUInt32BigEndian(dest.Slice(28, 4), h7.GetElement(lane));
+                }
+            }
+        }
+    }
+
+    private static void Sha256CompressBlock8(
+        in Sha256State midstate,
+        Vector256<uint> w0, Vector256<uint> w1, Vector256<uint> w2, Vector256<uint> w3,
+        Vector256<uint> w4, Vector256<uint> w5, Vector256<uint> w6, Vector256<uint> w7,
+        Vector256<uint> w8, Vector256<uint> w9, Vector256<uint> w10, Vector256<uint> w11,
+        Vector256<uint> w12, Vector256<uint> w13, Vector256<uint> w14, Vector256<uint> w15,
+        out Vector256<uint> h0, out Vector256<uint> h1, out Vector256<uint> h2, out Vector256<uint> h3,
+        out Vector256<uint> h4, out Vector256<uint> h5, out Vector256<uint> h6, out Vector256<uint> h7)
+    {
+        var initA = Vector256.Create(midstate.H0);
+        var initB = Vector256.Create(midstate.H1);
+        var initC = Vector256.Create(midstate.H2);
+        var initD = Vector256.Create(midstate.H3);
+        var initE = Vector256.Create(midstate.H4);
+        var initF = Vector256.Create(midstate.H5);
+        var initG = Vector256.Create(midstate.H6);
+        var initH = Vector256.Create(midstate.H7);
+
+        var a = initA; var b = initB; var c = initC; var d = initD;
+        var e = initE; var f = initF; var g = initG; var h = initH;
+
+        // Rounds 0..15
+        Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0x428a2f98u, w0);
+        Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0x71374491u, w1);
+        Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0xb5c0fbcfu, w2);
+        Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0xe9b5dba5u, w3);
+        Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0x3956c25bu, w4);
+        Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0x59f111f1u, w5);
+        Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0x923f82a4u, w6);
+        Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0xab1c5ed5u, w7);
+        Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0xd807aa98u, w8);
+        Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0x12835b01u, w9);
+        Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0x243185beu, w10);
+        Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0x550c7dc3u, w11);
+        Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0x72be5d74u, w12);
+        Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0x80deb1feu, w13);
+        Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0x9bdc06a7u, w14);
+        Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0xc19bf174u, w15);
+
+        // Rounds 16..31
+        w0 = Sha256Schedule8(w0, w1, w9, w14); Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0xe49b69c1u, w0);
+        w1 = Sha256Schedule8(w1, w2, w10, w15); Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0xefbe4786u, w1);
+        w2 = Sha256Schedule8(w2, w3, w11, w0); Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0x0fc19dc6u, w2);
+        w3 = Sha256Schedule8(w3, w4, w12, w1); Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0x240ca1ccu, w3);
+        w4 = Sha256Schedule8(w4, w5, w13, w2); Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0x2de92c6fu, w4);
+        w5 = Sha256Schedule8(w5, w6, w14, w3); Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0x4a7484aau, w5);
+        w6 = Sha256Schedule8(w6, w7, w15, w4); Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0x5cb0a9dcu, w6);
+        w7 = Sha256Schedule8(w7, w8, w0, w5); Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0x76f988dau, w7);
+        w8 = Sha256Schedule8(w8, w9, w1, w6); Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0x983e5152u, w8);
+        w9 = Sha256Schedule8(w9, w10, w2, w7); Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0xa831c66du, w9);
+        w10 = Sha256Schedule8(w10, w11, w3, w8); Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0xb00327c8u, w10);
+        w11 = Sha256Schedule8(w11, w12, w4, w9); Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0xbf597fc7u, w11);
+        w12 = Sha256Schedule8(w12, w13, w5, w10); Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0xc6e00bf3u, w12);
+        w13 = Sha256Schedule8(w13, w14, w6, w11); Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0xd5a79147u, w13);
+        w14 = Sha256Schedule8(w14, w15, w7, w12); Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0x06ca6351u, w14);
+        w15 = Sha256Schedule8(w15, w0, w8, w13); Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0x14292967u, w15);
+
+        // Rounds 32..47
+        w0 = Sha256Schedule8(w0, w1, w9, w14); Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0x27b70a85u, w0);
+        w1 = Sha256Schedule8(w1, w2, w10, w15); Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0x2e1b2138u, w1);
+        w2 = Sha256Schedule8(w2, w3, w11, w0); Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0x4d2c6dfcu, w2);
+        w3 = Sha256Schedule8(w3, w4, w12, w1); Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0x53380d13u, w3);
+        w4 = Sha256Schedule8(w4, w5, w13, w2); Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0x650a7354u, w4);
+        w5 = Sha256Schedule8(w5, w6, w14, w3); Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0x766a0abbu, w5);
+        w6 = Sha256Schedule8(w6, w7, w15, w4); Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0x81c2c92eu, w6);
+        w7 = Sha256Schedule8(w7, w8, w0, w5); Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0x92722c85u, w7);
+        w8 = Sha256Schedule8(w8, w9, w1, w6); Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0xa2bfe8a1u, w8);
+        w9 = Sha256Schedule8(w9, w10, w2, w7); Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0xa81a664bu, w9);
+        w10 = Sha256Schedule8(w10, w11, w3, w8); Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0xc24b8b70u, w10);
+        w11 = Sha256Schedule8(w11, w12, w4, w9); Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0xc76c51a3u, w11);
+        w12 = Sha256Schedule8(w12, w13, w5, w10); Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0xd192e819u, w12);
+        w13 = Sha256Schedule8(w13, w14, w6, w11); Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0xd6990624u, w13);
+        w14 = Sha256Schedule8(w14, w15, w7, w12); Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0xf40e3585u, w14);
+        w15 = Sha256Schedule8(w15, w0, w8, w13); Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0x106aa070u, w15);
+
+        // Rounds 48..63
+        w0 = Sha256Schedule8(w0, w1, w9, w14); Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0x19a4c116u, w0);
+        w1 = Sha256Schedule8(w1, w2, w10, w15); Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0x1e376c08u, w1);
+        w2 = Sha256Schedule8(w2, w3, w11, w0); Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0x2748774cu, w2);
+        w3 = Sha256Schedule8(w3, w4, w12, w1); Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0x34b0bcb5u, w3);
+        w4 = Sha256Schedule8(w4, w5, w13, w2); Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0x391c0cb3u, w4);
+        w5 = Sha256Schedule8(w5, w6, w14, w3); Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0x4ed8aa4au, w5);
+        w6 = Sha256Schedule8(w6, w7, w15, w4); Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0x5b9cca4fu, w6);
+        w7 = Sha256Schedule8(w7, w8, w0, w5); Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0x682e6ff3u, w7);
+        w8 = Sha256Schedule8(w8, w9, w1, w6); Sha256Step8(a, b, c, ref d, e, f, g, ref h, 0x748f82eeu, w8);
+        w9 = Sha256Schedule8(w9, w10, w2, w7); Sha256Step8(h, a, b, ref c, d, e, f, ref g, 0x78a5636fu, w9);
+        w10 = Sha256Schedule8(w10, w11, w3, w8); Sha256Step8(g, h, a, ref b, c, d, e, ref f, 0x84c87814u, w10);
+        w11 = Sha256Schedule8(w11, w12, w4, w9); Sha256Step8(f, g, h, ref a, b, c, d, ref e, 0x8cc70208u, w11);
+        w12 = Sha256Schedule8(w12, w13, w5, w10); Sha256Step8(e, f, g, ref h, a, b, c, ref d, 0x90befffau, w12);
+        w13 = Sha256Schedule8(w13, w14, w6, w11); Sha256Step8(d, e, f, ref g, h, a, b, ref c, 0xa4506cebu, w13);
+        w14 = Sha256Schedule8(w14, w15, w7, w12); Sha256Step8(c, d, e, ref f, g, h, a, ref b, 0xbef9a3f7u, w14);
+        w15 = Sha256Schedule8(w15, w0, w8, w13); Sha256Step8(b, c, d, ref e, f, g, h, ref a, 0xc67178f2u, w15);
+
+        h0 = initA + a; h1 = initB + b; h2 = initC + c; h3 = initD + d;
+        h4 = initE + e; h5 = initF + f; h6 = initG + g; h7 = initH + h;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sha256Step8(
+        Vector256<uint> a, Vector256<uint> b, Vector256<uint> c, ref Vector256<uint> d,
+        Vector256<uint> e, Vector256<uint> f, Vector256<uint> g, ref Vector256<uint> h,
+        uint k, Vector256<uint> w)
+    {
+        var s1 = RotR32Vec256(e, 6) ^ RotR32Vec256(e, 11) ^ RotR32Vec256(e, 25);
+        var ch = (e & f) ^ Avx2.AndNot(e, g);
+        var temp1 = h + s1 + ch + Vector256.Create(k) + w;
+        var s0 = RotR32Vec256(a, 2) ^ RotR32Vec256(a, 13) ^ RotR32Vec256(a, 22);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        d += temp1;
+        h = temp1 + s0 + maj;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<uint> Sha256Schedule8(
+        Vector256<uint> w0, Vector256<uint> w1, Vector256<uint> w9, Vector256<uint> w14)
+    {
+        var s0 = RotR32Vec256(w1, 7) ^ RotR32Vec256(w1, 18) ^ Vector256.ShiftRightLogical(w1, 3);
+        var s1 = RotR32Vec256(w14, 17) ^ RotR32Vec256(w14, 19) ^ Vector256.ShiftRightLogical(w14, 10);
+        return w0 + s0 + w9 + s1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<uint> RotR32Vec256(Vector256<uint> value, int bits) =>
+        Vector256.ShiftRightLogical(value, bits) | Vector256.ShiftLeft(value, 32 - bits);
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteSha256Prefix(in Sha256State state, Span<byte> destination)

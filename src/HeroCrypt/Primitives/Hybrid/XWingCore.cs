@@ -101,6 +101,7 @@ public sealed class XWingCore
     private static ReadOnlySpan<byte> HkdfExpandInfo => "XWing-Expand-HKDF-SHA256-v1"u8;
 
     private readonly SecurityPolicyOptions policy;
+    private readonly MLKemCore mlKemCore;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="XWingCore"/> class.
@@ -109,6 +110,7 @@ public sealed class XWingCore
     public XWingCore(SecurityPolicyOptions? policy = null)
     {
         this.policy = policy ?? SecurityPolicy.CurrentPolicy;
+        mlKemCore = new MLKemCore(this.policy);
     }
 
     /// <summary>
@@ -511,7 +513,7 @@ public sealed class XWingCore
                 }
             }
 
-            mlKemKey = new MLKemCore(policy).ImportPrivateSeed(MLKemCore.SecurityLevel.MLKem768, expanded.AsSpan(0, 64));
+            mlKemKey = mlKemCore.ImportPrivateSeed(MLKemCore.SecurityLevel.MLKem768, expanded.AsSpan(0, 64));
             expanded.AsSpan(64, X25519KeySize).CopyTo(x25519Private);
 
             var publicKey = new byte[PublicKeySize];
@@ -660,7 +662,7 @@ public sealed class XWingCore
             _ = Curve25519Core.TryDerivePublicKey(ephemeralSk, ctX);
             _ = Curve25519Core.TryComputeSharedSecret(ephemeralSk, pkX, ssX);
 
-            new MLKemCore(policy).Encapsulate(
+            mlKemCore.Encapsulate(
                 MLKemCore.SecurityLevel.MLKem768,
                 pkM,
                 ciphertext[..MlKemCiphertextSize],

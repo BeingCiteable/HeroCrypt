@@ -610,16 +610,71 @@ internal static class ManagedAesGcm
         ulong hLo,
         ReadOnlySpan<byte> data)
     {
-        var hVec = Vector128.Create(hLo, hHi);
-        var hMid = Vector128.CreateScalar(hLo ^ hHi);
+        var h1Vec = Vector128.Create(hLo, hHi);
+        var h1Mid = Vector128.CreateScalar(hLo ^ hHi);
         var offset = 0;
-        var fullEnd = data.Length - (data.Length % BlockSize);
 
+        if (data.Length >= BlockSize * 4)
+        {
+            ulong h2Hi = hHi, h2Lo = hLo;
+            GHashMultiplyPclmul(ref h2Hi, ref h2Lo, h1Vec, h1Mid);
+            var h2Vec = Vector128.Create(h2Lo, h2Hi);
+            var h2Mid = Vector128.CreateScalar(h2Lo ^ h2Hi);
+
+            ulong h3Hi = h2Hi, h3Lo = h2Lo;
+            GHashMultiplyPclmul(ref h3Hi, ref h3Lo, h1Vec, h1Mid);
+            var h3Vec = Vector128.Create(h3Lo, h3Hi);
+            var h3Mid = Vector128.CreateScalar(h3Lo ^ h3Hi);
+
+            ulong h4Hi = h3Hi, h4Lo = h3Lo;
+            GHashMultiplyPclmul(ref h4Hi, ref h4Lo, h1Vec, h1Mid);
+            var h4Vec = Vector128.Create(h4Lo, h4Hi);
+            var h4Mid = Vector128.CreateScalar(h4Lo ^ h4Hi);
+
+            ref var dataRef = ref MemoryMarshal.GetReference(data);
+            var full4End = data.Length - (data.Length % (BlockSize * 4));
+            while (offset < full4End)
+            {
+                var x0Hi = yHi ^ ReadUInt64BigEndianFast(ref dataRef, (nuint)offset);
+                var x0Lo = yLo ^ ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 8));
+                var b1Hi = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 16));
+                var b1Lo = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 24));
+                var b2Hi = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 32));
+                var b2Lo = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 40));
+                var b3Hi = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 48));
+                var b3Lo = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 56));
+
+                var x0 = Vector128.Create(x0Lo, x0Hi);
+                var b1 = Vector128.Create(b1Lo, b1Hi);
+                var b2 = Vector128.Create(b2Lo, b2Hi);
+                var b3 = Vector128.Create(b3Lo, b3Hi);
+
+                var sum0 = X86Pclmulqdq.CarrylessMultiply(x0, h4Vec, 0x00)
+                    ^ X86Pclmulqdq.CarrylessMultiply(b1, h3Vec, 0x00)
+                    ^ X86Pclmulqdq.CarrylessMultiply(b2, h2Vec, 0x00)
+                    ^ X86Pclmulqdq.CarrylessMultiply(b3, h1Vec, 0x00);
+
+                var sum1 = X86Pclmulqdq.CarrylessMultiply(x0, h4Vec, 0x11)
+                    ^ X86Pclmulqdq.CarrylessMultiply(b1, h3Vec, 0x11)
+                    ^ X86Pclmulqdq.CarrylessMultiply(b2, h2Vec, 0x11)
+                    ^ X86Pclmulqdq.CarrylessMultiply(b3, h1Vec, 0x11);
+
+                var sumM = X86Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(x0Lo ^ x0Hi), h4Mid, 0x00)
+                    ^ X86Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(b1Lo ^ b1Hi), h3Mid, 0x00)
+                    ^ X86Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(b2Lo ^ b2Hi), h2Mid, 0x00)
+                    ^ X86Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(b3Lo ^ b3Hi), h1Mid, 0x00);
+
+                ReduceReflectedProduct(sum0, sum1, sumM ^ sum0 ^ sum1, out yHi, out yLo);
+                offset += BlockSize * 4;
+            }
+        }
+
+        var fullEnd = data.Length - (data.Length % BlockSize);
         while (offset < fullEnd)
         {
             yHi ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset, 8));
             yLo ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset + 8, 8));
-            GHashMultiplyPclmul(ref yHi, ref yLo, hVec, hMid);
+            GHashMultiplyPclmul(ref yHi, ref yLo, h1Vec, h1Mid);
             offset += BlockSize;
         }
 
@@ -632,7 +687,7 @@ internal static class ManagedAesGcm
 
             yHi ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(0, 8));
             yLo ^= BinaryPrimitives.ReadUInt64BigEndian(padded.Slice(8, 8));
-            GHashMultiplyPclmul(ref yHi, ref yLo, hVec, hMid);
+            GHashMultiplyPclmul(ref yHi, ref yLo, h1Vec, h1Mid);
 
             SecureMemoryOperations.SecureClear(padded);
         }
@@ -646,8 +701,63 @@ internal static class ManagedAesGcm
         ReadOnlySpan<byte> data)
     {
         var offset = 0;
-        var fullEnd = data.Length - (data.Length % BlockSize);
 
+        if (data.Length >= BlockSize * 4)
+        {
+            ulong h2Hi = hHi, h2Lo = hLo;
+            GHashMultiplyArmPmull(ref h2Hi, ref h2Lo, hHi, hLo);
+            ulong h3Hi = h2Hi, h3Lo = h2Lo;
+            GHashMultiplyArmPmull(ref h3Hi, ref h3Lo, hHi, hLo);
+            ulong h4Hi = h3Hi, h4Lo = h3Lo;
+            GHashMultiplyArmPmull(ref h4Hi, ref h4Lo, hHi, hLo);
+
+            var h1LoV = Vector64.Create(hLo);
+            var h1HiV = Vector64.Create(hHi);
+            var h1MidV = Vector64.Create(hLo ^ hHi);
+            var h2LoV = Vector64.Create(h2Lo);
+            var h2HiV = Vector64.Create(h2Hi);
+            var h2MidV = Vector64.Create(h2Lo ^ h2Hi);
+            var h3LoV = Vector64.Create(h3Lo);
+            var h3HiV = Vector64.Create(h3Hi);
+            var h3MidV = Vector64.Create(h3Lo ^ h3Hi);
+            var h4LoV = Vector64.Create(h4Lo);
+            var h4HiV = Vector64.Create(h4Hi);
+            var h4MidV = Vector64.Create(h4Lo ^ h4Hi);
+
+            ref var dataRef = ref MemoryMarshal.GetReference(data);
+            var full4End = data.Length - (data.Length % (BlockSize * 4));
+            while (offset < full4End)
+            {
+                var x0Hi = yHi ^ ReadUInt64BigEndianFast(ref dataRef, (nuint)offset);
+                var x0Lo = yLo ^ ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 8));
+                var b1Hi = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 16));
+                var b1Lo = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 24));
+                var b2Hi = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 32));
+                var b2Lo = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 40));
+                var b3Hi = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 48));
+                var b3Lo = ReadUInt64BigEndianFast(ref dataRef, (nuint)(offset + 56));
+
+                var sum0 = ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(x0Lo), h4LoV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b1Lo), h3LoV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b2Lo), h2LoV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b3Lo), h1LoV);
+
+                var sum1 = ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(x0Hi), h4HiV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b1Hi), h3HiV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b2Hi), h2HiV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b3Hi), h1HiV);
+
+                var sumM = ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(x0Lo ^ x0Hi), h4MidV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b1Lo ^ b1Hi), h3MidV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b2Lo ^ b2Hi), h2MidV)
+                    ^ ArmAes.PolynomialMultiplyWideningLower(Vector64.Create(b3Lo ^ b3Hi), h1MidV);
+
+                ReduceReflectedProduct(sum0, sum1, sumM ^ sum0 ^ sum1, out yHi, out yLo);
+                offset += BlockSize * 4;
+            }
+        }
+
+        var fullEnd = data.Length - (data.Length % BlockSize);
         while (offset < fullEnd)
         {
             yHi ^= BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset, 8));
@@ -669,6 +779,13 @@ internal static class ManagedAesGcm
 
             SecureMemoryOperations.SecureClear(padded);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ReadUInt64BigEndianFast(ref byte source, nuint offset)
+    {
+        var value = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, offset));
+        return BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value;
     }
 
     /// <summary>

@@ -262,6 +262,80 @@ public class ManagedAesGcmTests
         CryptoAssertions.AssertBytesEqual(original, buffer);
     }
 
+    [Fact]
+    public void ManagedAesGcm_GHashHardware_MatchesScalar_AcrossFourBlockBoundaries()
+    {
+        var lengths = new[] { 0, 1, 15, 16, 48, 63, 64, 65, 127, 128, 256, 1024, 4096 };
+        var hBlock = TestHelpers.RandomBytes(16);
+        var aad = TestHelpers.RandomBytes(73);
+        var expected = new byte[16];
+        var actual = new byte[16];
+
+        foreach (var len in lengths)
+        {
+            var data = TestHelpers.RandomBytes(len);
+            ManagedAesGcm.ComputeGHashScalar(hBlock, aad, data, expected);
+            ManagedAesGcm.ComputeGHash(hBlock, aad, data, actual);
+            CryptoAssertions.AssertBytesEqual(expected, actual);
+
+            ManagedAesGcm.ComputeGHashScalar(hBlock, data, [], expected);
+            ManagedAesGcm.ComputeGHash(hBlock, data, [], actual);
+            CryptoAssertions.AssertBytesEqual(expected, actual);
+        }
+    }
+
+#if NET8_0_OR_GREATER
+    [Fact]
+    public void Crypto_TryEncryptAndDecryptAesGcm_HardwareOneShot_MatchesBclAndZeroAlloc()
+    {
+        var key = TestHelpers.RandomBytes(32);
+        var nonce = TestHelpers.RandomBytes(12);
+        var aad = TestHelpers.RandomBytes(16);
+        var pt = TestHelpers.RandomBytes(1024);
+        var ct = new byte[pt.Length];
+        var outPt = new byte[pt.Length];
+        var tag = new byte[16];
+        var bclCt = new byte[pt.Length];
+        var bclTag = new byte[16];
+
+        using var bcl = new System.Security.Cryptography.AesGcm(key, 16);
+        bcl.Encrypt(nonce, pt, bclCt, bclTag, aad);
+
+        Assert.True(Crypto.TryEncryptAesGcm(ct, tag, pt, key, nonce, aad));
+        CryptoAssertions.AssertBytesEqual(bclCt, ct);
+        CryptoAssertions.AssertBytesEqual(bclTag, tag);
+        Assert.True(Crypto.TryDecryptAesGcm(outPt, ct, tag, key, nonce, aad));
+        CryptoAssertions.AssertBytesEqual(pt, outPt);
+
+        if (HardwareAes.IsSupported && ManagedAesGcm.IsHardwareGHashSupported)
+        {
+            // Warm up
+            for (var i = 0; i < 8; i++)
+            {
+                _ = Crypto.TryEncryptAesGcm(ct, tag, pt, key, nonce, aad);
+                _ = Crypto.TryDecryptAesGcm(outPt, ct, tag, key, nonce, aad);
+            }
+
+            var beforeEnc = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 64; i++)
+            {
+                Assert.True(Crypto.TryEncryptAesGcm(ct, tag, pt, key, nonce, aad));
+            }
+            var encAlloc = GC.GetAllocatedBytesForCurrentThread() - beforeEnc;
+
+            var beforeDec = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 64; i++)
+            {
+                Assert.True(Crypto.TryDecryptAesGcm(outPt, ct, tag, key, nonce, aad));
+            }
+            var decAlloc = GC.GetAllocatedBytesForCurrentThread() - beforeDec;
+
+            Assert.Equal(0, encAlloc);
+            Assert.Equal(0, decAlloc);
+        }
+    }
+#endif
+
     // ─────────────────────────────────────────────────────────────────────────
     // 3. Tamper Rejection & Zero Plaintext Leakage on Authentication Failure
     // ─────────────────────────────────────────────────────────────────────────

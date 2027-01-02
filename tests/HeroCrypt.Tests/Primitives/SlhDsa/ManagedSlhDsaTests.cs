@@ -250,6 +250,29 @@ public class ManagedSlhDsaTests
     }
 
     [Fact]
+    public void SlhDsaCore_VerifyRaw_WhenManagedFallback_IsZeroAllocation()
+    {
+        var core = new SlhDsaCore();
+        using var kp = core.GenerateKeyPair(SlhDsaCore.SecurityLevel.SlhDsa128f);
+        var publicKey = kp.ExportPublicKey();
+        var message = Encoding.UTF8.GetBytes("Zero-alloc SLH-DSA VerifyRaw test");
+        var signature = kp.Sign(message);
+
+        Assert.True(core.VerifyRaw(SlhDsaCore.SecurityLevel.SlhDsa128f, publicKey, message, signature));
+
+        // VerifyRaw directly on ManagedSLHDsa is always zero-allocation across all platforms.
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.True(ManagedSLHDsa.VerifyRaw(SlhDsaCore.SecurityLevel.SlhDsa128f, publicKey, message, signature, []));
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.True(ManagedSLHDsa.VerifyRaw(SlhDsaCore.SecurityLevel.SlhDsa128f, publicKey, message, signature, []));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
     public void NegativeTests_WrongContext_WrongParameterSet_MalformedDer_And_PostDispose()
     {
         var core = new SlhDsaCore();

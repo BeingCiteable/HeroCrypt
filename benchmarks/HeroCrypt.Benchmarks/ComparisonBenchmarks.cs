@@ -130,6 +130,11 @@ public class ComparisonBenchmarks
     // ML-KEM-768
     private readonly MLKemCore mlKemCore = new();
     private MLKemCore.MLKemKeyPair mlKemKeyPair = null!;
+#if NET10_0_OR_GREATER
+    private MLKem mlKemPublicHandle = null!;
+#else
+    private MLKemCore.MLKemPublicKey mlKemPublicHandle = null!;
+#endif
     private byte[] mlKemPublicKey = [];
     private byte[] mlKemCiphertext = [];
     private byte[] mlKemSharedSecret = [];
@@ -362,6 +367,7 @@ public class ComparisonBenchmarks
         rng.NextBytes(mlKemSeed);
         mlKemKeyPair = mlKemCore.ImportPrivateSeed(MLKemCore.SecurityLevel.MLKem768, mlKemSeed);
         mlKemPublicKey = mlKemKeyPair.ExportEncapsulationKey();
+        mlKemPublicHandle = mlKemCore.ImportEncapsulationKey(MLKemCore.SecurityLevel.MLKem768, mlKemPublicKey);
         mlKemCiphertext = new byte[mlKemKeyPair.CiphertextSizeInBytes];
         mlKemSharedSecret = new byte[mlKemKeyPair.SharedSecretSizeInBytes];
         mlKemCore.Encapsulate(MLKemCore.SecurityLevel.MLKem768, mlKemPublicKey, mlKemCiphertext, mlKemSharedSecret);
@@ -400,6 +406,7 @@ public class ComparisonBenchmarks
         mlDsaPrivateHandle.Dispose();
         mlDsaPublicHandle.Dispose();
         mlDsaKeyPair.Dispose();
+        mlKemPublicHandle.Dispose();
         mlKemKeyPair.Dispose();
     }
 
@@ -692,7 +699,7 @@ public class ComparisonBenchmarks
     [Benchmark]
     public int MLKem768Encap_HeroCrypt()
     {
-        mlKemCore.Encapsulate(MLKemCore.SecurityLevel.MLKem768, mlKemPublicKey, mlKemCiphertext, mlKemSharedSecret);
+        mlKemPublicHandle.Encapsulate(mlKemCiphertext, mlKemSharedSecret);
         return mlKemSharedSecret.Length;
     }
 
